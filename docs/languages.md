@@ -2,7 +2,9 @@
 
 The typing language is an app setting, separate from SteamOS's interface locale.
 A fresh installation starts in English US. After Apply and save, the keyboard
-reopens with the last saved language, layout and theme. A Russian system locale
+reopens with the last saved language, layout and theme. The language last chosen
+with the toolbar's language button is restored too, even though Settings keeps
+showing the main language chosen with Apply and save. A Russian system locale
 does not automatically select Russian. Updating the app preserves your selection.
 
 ## Included profiles

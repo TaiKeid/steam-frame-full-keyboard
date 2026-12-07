@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The language you switch to with the toolbar's language button is kept: after you restart the keyboard, it types in that language instead of going back to the main one. Settings still shows the main language, and the button goes on cycling in order from the language it restored; cycling back to the main language drops the extra saved one.
+
 ## 0.20.1: Swipe typing and private fields
 
 - With **Replace native keyboard** enabled, Steam's own keyboard now handles Steam inputs marked as passwords, including a field that changes type while open. This keeps password entry out of Full Keyboard's suggestions and learned words.

@@ -939,6 +939,15 @@ Settings load_settings(const fs::path& user_dir, std::vector<std::string>& error
                 }
             }
         });
+        // The toolbar's language button saves the layout and language being
+        // typed in, apart from the main selection Apply and save commits. Its
+        // theme is not restored: launch keeps the main theme. A missing or
+        // unreadable value leaves the main selection to restore.
+        optional_field("last_typing", [&] {
+            if (auto* last = field(document.get(), "last_typing", json_type_object, true)) {
+                settings.last_typing = selection(last, true);
+            }
+        });
         if (auto* favorites = field(document.get(), "favorites", json_type_array, true)) {
             if (json_object_array_length(favorites) > 32) {
                 throw std::runtime_error("too many favorites");
@@ -1017,6 +1026,16 @@ void write_settings(const fs::path& user_dir, const Selection& s, const Settings
     json_object_object_add(active, "theme", json_object_new_string(s.theme.c_str()));
     json_object_object_add(document.get(), "active", active);
     if (settings) {
+        if (settings->last_typing) {
+            auto* last = json_object_new_object();
+            json_object_object_add(last, "layout",
+                                   json_object_new_string(settings->last_typing->layout.c_str()));
+            json_object_object_add(last, "language",
+                                   json_object_new_string(settings->last_typing->language.c_str()));
+            json_object_object_add(document.get(), "last_typing", last);
+        } else {
+            json_object_object_del(document.get(), "last_typing");
+        }
         if (settings->favorites.size() > 32) {
             throw std::runtime_error("too many favorites");
         }
