@@ -3455,6 +3455,9 @@ void hosted_tests() {
         require(app.selection().language == "en-us" &&
                     load_settings(directory.path, load_errors).active.language == "en-us",
                 "a hinted language is never saved by an unrelated Apply");
+        const auto saved = load_settings(directory.path, load_errors);
+        require(!saved.last_typing,
+                "a hinted language is never the language to restore, nor saved apart");
         click(app, "settings");
         click(app, "auto-leveling");
         click(app, "apply"); // back as it was

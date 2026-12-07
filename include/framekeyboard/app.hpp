@@ -579,6 +579,9 @@ class App {
     // user's, so the selection before it is saved instead. A selection the
     // user chose over the hint ends the hint.
     Selection persisted_selection();
+    // The layout and language to restore on the next launch: the typing
+    // selection the user chose, never a field's hint.
+    Selection persisted_typing_selection() const;
     // The shell's theme, kept under this ID while it is active; never saved.
     static constexpr const char* shell_theme_id = "shell";
     struct HostState {

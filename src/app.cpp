@@ -319,6 +319,31 @@ App::App(const Options& options, KeySink& sink, SettingsWriter::Write write_pref
         profile_cjk_.reset();
         startup_status_ = tr("status.saved-selection-unavailable");
     }
+    const Selection saved_main = settings_.active;
+    // The toolbar's language button saves the layout and language being typed
+    // in. Restore the pair when it is still one of the user's own, while
+    // Settings and the cycle keep starting from the main selection.
+    if (settings_.last_typing && !same_pair(*settings_.last_typing, saved_main)) {
+        auto typing = *settings_.last_typing;
+        typing.theme = saved_main.theme;
+        // Only a pair the user listed again may be restored: one dropped from
+        // the additional languages leaves the main selection, as the cycle does.
+        const bool listed =
+            std::any_of(settings_.favorites.begin(), settings_.favorites.end(),
+                        [&](const Favorite& favorite) { return same_pair(favorite.selection, typing); });
+        if (listed) {
+            try {
+                validate_selection_profiles(profiles_, typing);
+                auto keymap = std::make_unique<LanguageMap>(profiles_.languages.at(typing.language));
+                auto cjk = prepare_cjk(profiles_.languages.at(typing.language), chinese_learning_dir());
+                keymap_ = std::move(keymap);
+                profile_cjk_ = std::move(cjk);
+                settings_.active = typing;
+            } catch (const std::exception&) {
+                // A profile or engine that went away leaves the main selection.
+            }
+        }
+    }
     select_field_composer();
     keyboard_.set_num(settings_.num_lock);
     // Asked when a key uses a held or locked right Alt, so it follows the
@@ -326,7 +351,7 @@ App::App(const Options& options, KeySink& sink, SettingsWriter::Write write_pref
     keyboard_.set_altgr([this] { return keymap_ && keymap_->altgr(); });
     // Under a shell the shell decides when the panel shows.
     passthrough_ = settings_.passthrough && !hosted();
-    pending_ = default_ = settings_.active;
+    pending_ = default_ = saved_main;
     rebuild_cycle_entries();
     pending_favorites_ = settings_.favorites;
     remember_languages();
@@ -3284,6 +3309,14 @@ void App::save() {
             saved.active.theme =
                 profiles_.themes.contains(host_.theme_before) ? host_.theme_before : "graphite";
         }
+        // A typing selection the user chose, apart from the main one: launch
+        // restores it, while Settings and the cycle keep the main one.
+        const auto typing = persisted_typing_selection();
+        if (same_pair(typing, saved.active)) {
+            saved.last_typing.reset(); // The main selection is all there is to restore.
+        } else {
+            saved.last_typing = typing;
+        }
         settings_writer_.enqueue(std::move(saved));
     } catch (const std::exception& error) {
         status_ = tr("status.not-saved", {{"error", tr(error)}});
@@ -5888,6 +5921,7 @@ void App::action(const ControlAction& command) {
                 candidate.theme = settings_.active.theme;
                 try {
                     activate(std::move(candidate));
+                    save(); // The next launch types in the language last chosen.
                     return;
                 } catch (const std::exception& error) {
                     // Missing optional engines must not strand the cycle at an

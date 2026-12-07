@@ -221,6 +221,26 @@ Selection App::persisted_selection() {
     return settings_.active;
 }
 
+Selection App::persisted_typing_selection() const {
+    Selection typing = settings_.active;
+    if (!host_.before_language) {
+        return typing;
+    }
+    // A hinted language is the field's. Keep the pair from before the hint,
+    // unless the user chose another language or a layout only that language
+    // fits, which ends the hint as persisted_selection() does.
+    if (typing.language != host_.hinted.language) {
+        return typing;
+    }
+    typing.language = host_.before_language->language;
+    if (typing.layout == host_.hinted.layout) {
+        typing.layout = host_.before_language->layout;
+    } else if (!fits(profiles_, typing)) {
+        return settings_.active;
+    }
+    return typing;
+}
+
 void App::end_language_hint() {
     if (language_hint_in_place()) {
         // The user did not pick another since: back to the layout and

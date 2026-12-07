@@ -545,6 +545,7 @@ void favorite_cache_reload() {
     click(app, "language-cycle");
     require(app.selection().language == "de-de", "cache skips absent favorite profile");
     click(app, "language-cycle");
+    app.flush_settings(); // Cycling saves; Reload must start from an idle writer.
     fs::create_directories(directory.path / "layouts");
     std::ofstream(directory.path / "layouts/later.json")
         << R"({"schema_version":1,"id":"later","name":"Added later","width":100,"height":100,"keys":[{"id":"a","label":"A","x":0,"y":0,"width":80,"height":80,"action":{"kind":"key","value":"KeyA"}}]})";
@@ -2133,6 +2134,7 @@ void app_settings() {
             "missing favorite profile or optional engine does not block cycling");
     // Reset to the original favorite for the following deduplication check.
     settings.favorites.erase(settings.favorites.begin(), settings.favorites.begin() + 2);
+    app.flush_settings(); // The cycle above saved; keep it out of the hand edit.
     save_settings(directory.path, settings);
     app.reload();
     // A favorite of the saved default is a single cycle entry, even if duplicated
@@ -2211,6 +2213,81 @@ void app_settings() {
     std::ifstream malformed(directory.path / "config.json");
     data.assign(std::istreambuf_iterator<char>(malformed), {});
     require(data == "{broken", "malformed config is never overwritten");
+}
+void language_cycle_survives_restart() {
+    TemporaryDirectory directory;
+    std::ofstream(directory.path / "config.json")
+        << R"({"schema_version":1,"active":{"layout":"en-us-full","language":"en-us","theme":"graphite"},"favorites":[{"id":"a","name":"a","layout":"international-full","language":"de-de"},{"id":"b","name":"b","layout":"international-full","language":"fr-fr"}]})";
+    Options options;
+    options.config_dir = directory.path;
+    options.mode = Mode::Render;
+    CaptureSink sink;
+    {
+        App app(options, sink);
+        click(app, "language-cycle");
+        require(app.selection().language == "de-de", "the language button changes the typing language");
+        const auto settings = saved(app);
+        require(settings.active.language == "en-us", "cycling does not replace the main language");
+        require(settings.last_typing && settings.last_typing->language == "de-de" &&
+                    settings.last_typing->layout == "international-full",
+                "the language cycled to is saved for the next launch");
+    }
+    {
+        App reopened(options, sink);
+        require(reopened.selection().language == "de-de" &&
+                    reopened.selection().layout == "international-full",
+                "a restart types in the language last chosen");
+        reopened.show_settings();
+        require(control(reopened.view(), "language").label == "English (US)",
+                "Settings still shows the main language");
+    }
+    {
+        // An unrelated save keeps the main language in active, so restoring
+        // the typing pair cannot replace it behind the user's back.
+        App reopened(options, sink);
+        click(reopened, "pin");
+        const auto pinned = saved(reopened);
+        require(pinned.active.language == "en-us", "an unrelated save keeps the main language");
+        require(pinned.last_typing && pinned.last_typing->language == "de-de",
+                "and the restored language is still the one to restore");
+    }
+    {
+        // The cycle still runs in its saved order from the restored language.
+        App reopened(options, sink);
+        click(reopened, "language-cycle");
+        require(reopened.selection().language == "fr-fr",
+                "cycling continues from the restored language");
+        require(saved(reopened).last_typing && saved(reopened).last_typing->language == "fr-fr",
+                "the next language is saved too");
+        click(reopened, "language-cycle");
+        require(reopened.selection().language == "en-us", "the cycle returns to the main language");
+        require(!saved(reopened).last_typing, "and nothing extra stays saved for the next launch");
+    }
+    // A language withdrawn from the list while the keyboard was closed leaves
+    // the main selection, so the language button still has a working choice.
+    auto settings = saved(directory.path);
+    settings.last_typing = Selection{"international-full", "fr-fr", "graphite"};
+    settings.favorites.erase(
+        std::remove_if(settings.favorites.begin(), settings.favorites.end(),
+                       [](const Favorite& favorite) { return favorite.selection.language == "fr-fr"; }),
+        settings.favorites.end());
+    save_settings(directory.path, settings);
+    {
+        App app(options, sink);
+        require(app.selection().language == "en-us",
+                "a saved language no longer offered falls back to the main one");
+    }
+    // A favorite still in the list whose profile went away is not restored
+    // either: launch keeps a pair the language button can work from.
+    settings = saved(directory.path);
+    settings.favorites.push_back({"later", "Added later", {"later", "en-us", "graphite"}});
+    settings.last_typing = Selection{"later", "en-us", "graphite"};
+    save_settings(directory.path, settings);
+    {
+        App app(options, sink);
+        require(app.selection().layout == "en-us-full",
+                "a listed favorite whose layout went away falls back to the main layout");
+    }
 }
 void behavior_settings() {
     TemporaryDirectory directory;
@@ -8024,6 +8101,7 @@ int main() {
         languages_popup();
         language_drag_with_two_hands();
         main_language_stays();
+        language_cycle_survives_restart();
         behavior_settings();
         auto_leveling_settings();
         hover_fade_settings();

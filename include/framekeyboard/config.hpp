@@ -115,6 +115,10 @@ struct Profiles {
 };
 struct Settings {
     Selection active;
+    // The layout and language last chosen for typing, when it differs from
+    // active. Cycling the toolbar's language button changes it without
+    // replacing the main selection that Settings and cycling start from.
+    std::optional<Selection> last_typing;
     std::vector<Favorite> favorites;
     bool pinned{};
     // Stay open over apps, as last left; never applied under a shell.
