@@ -98,6 +98,11 @@ After any update above, run these in order and stop at the first failure:
 
 ## Last check
 
+2026-12-07, for 0.20.1:
+
+- The upstream check found newer releases of whisper.cpp (v1.9.6), ExecuTorch (v1.6.0), OpenVR (v2.18.4), zstd (v1.6.0), extra-cmake-modules (v6.32.0), Fcitx (5.1.25) and libime (1.1.18). The overlay and Mozc dictionary repositories also advanced. This keyboard patch keeps the tested pins from 0.20.0.
+- The Gamescope input-method protocol file, libei client, Whisper models, FUTO encoder, swipe word lists, Mozc server, McBopomofo, OpenCC, Cantonese ranks and Boost matched the pins. The emoji list stays at Unicode 17.0 for the font coverage described below.
+
 2026-11-20, for 0.20.0:
 - **Current:** whisper.cpp v1.9.5, libei 1.6.0, OpenVR 2.15.6, the Gamescope protocol file, the Whisper models, the FUTO Swipe encoder file, the Mozc server 3.35.6354.2-1, the word lists, and every Chinese engine pin but extra-cmake-modules: zstd 1.5.7, fcitx5 5.1.23, libime 1.1.17, McBopomofo 3.1.1, OpenCC 1.4.2, the rime-cantonese ranks and Boost 1.92.0.
 - **ExecuTorch v1.6.0:** as for 0.19.0; the pin stays on v1.5.1.

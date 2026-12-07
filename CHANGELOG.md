@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.20.1: Swipe typing and private fields
 
 - With **Replace native keyboard** enabled, Steam's own keyboard now handles Steam inputs marked as passwords, including a field that changes type while open. This keeps password entry out of Full Keyboard's suggestions and learned words.
 - Fields marked as a password or PIN now take direct keystrokes in every language. Switching a field to private clears pending composition and suggestions and stops dictation and generated edits. Private typing bypasses clipboard paste, including when KDE Desktop Unicode is set to Paste. Leaving a numeric or PIN field restores the user's numpad and Num Lock preferences.
