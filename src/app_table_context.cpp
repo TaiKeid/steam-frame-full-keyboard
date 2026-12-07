@@ -9,7 +9,7 @@ bool App::table_context_allowed() const {
 void App::clear_table_context() {
     const bool active = table_context_.active();
     table_context_.clear(DeliveredContext::snapshot(output_));
-    table_context_window_ = output_.focused_window();
+    table_context_focus_ = output_.focus();
     if (cjk_ && cjk_->engine() == "table" && cjk_->table_context_enabled()) {
         candidates_.cancel(); // End existing captures, but keep every presented label fixed.
         cjk_->clear_table_context();
@@ -26,7 +26,7 @@ void App::observe_table_context() {
         }
         return;
     }
-    if (table_context_window_ != output_.focused_window()) {
+    if (table_context_focus_ != output_.focus()) {
         clear_table_context();
     }
     const auto before = table_context_.text();
@@ -54,15 +54,15 @@ std::optional<App::TableDelivery> App::begin_table_delivery() {
     if (!table_context_allowed()) {
         return {};
     }
-    return TableDelivery{table_context_.begin(DeliveredContext::snapshot(output_)),
-                         output_.focused_window(), host_.context, cjk_.get()};
+    return TableDelivery{table_context_.begin(DeliveredContext::snapshot(output_)), output_.focus(),
+                         host_.context, cjk_};
 }
 void App::finish_table_delivery(const std::optional<TableDelivery>& ticket, const std::string& text) {
     if (!ticket || ticket->receipt.generation != table_context_.generation()) {
         return;
     }
-    if (!table_context_allowed() || ticket->window != output_.focused_window() ||
-        ticket->field != host_.context || ticket->composer != cjk_.get()) {
+    if (!table_context_allowed() || ticket->destination != output_.focus() ||
+        ticket->field != host_.context || ticket->composer != cjk_) {
         clear_table_context(); // Never assign an old-target acknowledgement to a new scope.
         return;
     }

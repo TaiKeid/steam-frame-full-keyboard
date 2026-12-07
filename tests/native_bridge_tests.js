@@ -1084,6 +1084,105 @@ function domOwned(f, automatic = true) {
     assert(s.eligible && !s.local && !f.nativeOpen());
     assert(f.step(s.request).active); return s.request;
 }
+// Password fields stay with Steam. editingFixture throws on any read of the
+// field's value; only the focused element's type is needed for this decision.
+for (const notification of [false, true]) for (const callback of [false, true]) {
+    const f = fixture(false, true, false, false, true, false, 0, null, notification);
+    const e = f.dom.field();
+    e.type = "password";
+    if (callback) f.manager.m_ActiveElementProps.onTextEntered = value => f.deliveries.push(value);
+    f.step();
+    f.manager.SetVirtualKeyboardShownInternal(true);
+    const s = f.step();
+    assert(s.steam && !s.eligible && f.nativeOpen() && !f.calls.includes("native-hide"));
+    const shows = f.calls.filter(c => c === "window-show").length;
+    f.api.ShowWindow();
+    assert.equal(f.calls.filter(c => c === "window-show").length, shows + 1);
+    assert.equal(f.nodes.size, 0);
+    assert(!f.bridge.send(s.request, "fixture"));
+    assert.equal(f.deliveries.length, 0);
+    assert.equal(f.dom.text(e), "");
+    f.manager.SetVirtualKeyboardShownInternal(false);
+    const publicField = f.dom.field();
+    const next = domOwned(f);
+    assert(f.bridge.send(next, "ordinary") && f.dom.text(publicField) === "ordinary");
+    f.bridge.dispose();
+}
+for (const notification of [false, true]) for (const route of ["same", "new", "new-callback"]) {
+    const f = fixture(false, true, false, false, true, false, 0, null, notification);
+    const first = f.dom.field();
+    const request = domOwned(f);
+    const password = route === "same" ? first : f.dom.field();
+    password.type = "password";
+    if (route === "new-callback") f.manager.m_ActiveElementProps.onTextEntered = value => f.deliveries.push(value);
+    const ref = f.manager.m_currentVirtualKeyboardRef;
+    // send() can be the first observation after the type or focused field changes.
+    assert(!f.bridge.send(request, "stale") && !f.bridge.send(request, "Backspace", true));
+    const handedBack = f.step(request);
+    assert(handedBack.request !== request && handedBack.steam && !handedBack.eligible &&
+        f.nativeOpen() && f.manager.m_currentVirtualKeyboardRef === ref);
+    assert.equal(f.nodes.size, 0);
+    assert.equal(f.dom.text(password), "");
+    assert.equal(f.deliveries.length, 0);
+    f.bridge.dispose();
+}
+{
+    const f = fixture(false, true, false, false, true);
+    const e = f.dom.field();
+    f.manager.m_ActiveElementProps.onTextEntered = value => f.deliveries.push(value);
+    const request = domOwned(f);
+    assert(f.bridge.send(request, "ordinary"));
+    f.manager.m_ActiveElementProps.onEnterKeyPress = () => { e.type = "password"; return "Enter"; };
+    assert(!f.bridge.send(request, "Enter", true), "a callback that changes the type cannot forward a key");
+    assert(!f.bridge.send(request, "stale") && f.step().steam && f.nativeOpen());
+    assert.deepEqual(f.deliveries, ["ordinary"]);
+    f.bridge.dispose();
+}
+{
+    const f = fixture(false, true, false, false, true);
+    const e = f.dom.field(), request = domOwned(f);
+    assert(f.bridge.send(request, "public"));
+    e.onKeyDown = event => { if (event.key === "Backspace") e.type = "password"; };
+    assert(!f.bridge.send(request, "Backspace", true), "recheck privacy before the default edit");
+    assert.equal(f.dom.text(e), "public");
+    assert(f.step().steam && f.nativeOpen());
+    f.bridge.dispose();
+}
+for (const changesBack of [false, true]) {
+    const f = fixture(false, true, false, false, true);
+    const e = f.dom.field();
+    f.deferClose(true);
+    f.step(); f.manager.SetVirtualKeyboardShownInternal(true);
+    const pending = f.step();
+    e.type = "password";
+    const closing = f.step(pending.request);
+    assert(closing.open && closing.steam && !closing.eligible && !f.bridge.send(pending.request, "stale"));
+    if (changesBack) e.type = "text"; // Cannot revive the request that observed a password.
+    f.flushCloses();
+    assert(f.step().steam && f.nativeOpen() && f.dom.doc.activeElement === e,
+        "finish the pending close before handing the protected field back");
+    f.bridge.dispose();
+}
+{
+    const f = fixture(true, true, false, false, true, false, 3000);
+    f.dom.field().type = "password";
+    const s = f.step();
+    assert(s.steam && !s.eligible && f.nativeOpen() && !f.calls.includes("native-hide"),
+        "update adoption leaves a handed-back password keyboard visible");
+    f.bridge.dispose();
+}
+{
+    const f = fixture(false, true, false, false, true), e = f.dom.field();
+    const request = domOwned(f);
+    f.restoreAs(null); // Steam has not yet acknowledged its Show.
+    e.type = "password";
+    const waiting = f.step(request);
+    assert(waiting.open && waiting.steam && !waiting.eligible && !f.nativeOpen() && f.bridge.diagnostics().restoring,
+        "Focus mode and dictation holds must yield throughout a pending private hand-back");
+    f.status({bIsOpen: true, sOverlayKey: MAIN});
+    assert(f.step().steam && f.nativeOpen() && f.dom.doc.activeElement === e);
+    f.bridge.dispose();
+}
 for (const production of [false, true]) for (const field of [false, true]) {
     const f = fixture(false, production, false, false, true), e = field ? f.dom.field() : null;
     const generation = domOwned(f, field);

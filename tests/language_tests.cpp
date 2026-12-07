@@ -104,10 +104,22 @@ void key_flicks() {
         }
         throw std::runtime_error("no key " + action);
     };
+    // A key's height on the panel: the pull is measured in it.
+    const auto height = [&](const std::string& action) {
+        const auto view = app.view();
+        for (const auto& key : view.layout->keys) {
+            if (key.action == action) {
+                return panel_rect(view, key.bounds).height;
+            }
+        }
+        throw std::runtime_error("no key " + action);
+    };
     double now = 1;
-    // Presses, pulls down by `dy` panel pixels, holds for `hold` seconds and lets go.
-    const auto flick = [&](const std::string& action, double dy, double hold = .05) {
+    // Presses, pulls down by `pull` of the key's heights, holds for `hold`
+    // seconds and lets go.
+    const auto flick = [&](const std::string& action, double pull, double hold = .05) {
         const auto [x, y] = centre(action);
+        const double dy = pull * height(action);
         require(app.down(0, x, y, now), "a key flick starts with a press");
         app.move(0, x, y + dy / 2);
         app.move(0, x, y + dy);
@@ -133,13 +145,17 @@ void key_flicks() {
         app.up(0, x, y);
     }
     require(typed() == "6", "and types its character then");
-    flick("Digit6", 60);
-    require(typed() == "6^", "pulled down, the Shift character: 6 then ^, as on an iPad");
+    flick("Digit6", .7);
+    require(typed() == "66", "pulled down by less than its height, a key types itself");
+    flick("Digit6", 1.1);
+    require(typed() == "66^", "pulled down by its height, the Shift character: 6 then ^");
+    sink.events.clear();
+    flick("Digit6", 0);
     flick("KeyK", 0);
-    flick("KeyK", 60);
-    require(typed() == "6^kK", "a letter flicks to its capital while swipe isn't on");
-    flick("Digit6", 60, 1.5);
-    require(typed() == "6^kK^", "held, it types once: character keys don't repeat");
+    flick("KeyK", 1.1);
+    require(typed() == "6kK", "a letter flicks to its capital while swipe isn't on");
+    flick("Digit6", 1.1, 1.5);
+    require(typed() == "6kK^", "held, it types once: character keys don't repeat");
     sink.events.clear();
     {
         // Backspace keeps acting on press, held down for the target to repeat.
@@ -151,8 +167,8 @@ void key_flicks() {
     sink.events.clear();
     click(app, "CapsLock");
     flick("KeyK", 0);
-    flick("KeyK", 60);
-    flick("Digit6", 60);
+    flick("KeyK", 1.1);
+    flick("Digit6", 1.1);
     require(typed() == "KK^", "with Caps Lock a flick still types what the key shows");
     click(app, "CapsLock");
     sink.events.clear();
@@ -160,7 +176,7 @@ void key_flicks() {
         // A flick past the threshold that comes back up types the key itself.
         const auto [x, y] = centre("Digit6");
         app.down(0, x, y, now);
-        app.move(0, x, y + 60);
+        app.move(0, x, y + 1.1 * height("Digit6"));
         app.move(0, x, y + 2);
         app.up(0, x, y + 2);
     }
@@ -168,18 +184,18 @@ void key_flicks() {
     // German: ´ flicks to its Shift character `, a dead grave that composes.
     app.apply({"international-full", "de-de", "graphite"});
     sink.events.clear();
-    flick("Equal", 60);
+    flick("Equal", 1.1);
     flick("KeyE", 0);
     require(typed() == "è", "a dead Shift character composes with the next key");
     if (CjkComposer::supported("korean-2set")) {
         // Korean: ㅂ flicks to ㅃ, the jamo its Shift gives.
         app.apply({"en-us-full", "ko-kr", "graphite"});
-        flick("KeyQ", 60);
+        flick("KeyQ", 1.1);
         require(app.view().preedit == "ㅃ", "ㅂ flicks to ㅃ");
         click(app, "Escape");
         sink.events.clear();
-        flick("Digit6", 60);
-        flick("Slash", 60);
+        flick("Digit6", 1.1);
+        flick("Slash", 1.1);
         require(typed() == "^?", "and its digits and punctuation flick as on US QWERTY");
     }
     if (CjkComposer::supported("chinese-zhuyin")) {
@@ -193,18 +209,18 @@ void key_flicks() {
         require(app.view().preedit == "ㄅ" && app.view().focus_shake_since == shaken,
                 "a tap that only composes needs no target");
         click(app, "Escape");
-        flick("Digit1", 60);
+        flick("Digit1", 1.1);
         require(typed().empty() && app.view().focus_shake_since != shaken,
                 "a pull that types waits for a target");
         app.set_dashboard_focus(false);
-        flick("Digit1", 60);
+        flick("Digit1", 1.1);
         require(typed() == "！", "with one, the pull types its punctuation");
     }
     // Text the field refuses at release waits for Enter's retry, as a press's does.
     app.apply({"en-us-full", "en-us", "graphite"});
     sink.events.clear();
     sink.accept = false;
-    flick("Digit6", 60);
+    flick("Digit6", 1.1);
     sink.accept = true;
     require(typed().empty(), "a refused flick types nothing yet");
     click(app, "Enter");
@@ -236,8 +252,8 @@ void key_flicks() {
         require(pulled("KeyE") == "E" && pulled("KeyK") == "K",
                 "in Latin mode, letters to their capitals");
         sink.events.clear();
-        flick("KeyK", 60);
-        flick("KeyE", 60);
+        flick("KeyK", 1.1);
+        flick("KeyE", 1.1);
         require(typed() == "KE", "and type them");
         click(app, "KanaMode");
     }
@@ -263,20 +279,92 @@ void key_flicks() {
         const auto [x, y] = centre("Digit6");
         app.down(0, x, y, now);
         require(typed() == "6", "paused, a key types on press");
-        app.move(0, x, y + 60);
-        app.up(0, x, y + 60);
+        app.move(0, x, y + 1.1 * height("Digit6"));
+        app.up(0, x, y + 1.1 * height("Digit6"));
         require(typed() == "6", "and pulling it down types nothing more");
         toggle();
         sink.events.clear();
-        flick("Digit6", 60);
+        flick("Digit6", 1.1);
         require(typed() == "^", "switched back on, it flicks again");
     }
     // Romaji composes lowercase: its letters don't flick, its digits do.
     app.apply({"en-us-full", "ja-romaji", "graphite"});
-    flick("KeyK", 60);
+    flick("KeyK", 1.1);
     flick("KeyA", 0);
     require(app.view().preedit == "か", "a romaji letter types its romaji, flicked or not");
     click(app, "Escape");
+}
+// Pull distance: the pull a Shift character takes, in the key's own heights.
+void key_flick_distances() {
+    const auto path =
+        fs::temp_directory_path() / ("framekeyboard-flick-distance-" + std::to_string(getpid()));
+    fs::create_directories(path);
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{path};
+    // What a pull of each length types, for each saved distance.
+    const std::vector<std::pair<std::string, std::string>> cases{
+        {"", "6^^"}, {R"(,"key_flick_distance":0.5)", "^^^"}, {R"(,"key_flick_distance":2)", "66^"}};
+    for (const auto& [saved, expected] : cases) {
+        std::ofstream(path / "config.json")
+            << R"({"schema_version":1,"active":{"layout":"en-us-full","language":"en-us","theme":"graphite"},)"
+            << R"("key_flicks":true)" << saved << "}";
+        Options options;
+        options.config_dir = path;
+        options.input = InputBackend::Ei;
+        options.mode = Mode::Vr;
+        options.target_language = "en-us";
+        options.start_enabled = true;
+        Sink sink;
+        App app(options, sink);
+        const auto view = app.view();
+        const auto key = std::find_if(view.layout->keys.begin(), view.layout->keys.end(),
+                                      [](const Key& k) { return k.action == "Digit6"; });
+        const auto r = panel_rect(view, key->bounds);
+        const double x = r.x + r.width / 2, y = r.y + r.height / 2;
+        double now = 1;
+        for (const double pull : {.6, 1.1, 2.1}) {
+            app.down(0, x, y, now += .1);
+            app.move(0, x, y + pull * r.height);
+            app.up(0, x, y + pull * r.height);
+        }
+        std::string text;
+        for (const auto& event : sink.events) {
+            text += event;
+        }
+        const auto message =
+            "pulls of .6, 1.1 and 2.1 key heights with" + saved + " type " + expected + ", not " + text;
+        require(text == expected, message.c_str());
+    }
+    {
+        // At 2.0x the bottom letter row has less room below it than the
+        // pull: one to just inside the case's foot still makes the flick.
+        std::ofstream(path / "config.json")
+            << R"({"schema_version":1,"active":{"layout":"en-us-full","language":"en-us","theme":"graphite"},)"
+            << R"("key_flicks":true,"key_flick_distance":2})";
+        Options options;
+        options.config_dir = path;
+        options.input = InputBackend::Ei;
+        options.mode = Mode::Vr;
+        options.target_language = "en-us";
+        options.start_enabled = true;
+        Sink sink;
+        App app(options, sink);
+        const auto view = app.view();
+        const auto key = std::find_if(view.layout->keys.begin(), view.layout->keys.end(),
+                                      [](const Key& k) { return k.action == "Slash"; });
+        const auto r = panel_rect(view, key->bounds);
+        const auto foot = panel_case_bounds(view);
+        require(r.y + r.height / 2 + 2 * r.height > foot.y + foot.height,
+                "a 2.0x pull from the bottom letter row runs past the case");
+        const double x = r.x + r.width / 2, y = r.y + r.height / 2, bottom = foot.y + foot.height - 2;
+        app.down(0, x, y, 1);
+        app.move(0, x, bottom);
+        app.up(0, x, bottom);
+        require(sink.events == std::vector<std::string>{"?"},
+                "a pull to the case's foot types its Shift character");
+    }
 }
 void unicode_input() {
     const auto path =
@@ -2775,6 +2863,7 @@ int main(int argc, char** argv) {
         require(group.empty() || group == "--core", "unknown test group");
         input_gate_recovery();
         key_flicks();
+        key_flick_distances();
         struct Case {
             const char* id;
             const char* layout;

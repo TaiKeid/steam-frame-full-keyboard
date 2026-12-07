@@ -217,6 +217,13 @@
     const editableIn = (e, d) => e?.isConnected && e.ownerDocument === d && !e.disabled && !e.readOnly &&
         (e.tagName === "TEXTAREA" || e.tagName === "INPUT" &&
             ["text", "search", "password", "tel", "url"].includes(e.type) || e.isContentEditable === true);
+    // A Steam manager can expose both a DOM field and a direct callback.
+    // The focused field's type governs either route; its value is private.
+    function passwordFocused(owner) {
+        const element = owner.manager.m_ownerWindow?.document?.activeElement;
+        return element?.tagName === "INPUT" && element.type === "password";
+    }
+    const passwordRequest = key => owners.some(o => o.key === key && passwordFocused(o));
     function routeFor(owner) {
         const m = owner.manager;
         if (owner.document?.visibilityState === "hidden") return null;
@@ -256,6 +263,7 @@
         if (element && text === "Enter" && !shift && session.props?.onEnterKeyPress != null) {
             const enter = session.props.onEnterKeyPress;
             const action = typeof enter === "function" ? enter.call(session.props) : enter;
+            if (passwordFocused(session.owner)) return false;
             if (!action) return true;
             if (action === "VKClose") { releaseLogical(false); return true; }
             if (action !== "Enter") return false;
@@ -267,6 +275,7 @@
         const accepted = target.dispatchEvent(event("keydown"));
         try {
             if (!accepted || element && d.activeElement !== element) return true;
+            if (passwordFocused(session.owner)) return false; // keydown may have changed the type.
             if (text === "Tab") {
                 const items = [...d.querySelectorAll("input,textarea,button,a[href],[tabindex]")]
                     .filter(e => !e.disabled && e.tabIndex >= 0 && e.getClientRects().length)
@@ -293,17 +302,19 @@
         // Each value must have the type Steam's store gives it: an undefined
         // dispatch flag is never false, and never ignored for the flags' sake.
         return externalTarget(s) || typeof s.dispatch === "boolean" && Number.isInteger(s.flags) &&
-            ownSteam(s.key) && (s.dispatch === false || flag(s, 1)) &&
+            ownSteam(s.key) && !passwordRequest(s.key) && (s.dispatch === false || flag(s, 1)) &&
             owners.some(o => o.key === s.key && routeReady(o));
     }
     function candidate(s) {
         if (externalTarget(s)) return preparedExternal?.key === s.key ? preparedExternal : null;
+        if (!potential(s)) return null;
         const choices = owners.filter(o => {
+            if (o.key !== s.key) return false;
             const route = routeFor(o);
-            return o.key === s.key && route && (route.kind !== "callback" ||
+            return route && (route.kind !== "callback" ||
                 typeof o.manager.m_fnVROnTextEnteredOverride === "function");
         });
-        return potential(s) && choices.length === 1 ? choices[0] : null;
+        return choices.length === 1 ? choices[0] : null;
     }
     const targetOf = manager => manager.m_currentVirtualKeyboardRef || manager.m_ActiveElementProps || null;
     function fieldRequest(s) {
@@ -366,8 +377,12 @@
             reason = "owner-hidden";
         } else if (restore && session?.route?.kind === "dom") {
             const current = routeFor(session.owner);
-            if (current?.kind !== "dom" || current.element !== session.route.element ||
-                targetOf(session.owner.manager) !== session.target) {
+            // The manager can already own a new password field by its callback
+            // or current validated ref. Reopen Steam without reinstalling the old ref.
+            const privateTarget = passwordFocused(session.owner) && (current?.kind === "callback" ||
+                current?.kind === "dom" && current.ref === session.owner.manager.m_currentVirtualKeyboardRef);
+            if (!privateTarget && (current?.kind !== "dom" || current.element !== session.route.element ||
+                targetOf(session.owner.manager) !== session.target)) {
                 // Blur can precede Steam clearing its ref, even on expiry or
                 // helper shutdown. Do not revive that field or hide a newer one.
                 restore = closeNative = false;
@@ -477,7 +492,8 @@
                 throw Error("steam-popup-changed");
             rescan();
             native = nativeStatus();
-            if (!native.open || native.key !== closingKey) closingUntil = 0;
+            if (!native.open || native.key !== closingKey || (closingUntil && passwordRequest(native.key)))
+                closingUntil = 0;
             checkRestore();
             if (!restoringOwner && restoringUntil && (native.open || time >= restoringUntil)) restoringUntil = 0;
             if (!native.open && !restoringUntil) ignoreOpen = false;
@@ -517,7 +533,7 @@
                     }
                 } else if (!frame?.visible || frame.id !== handoff.frame) handoff = null;
             }
-            if (handoff && ownSteam(handoff.key)) {
+            if (handoff && ownSteam(handoff.key) && !passwordRequest(handoff.key)) {
                 const choices = owners.filter(o => o.key === handoff.key && routeReady(o));
                 if (choices.length === 1) begin(choices[0]);
             }
@@ -530,6 +546,12 @@
             if (logical) {
                 if (!fresh() || time >= deadline && acknowledged !== request) {
                     releaseLogical(true, true, fresh() ? "request-timeout" : "lease-expired");
+                } else if (!logical.owner.external && (logical.privateHandoff || passwordFocused(logical.owner)) &&
+                    (!native.open || native.key === logical.owner.key)) {
+                    // Finish consuming our physical Hide before reopening Steam.
+                    // Once private, this generation may never be acknowledged.
+                    logical.privateHandoff = true;
+                    if (!closingNative || (!native.open && !expectedClose)) releaseLogical(true);
                 } else if (newOpen && !closingNative && acknowledged === request && buttonRequest(native)) {
                     // The resident panel is already open, even if its previous app
                     // was closed. Consume this button toggle across supported owners.
@@ -658,6 +680,7 @@
         if (logical || updateCloseKey == null || !native.open || native.key !== updateCloseKey ||
             !fresh() || typeof externalHide !== "function") return;
         updateCloseKey = null;
+        if (passwordRequest(native.key)) return; // Even an update leaves this keyboard with Steam.
         handedBack = false;
         ignoreOpen = true;
         closingUntil = now() + REQUEST_MS;
@@ -667,11 +690,14 @@
     }
     function snapshot() {
         const eligible = !!logical && !closingNative && !ignoreOpen;
-        return {version: VERSION, request, open: !!logical || !!native.open || !!handoff, eligible, idle: idle(),
-            // Steam's keyboard serves a request left native, such as a web
-            // page's field; not one the bridge is closing for its own reasons.
-            // Null, not false, while the status is unknown.
-            steam: statusUnknown() && !logical ? null : !logical && !!native.open && ignoreOpen && now() >= closingUntil,
+        // Keep the app's Focus mode and dictation holds off while Steam's
+        // physical close/restore notifications catch up with a private hand-back.
+        const returningPassword = !!logical?.privateHandoff || (!!restoringOwner && passwordFocused(restoringOwner));
+        // Null until Steam reports whether it has an open keyboard.
+        const steam = statusUnknown() && !logical ? null :
+            !logical && !!native.open && ignoreOpen && now() >= closingUntil;
+        return {version: VERSION, request, open: returningPassword || !!logical || !!native.open || !!handoff,
+            eligible, idle: idle(), steam: returningPassword || steam,
             active: eligible && acknowledged === request && fresh(),
             local: !!logical?.owner.external && !logical.owner.stream,
             stream: !!logical?.owner.stream, multiline: multiline(logical),
@@ -1028,18 +1054,22 @@
             // The renderer's override can call VRKeyboard.SendText, which requires
             // an open native session. Keep Enter/Done handling in the manager, but
             // dispatch this one call only to its retained field callback.
-            const override = value => targetText(value);
+            let refused = false;
+            const override = value => {
+                if (passwordFocused(session.owner)) { refused = true; return; }
+                return targetText(value);
+            };
             manager.m_fnVROnTextEnteredOverride = override;
             try {
                 if (key) session.owner.keyDown.call(manager, text, false);
-                else targetText(text);
+                else override(text);
             }
             finally {
                 if (manager.m_fnVROnTextEnteredOverride === override)
                     manager.m_fnVROnTextEnteredOverride = previous;
             }
             inspect();
-            return true;
+            return !refused;
         },
         dismiss(generation) {
             inspect();

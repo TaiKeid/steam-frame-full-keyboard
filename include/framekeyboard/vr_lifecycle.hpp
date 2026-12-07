@@ -13,7 +13,9 @@ struct VrLifecycleEffects {
     std::function<void(bool)> route_input, set_interaction;
     std::function<void(double)> show_overlay, retry_bridge;
     std::function<void()> summon, dismiss_request;
-    std::function<void(std::uint32_t)> cancel_device;
+    // `clicked`: the device's trigger was pulled off the keyboard, so the
+    // field's cursor may have moved (App::cancel_pointer).
+    std::function<void(std::uint32_t, bool clicked)> cancel_device;
     // Sleep additionally stops input producers, while keeping local drafts.
     std::function<void()> sleep_input;
 };
@@ -156,7 +158,8 @@ class VrLifecycle {
     // Presentation/session ownership stays intact for normal wake recovery.
     void suspend_input();
     void device_lost(std::uint32_t device, std::optional<std::uint32_t> drag_owner);
-    void pointer_left(std::uint32_t device, bool dragging);
+    // `clicked`: it left with its trigger pulled, perhaps clicking the app.
+    void pointer_left(std::uint32_t device, bool dragging, bool clicked = false);
     void request_recenter();
     bool should_sample_tracking(bool dashboard_visible, double now) const;
     void tracking_sampled(bool valid, double now);

@@ -1,4 +1,5 @@
 #include "framekeyboard/output.hpp"
+#include "framekeyboard/shell_sink.hpp"
 
 #include <iostream>
 #include <linux/input-event-codes.h>
@@ -254,6 +255,228 @@ void held_keys() {
     output.tick(100);
     require(sink.events == std::vector<std::string>{"a", "14:1", "14:2", "14:0"},
             "held key repeats and receives exactly one release");
+}
+// A press keeps its destination after the initial output run drains (R469).
+void released_repeat_keeps_other_modifier_holds() {
+    for (const bool ack_before_release : {false, true}) {
+        NullSink unused;
+        ShellRouter sink(unused);
+        sink.set_on(true);
+        sink.set_context("field");
+        OutputController output(sink);
+        output.set_enabled(true);
+        output.send(KEY_LEFTCTRL, 1);
+        output.native_press(0, {KEY_LEFTCTRL, KEY_LEFT}, KEY_LEFT, 10);
+        for (const auto& event : sink.take_events()) {
+            sink.acknowledge(event.context, event.seq);
+        }
+        output.tick(10);
+        output.tick(10.6);
+        const auto repeats = sink.take_events();
+        require(repeats.size() == 1 && repeats.front().repeat, "Left repeat awaits its acknowledgment");
+        if (ack_before_release) {
+            sink.acknowledge(repeats.front().context, repeats.front().seq);
+            output.tick(10.601);
+        }
+        output.release(0);
+        output.tick(10.602);
+        if (!ack_before_release) {
+            sink.acknowledge(repeats.front().context, repeats.front().seq);
+        }
+        output.native_press(1, {KEY_LEFTCTRL, KEY_S}, KEY_S, 11);
+        output.tick(11);
+        const auto chord = sink.take_events();
+        require(chord.size() == 1 && chord.front().key == "KeyS" && !chord.front().modifiers.empty(),
+                "releasing a repeat preserves the independent Ctrl hold in either ack order");
+    }
+}
+void completion_synchronous_refusal_ownership() {
+    struct Immediate : Transport {
+        bool refuse_all{}, refuse_space{};
+        bool commit_text(const std::string& value) override {
+            if (refuse_all || (refuse_space && value == " ")) {
+                return false;
+            }
+            events.push_back(value);
+            return true;
+        }
+    } sink;
+    OutputController output(sink);
+    output.set_enabled(true);
+    sink.refuse_all = true;
+    require(!output.commit_completion_text("lo ", output.focus(), true) && !output.retry_available() &&
+                sink.events.empty(),
+            "an immediately refused short suffix leaves its suggestion responsible for retry");
+    sink.refuse_all = false;
+    sink.refuse_space = true;
+    require(output.commit_completion_text("lo ", output.focus(), true) && output.retry_text() == " " &&
+                sink.events == std::vector<std::string>{"lo"},
+            "a delivered suffix transfers ownership and only the refused space is retained");
+    sink.refuse_space = false;
+    require(output.retry() && sink.events == std::vector<std::string>{"lo", " "},
+            "retrying the space never duplicates the suffix");
+}
+void completion_automatic_space_ownership() {
+    for (const bool retry : {false, true}) {
+        Transport sink;
+        sink.window = 7;
+        OutputController output(sink);
+        output.set_enabled(true);
+        require(output.commit_completion_text("lo ", output.focus(), true), "suffix and space admitted");
+        require(sink.events == std::vector<std::string>{"lo"}, "the suffix goes before its space");
+        if (retry) {
+            sink.done = true;
+            sink.success = false;
+            output.tick(1);
+            require(output.retry_text() == "lo ", "the retry owns the complete unsent suffix and space");
+        }
+        output.set_automatic_spaces(false);
+        output.set_automatic_spaces(true); // Returning to text never restores an omitted space.
+        if (retry) {
+            require(output.retry_text() == "lo", "no-space hint removes the retry's generated space");
+            sink.success = true;
+            require(output.retry(), "the suffix remains retryable in its prefix's window");
+        }
+        sink.done = true;
+        output.tick(2);
+        require(!output.text_pending() && sink.events.back() == "lo",
+                "no generated space follows the active suffix");
+        require(output.commit_key_text(" ") && sink.events.back() == " ", "an explicit space survives");
+    }
+    struct Stream : Transport {
+        bool stream_focused() const override { return true; }
+    } sink;
+    OutputController output(sink);
+    output.set_enabled(true);
+    require(output.commit_completion_text("loé ", output.focus(), true), "paced suffix admitted");
+    output.set_automatic_spaces(false);
+    output.set_automatic_spaces(true);
+    for (int i = 0; i < 5; ++i) {
+        sink.done = true;
+        output.tick(3 + i);
+    }
+    require(sink.events == std::vector<std::string>{"l", "o", "é"} && !output.text_pending(),
+            "a no-space hint during per-character output removes the still-unsent trailing space");
+    Transport full;
+    OutputController bounded(full);
+    bounded.set_enabled(true);
+    for (std::size_t i = 0; i < OutputController::capacity - 1; ++i) {
+        require(bounded.commit_key_text("a"), "queue filled to its final slot");
+    }
+    const auto before = bounded.queued();
+    require(!bounded.commit_completion_text("lo ", bounded.focus(), true) &&
+                bounded.queued() == before &&
+                bounded.pending_entries() == OutputController::capacity - 1,
+            "one free slot cannot admit half of a suffix-and-space sequence");
+}
+void completion_suffix_keeps_prefix_focus() {
+    struct Desktop : Transport {
+        std::uint64_t serial{1};
+        std::uint64_t focus_serial() const override { return serial; }
+    };
+    for (const bool activation : {false, true}) {
+        for (const bool failed_first : {false, true}) {
+            Desktop sink;
+            sink.window = 7;
+            OutputController output(sink);
+            output.set_enabled(true);
+            output.tick(1);
+            if (!failed_first) {
+                character(output, 0, "l");
+            }
+            require(output.commit_completion_text("lo ", output.focus()), "completion admitted for A");
+            if (failed_first) {
+                sink.done = true;
+                sink.success = false;
+                output.tick(1.1);
+                require(output.retry_text() == "lo ", "same-target suffix failure can be retried");
+            }
+            const auto sent = sink.events.size();
+            if (activation) {
+                ++sink.serial;
+            } else {
+                ++sink.window;
+            }
+            sink.done = sink.success = true;
+            output.tick(2);
+            output.retry();
+            output.tick(3);
+            require(sink.events.size() == sent && !output.retry_available(),
+                    "a queued or failed completion suffix never moves to B on Enter");
+        }
+    }
+}
+void held_repeats_keep_press_focus() {
+    struct Desktop : Transport {
+        std::uint64_t serial{1};
+        std::uint64_t focus_serial() const override { return serial; }
+    };
+    for (const bool activation : {false, true}) {
+        for (const bool native : {false, true}) {
+            for (const bool queued : {false, true}) {
+                Desktop sink;
+                sink.window = 7;
+                OutputController output(sink);
+                output.set_enabled(true);
+                output.tick(1);
+                if (native) {
+                    output.native_press(0, {KEY_BACKSPACE}, KEY_BACKSPACE, 1);
+                    output.native_press(1, {KEY_BACKSPACE}, KEY_BACKSPACE, 1);
+                } else {
+                    require(output.text_press(0, "1", 1), "digit pressed in A");
+                    sink.done = true;
+                    output.tick(1.1);
+                }
+                if (queued) {
+                    sink.barrier = !native;
+                    sink.slow_keys = native;
+                    output.tick(1.7);
+                }
+                const auto before = sink.events.size();
+                if (activation) {
+                    ++sink.serial;
+                } else {
+                    ++sink.window;
+                }
+                output.tick(1.8);
+                require(sink.events.size() == before + (native ? 1 : 0),
+                        "focus loss sends only the shared native release, never another repeat");
+                require(!output.retry_available(), "a retired repeat cannot become retry text");
+                sink.barrier = sink.slow_keys = false;
+                sink.window = 7;
+                sink.serial = 1;
+                const auto released = sink.events.size();
+                output.tick(2.5);
+                require(sink.events.size() == released, "returning to A cannot revive the old hold");
+                if (native) {
+                    output.native_press(2, {KEY_BACKSPACE}, KEY_BACKSPACE, 3);
+                    output.release(2);
+                } else {
+                    require(output.text_press(2, "2", 3), "a fresh press is accepted");
+                    output.release(2);
+                }
+                require(sink.events.size() > released, "a deliberate fresh press still types");
+            }
+        }
+    }
+}
+void blocked_repeat_can_still_be_released() {
+    Transport sink;
+    OutputController output(sink);
+    output.set_enabled(true);
+    require(output.text_press(0, "1", 1), "digit submitted");
+    sink.done = true;
+    output.tick(1);
+    const auto before = output.repeats_queued();
+    sink.barrier = true;
+    output.tick(1.51);
+    require(output.repeat_precedes_edit(before) && output.last_repeat_sent() == before,
+            "an edit would queue behind the blocked repeat");
+    output.release(0);
+    require(!output.repeat_precedes_edit(before), "releasing the digit cancels its unsent repeat");
+    sink.barrier = false;
+    output.tick(1.6);
+    require(sink.events == std::vector<std::string>{"1"}, "only the original digit reached the field");
 }
 void release_and_capacity() {
     Transport sink;
@@ -556,6 +779,116 @@ void focus_change() {
 // kept and typed again. A whole commit and a finished Unicode entry report
 // no acknowledged characters then, and a per-character commit one fewer
 // than it has.
+// Taps bound to a SteamOS Desktop activation, as a swiped word's deletion:
+// once another Desktop window activates, inside the same Gamescope window,
+// none of them goes, also after some went.
+void taps_bound_to_activation() {
+    struct Desktop : Transport {
+        std::uint64_t serial{1};
+        bool move_on_release{};
+        std::uint64_t focus_serial() const override { return serial; }
+        void send(int code, int value) override {
+            Transport::send(code, value);
+            if (move_on_release && value == 0) {
+                ++serial;
+            }
+        }
+    } sink;
+    sink.slow_keys = true; // each key waits for its result
+    OutputController output(sink);
+    output.set_enabled(true);
+    output.tick(1);
+    output.set_swipe_target(output.focus());
+    require(output.taps_then_text(KEY_BACKSPACE, 5, {}), "five deletions queued for activation 1");
+    output.set_swipe_target({});
+    sink.native_done = true;
+    output.tick(1.1);
+    sink.native_done = true;
+    output.tick(1.2);
+    const auto sent = std::count(sink.events.begin(), sink.events.end(), std::string("14:1"));
+    require(sent >= 1 && sent < 5, "some went in activation 1");
+    sink.serial = 2; // another Desktop window activates
+    for (int i = 0; i < 10; ++i) {
+        sink.native_done = true;
+        output.tick(1.3 + i * .1);
+    }
+    require(std::count(sink.events.begin(), sink.events.end(), std::string("14:1")) == sent,
+            "none goes once another Desktop window has the keys");
+    // The last release may change focus inside the drain, when only the
+    // replacement text remains. It cannot become plain text for Enter to retry.
+    output.cancel();
+    sink.native_done = false;
+    output.set_swipe_target(output.focus());
+    require(output.taps_then_text(KEY_BACKSPACE, 1, "new"), "tap and replacement are queued");
+    output.set_swipe_target({});
+    const auto failures = output.failures();
+    sink.move_on_release = true;
+    sink.native_done = true;
+    output.tick(2.5);
+    sink.move_on_release = false;
+    require(output.failures() == failures + 1 && !output.retry_available() &&
+                std::find(sink.events.begin(), sink.events.end(), "new") == sink.events.end(),
+            "the interrupted correction is discarded");
+
+    // Unbound taps are unaffected.
+    output.cancel();
+    sink.events.clear();
+    require(output.taps_then_text(KEY_BACKSPACE, 2, {}), "unbound taps queued");
+    for (int i = 0; i < 6; ++i) {
+        sink.native_done = true;
+        output.tick(3 + i * .1);
+    }
+    require(std::count(sink.events.begin(), sink.events.end(), std::string("14:1")) == 2,
+            "unbound taps go whatever the activation");
+}
+// Text queued in one SteamOS Desktop window doesn't reach another that
+// activates before it goes, inside the same Gamescope window (R450).
+void queued_text_stays_in_its_activation() {
+    struct Desktop : Transport {
+        std::uint64_t serial{1};
+        std::uint64_t focus_serial() const override { return serial; }
+    } sink;
+    sink.window = 7;
+    OutputController output(sink);
+    output.set_enabled(true);
+    output.tick(1);
+    character(output, 0, "a");
+    require(output.replace_text(1, "helo"), "a correction queued behind it");
+    require(output.commit_text(" hello"), "and a word");
+    sink.serial = 2; // another Desktop window activates
+    sink.done = true;
+    output.tick(2);
+    require(sink.events == std::vector<std::string>{"a"},
+            "nothing queued in the first window reaches the second");
+    require(output.failures() == 1, "it waits for Enter's retry instead");
+}
+// Focus moves as the target acknowledges an entry, within one drain: the
+// next entry doesn't go out to the new window (R450).
+void focus_moves_during_a_drain() {
+    struct Desktop : Transport {
+        std::uint64_t serial{1};
+        bool move_on_ack{};
+        std::uint64_t focus_serial() const override { return serial; }
+        bool commit_text(const std::string& value) override {
+            const bool acknowledged = pending && done;
+            const bool result = Transport::commit_text(value);
+            if (acknowledged && move_on_ack) {
+                serial = 2; // the activation report arrives with the acknowledgement
+            }
+            return result;
+        }
+    } sink;
+    sink.window = 7;
+    OutputController output(sink);
+    output.set_enabled(true);
+    output.tick(1);
+    character(output, 0, "a");
+    require(output.replace_text(1, "helo"), "a correction queued behind it");
+    sink.move_on_ack = true;
+    sink.done = true;
+    output.tick(2);
+    require(sink.events == std::vector<std::string>{"a"}, "the correction doesn't reach the new window");
+}
 void focus_change_after_delivery() {
     for (const auto& [text, acknowledged] :
          {std::pair<std::string, std::size_t>{"ありがとう", 0}, {"hello", 4}}) {
@@ -760,6 +1093,13 @@ void stream_client() {
     sink.done = true;
     output.tick(1.3);
     require(!output.text_pending() && sink.events.size() == 9, "and that's all");
+    // Deleting a swiped word: the taps alone, spaced as before, and no text.
+    require(output.taps_then_text(KEY_BACKSPACE, 2, {}), "taps without text are queued");
+    output.tick(1.4);
+    output.tick(1.45);
+    require(sink.events.size() == 13 && sink.events.back() == "14:0" && !output.text_pending(),
+            "two Backspaces go, and nothing after them");
+    require(!output.taps_then_text(KEY_BACKSPACE, 0, {}), "nothing at all is refused");
     // Another window taking the keys between its characters keeps only the
     // rest for a retry: what went before is in the first window.
     sink.window = 7;
@@ -773,6 +1113,109 @@ void stream_client() {
     output.tick(2.2);
     require(output.failures() == 1 && output.retry_text() == "b" && !output.retry_uncertain(),
             "only the third is kept, certainly not sent");
+}
+// A transport failure or focus change must not retain private text for a
+// later public field's Enter retry (R468).
+void private_keys_do_not_enter_retry() {
+    for (const bool moved : {false, true}) {
+        Transport sink;
+        sink.window = 7;
+        OutputController output(sink);
+        output.set_enabled(true);
+        output.set_private_text(true);
+        require(output.commit_key_text("é"), "private key is submitted");
+        output.set_private_text(false);
+        sink.done = !moved;
+        sink.success = false;
+        if (moved) {
+            ++sink.window;
+        }
+        output.tick(1);
+        require(!output.retry_available() && !output.text_pending(),
+                "failed private input is never kept for Enter in a public field");
+        sink.success = true;
+        require(output.admit(true) && output.commit_key_text("x"),
+                "a refused private key cannot strand subsequent ordinary input");
+        sink.done = true;
+        output.tick(2);
+        require(sink.events == std::vector<std::string>{"é", "x"},
+                "the new direct key is delivered without replaying private text");
+    }
+}
+// A hint may precede a submitted space's eventual rejection (R466). Its
+// identity stays intact, but its later retry follows the current policy.
+void automatic_spaces_after_late_failure() {
+    for (const int kind : {0, 1, 2}) {
+        Transport sink;
+        OutputController output(sink);
+        output.set_enabled(true);
+        if (kind == 0) {
+            require(output.commit_swipe_text(" hello", true), "a prefixed word starts");
+        } else if (kind == 1) {
+            require(output.spaced_text("1", {}, 1, output.focus()), "a separate automatic space starts");
+        } else {
+            require(output.commit_key_text(" ") && output.commit_key_text("1"),
+                    "an explicit space starts");
+        }
+        const auto submitted = sink.text;
+        output.set_automatic_spaces(false);
+        require(sink.text == submitted && sink.pending,
+                "the submitted identity cannot change before its result is consumed");
+        sink.done = true;
+        sink.success = false;
+        output.tick(2);
+        require(output.retry_text() == (kind == 0   ? "hello"
+                                        : kind == 1 ? "1"
+                                                    : " 1"),
+                "a late failure removes generated spaces and preserves explicit ones");
+        sink.success = true;
+        require(output.retry(), "the remaining text has one explicit retry");
+        for (int i = 0; i < 3; ++i) {
+            sink.done = true;
+            output.tick(3 + i);
+        }
+        require(!output.retry_available() && !output.text_pending(), "the retry finishes once");
+        output.set_automatic_spaces(true);
+        require(output.commit_swipe_text(" next", true) && sink.events.back() == " next",
+                "ordinary text fields allow generated spaces again");
+    }
+}
+void private_hint_during_streamed_swipe() {
+    struct Stream : Transport {
+        bool stream_focused() const override { return true; }
+    };
+    enum class Result { Acknowledged, FailedBeforeHint, FailedAfterHint };
+    for (const auto result : {Result::Acknowledged, Result::FailedBeforeHint, Result::FailedAfterHint}) {
+        Stream sink;
+        OutputController output(sink);
+        output.set_enabled(true);
+        output.set_swipe_target(output.focus());
+        require(output.commit_text("héllo"), "stream accepts first character");
+        output.set_swipe_target({});
+        require(output.spaced_text("1", {}, 1, output.focus()), "ordinary digit queued with its space");
+        require(sink.events == std::vector<std::string>{"h"}, "only h has been submitted");
+        if (result != Result::FailedBeforeHint) {
+            output.keep_direct_keys();
+        }
+        sink.done = true;
+        sink.success = result == Result::Acknowledged;
+        output.tick(2);
+        if (result == Result::FailedBeforeHint) {
+            require(output.retry_text() == "héllo 1", "the normal retry kept the unsent text");
+            output.keep_direct_keys();
+        }
+        if (!sink.success) {
+            require(output.retry_text() == "1" && !output.retry_uncertain(),
+                    "the retry keeps only the unsent, typed digit");
+            sink.success = true;
+            require(output.retry(), "the digit can be retried");
+        }
+        sink.done = true;
+        output.tick(3);
+        require(sink.events == std::vector<std::string>{"h", "1"} && !output.retry_available() &&
+                    !output.text_pending(),
+                "the unsent suffix and space stayed out of the field");
+    }
 }
 // A modifier kept down by a direct hold (a lock, KeyboardState::hold_down)
 // comes up for text instead of holding it back; a key a hand holds still
@@ -839,6 +1282,82 @@ void release_holds_drops_direct_hold() {
     require(sink.events == std::vector<std::string>{"125:1", "18:1", "18:0", "125:0"},
             "after release_holds only the chord's own Super press and release reach the target");
 }
+void cursor_dependent_delivery_cancellation() {
+    for (bool replacement : {false, true}) {
+        struct Receiver : Transport {
+            int finishes{};
+            void finish_delivery() override { ++finishes; }
+        } sink;
+        OutputController output(sink);
+        output.set_enabled(true);
+        output.set_swipe_target(OutputFocus{});
+        if (replacement) {
+            require(output.replace_text(5, "help"), "replacement was admitted");
+        } else {
+            require(output.commit_swipe_text("hello", false), "swiped text was admitted");
+        }
+        output.set_swipe_target({});
+        require(output.commit_key_text("z"), "independent key was admitted");
+        require(output.caret_edits_pending(), "submitted edit keeps the off-key watch alive");
+        output.cancel_caret_edits();
+        require(sink.finishes == 1 && output.caret_edits_pending(),
+                "only the submitted request is finished and still owned");
+        sink.done = true;
+        output.tick(1);
+        require(sink.events.back() == "z" && !output.caret_edits_pending(),
+                "collecting an edit result preserves later deliberate input and ends the watch");
+        sink.done = true;
+        output.tick(2);
+        require(!output.text_pending() && !output.retry_available(), "no cleanup or retry is sent");
+    }
+    Transport sink;
+    OutputController output(sink);
+    output.set_enabled(true);
+    require(output.commit_key_text("h"), "prefix admitted");
+    require(output.commit_completion_text("ello ", {}, true), "completion admitted");
+    output.cancel_caret_edits();
+    sink.done = true;
+    output.tick(1);
+    require(sink.events == std::vector<std::string>{"h"},
+            "an unsent completion and generated space are discarded without deleting its prefix");
+    for (bool success : {false, true}) {
+        Transport native;
+        native.slow_keys = true;
+        OutputController keys(native);
+        keys.set_enabled(true);
+        keys.set_swipe_target(OutputFocus{});
+        require(keys.taps_then_text(KEY_BACKSPACE, 3, "word"), "caret edit admitted");
+        keys.set_swipe_target({});
+        require(keys.tap({KEY_TAB}), "independent native key admitted");
+        require(keys.commit_key_text("z"), "independent text admitted");
+        keys.cancel_caret_edits();
+        native.native_success = success;
+        native.native_done = true;
+        keys.tick(1);
+        require(native.events == std::vector<std::string>{"14:1", "14:0", "15:1"},
+                "a canceled edit's final ack releases its Backspace and preserves the queued Tab");
+        native.native_done = native.native_success = true;
+        keys.tick(2);
+        require(native.events.back() == "z" && !keys.retry_available(),
+                "a late edit failure creates no retry and preserves independent text");
+    }
+    Transport failed;
+    OutputController retry(failed);
+    retry.set_enabled(true);
+    retry.set_swipe_target(OutputFocus{1, 0});
+    failed.window = 1;
+    require(retry.commit_swipe_text(" hello", true), "standalone swipe admitted");
+    retry.set_swipe_target({});
+    failed.done = true;
+    failed.success = false;
+    retry.tick(1);
+    require(retry.retry_available(), "a refused standalone word is offered for explicit retry");
+    retry.cancel_caret_edits();
+    failed.window = 2;
+    failed.success = true;
+    require(retry.retry(), "a cursor click preserves the explicit standalone-text retry");
+    require(failed.events.back() == "hello", "the retry chooses the new destination without a space");
+}
 int main() {
     try {
         text_lifts_modifier_holds();
@@ -851,6 +1370,12 @@ int main() {
         stale_delivery_count();
         ambiguous_replacement();
         held_keys();
+        blocked_repeat_can_still_be_released();
+        held_repeats_keep_press_focus();
+        completion_suffix_keeps_prefix_focus();
+        completion_automatic_space_ownership();
+        completion_synchronous_refusal_ownership();
+        released_repeat_keeps_other_modifier_holds();
         release_and_capacity();
         modifier_snapshot();
         native_acknowledgement();
@@ -865,9 +1390,16 @@ int main() {
         release_keeps_accepted_output();
         focus_change();
         focus_change_after_delivery();
+        taps_bound_to_activation();
+        private_keys_do_not_enter_retry();
+        automatic_spaces_after_late_failure();
+        private_hint_during_streamed_swipe();
+        queued_text_stays_in_its_activation();
+        focus_moves_during_a_drain();
         retry_uncertainty();
         out_of_tick_composition_clock();
         cancellation();
+        cursor_dependent_delivery_cancellation();
         std::cout << "Ordered output, retries, cancellation, bounds and held-key cleanup passed.\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

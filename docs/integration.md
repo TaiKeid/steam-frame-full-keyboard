@@ -165,12 +165,14 @@ A shell can have several text fields. Without a way to tell them apart, switchin
 
 | Field | Values | Effect |
 | --- | --- | --- |
-| `purpose` | `text`, `password`, `pin`, `number`, `email`, `url`, `search`, `terminal` | `password`/`pin`: no swipe, suggestions, dictation, emoji or Japanese learning. `number`/`pin`: opens with the numpad shown and Num Lock on. `email`/`url`: no swipe autospace. `terminal`: no autospace, suggestions or Japanese learning; with normal output, Cut, Copy and Paste send Ctrl+Shift+C and Ctrl+Shift+V unless the focused program is a known terminal with keys of its own. |
+| `purpose` | `text`, `password`, `pin`, `number`, `email`, `url`, `search`, `terminal` | `password`/`pin`: direct keys only. The keyboard clears pending generated edits and composition, uses the layout's direct characters, and skips suggestions and learning. `number`/`pin`: opens with the numpad shown and Num Lock on. `email`/`url`: no swipe autospace. `terminal`: no autospace, suggestions or Japanese learning; with normal output, Cut, Copy and Paste send Ctrl+Shift+C and Ctrl+Shift+V unless the focused program is a known terminal with keys of its own. |
 | `enter` | `enter`, `go`, `search`, `send`, `next`, `done` | Legend on Enter; the key still sends Enter |
 | `autocapitalize` | `none`, `sentences`, `words` | Swipe and dictation only: `none` lowercases the first letter of each dictated phrase and swiped word, `words` capitalizes every word, `sentences` keeps the usual casing |
 | `language` | language ID | Temporary selection for this context |
 
-Hints belong to their context and are never saved. Saving settings for another reason never writes a hinted value. When the context ends, a temporary language is restored only if the user has not picked another language in the meantime. The user can still change language and settings in the panel.
+When a number or PIN hint ends, the keyboard restores the user's numpad visibility and Num Lock preferences. Hints belong to their context and are never saved. Saving settings for another reason never writes a hinted value. When the context ends, a temporary language is restored only if the user has not picked another language in the meantime. The user can still change language and settings in the panel.
+
+Direct password and PIN typing never writes characters to the clipboard. This overrides KDE Desktop Unicode's Paste setting for private input without changing the saved setting. Queued private keys and held repeats keep that protection after a purpose change. The nested Desktop uses Unicode key entry; a target that requires a clipboard paste for a character, such as Moonlight for non-ASCII text, refuses it without a later Enter retry. Ordinary text resumes the configured delivery method.
 
 ## Placement and geometry
 

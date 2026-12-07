@@ -3,6 +3,7 @@
 #include "app_identity.hpp"
 #include "config.hpp"
 #include "terminal_keys.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -72,6 +73,18 @@ class KeySink {
     // Optional asynchronous transports retain one commit until the caller consumes its result.
     virtual bool text_pending() const { return false; }
     virtual void cancel_text() {}
+    // Stop unsent generated delivery, retaining the submitted request's result and ordering
+    // barrier for its owner to collect. Never edits text that already arrived.
+    virtual void finish_delivery() {}
+    // Omit a generated leading space only if the current request is still
+    // unpublished. Keep its original identity for polling and acknowledgment.
+    virtual void omit_automatic_space() {}
+    // The queue's current owner authorizes each paced continuation, including
+    // writes triggered by pump(). Wrappers forward this to their local sink.
+    virtual void set_text_guard(std::function<bool()>) {}
+    // Private text must use direct delivery and never an implicit clipboard
+    // write. A transport snapshots this policy when it accepts a request.
+    virtual void set_private_text(bool) {}
     // Characters at the start of the last text commit that the target
     // acknowledged before it failed, so a retry can skip them. Zero when the
     // commit went out as one request, whose delivery is unknown as a whole.
@@ -217,6 +230,11 @@ class KeyboardState {
     bool continue_native(unsigned pointer, int code, double now);
     bool up(unsigned pointer);
     bool pointer_pressed(unsigned pointer) const { return presses_.contains(pointer); }
+    // Another pointer than this one holds a key.
+    bool other_pointer_pressed(unsigned pointer) const {
+        return std::any_of(presses_.begin(), presses_.end(),
+                           [&](const auto& press) { return press.first != pointer; });
+    }
     // The pointer holds a key that repeats, or will once held long enough.
     bool repeats(unsigned pointer) const {
         const auto press = presses_.find(pointer);

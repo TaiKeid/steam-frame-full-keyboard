@@ -114,6 +114,10 @@ enum class ControlKind {
     TypingSuggestions,
     TypingSuggestion,
     KeyFlicks, // Settings: flick a key down for its Shift character
+    // Settings: how far, in key heights; value "0.5", "1", "1.5" or "2".
+    ChooseKeyFlickDistance,
+    SwipeAutoSpace,     // Settings: spaces between swiped and typed words
+    SwipeBackspaceWord, // Settings: Backspace deletes a swiped word whole
     SwipeCandidate,
     FlickOnly,            // Settings: Japanese flick taps never cycle
     FlickKatakana,        // Settings: show the flick script key
@@ -165,6 +169,12 @@ struct CardView {
     bool operator==(const CardView&) const = default;
     std::string title;
     Rect bounds;
+};
+// The line beside a run of Settings rows that belong to the row above them.
+struct SettingsGuide {
+    bool operator==(const SettingsGuide&) const = default;
+    Rect line, clip;
+    bool enabled{true}; // dims when none of the rows can be used
 };
 struct FieldLabel {
     bool operator==(const FieldLabel&) const = default;
@@ -492,6 +502,7 @@ struct PanelView {
     std::vector<Control> controls;
     std::vector<CardView> cards;
     std::vector<FieldLabel> field_labels;
+    std::vector<SettingsGuide> settings_guides;
     std::optional<Rect> popup;
     std::string status;
     // The status shows on the card above the case in dictation mode too,

@@ -1029,7 +1029,7 @@ void App::press_shortcut_button(std::size_t index, double now) {
     // before any raw shortcut.
     finish_swipe(true);
     discard_swipe();
-    swipe_space_ = false;
+    swipe_space_ = SwipeSpace::None;
     if (!commit_composition()) {
         dirty = true;
         return;

@@ -5486,7 +5486,8 @@ bool PanelRenderer::paint(const PanelView& view, double now, bool force_full) {
         (!theme_cards.empty() ||
          (previous_->view.controls == view.controls && previous_->view.themes == view.themes)) &&
         previous_->view.cards == view.cards && previous_->view.field_labels == view.field_labels &&
-        previous_->view.popup == view.popup && previous_->view.status == view.status &&
+        previous_->view.settings_guides == view.settings_guides && previous_->view.popup == view.popup &&
+        previous_->view.status == view.status &&
         (previous_->view.hovered_controls == view.hovered_controls || !theme_hover.empty()) &&
         previous_->view.address == view.address && previous_->view.confirm == view.confirm &&
         (only_lifted_moved || previous_->view.languages == view.languages);
@@ -6588,6 +6589,20 @@ bool PanelRenderer::paint(const PanelView& view, double now, bool force_full) {
                 cairo_stroke(cr);
             }
             cairo_restore(cr);
+            // The line beside rows that belong to the one above them: a quiet
+            // tint of the legend, quieter still while none of them can be used.
+            for (const auto& guide : view.settings_guides) {
+                if (hidden(guide.clip)) {
+                    continue;
+                }
+                cairo_save(cr);
+                cairo_rectangle(cr, guide.clip.x, guide.clip.y, guide.clip.width, guide.clip.height);
+                cairo_clip(cr);
+                rounded(cr, guide.line, guide.line.width / 2);
+                cairo_set_source_rgba(cr, t.legend.r, t.legend.g, t.legend.b, guide.enabled ? .22 : .08);
+                cairo_fill(cr);
+                cairo_restore(cr);
+            }
             for (const auto& field : view.field_labels) {
                 if (hidden(field.clip)) {
                     continue;

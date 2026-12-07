@@ -162,6 +162,40 @@ void ShellRouter::cancel_delivery() {
     modifiers_.clear();
 }
 
+void ShellRouter::finish_delivery() {
+    if (!on_) {
+        inner_.finish_delivery();
+        return;
+    }
+    if (in_flight_ &&
+        std::erase_if(pending_, [&](const auto& event) { return event.seq == in_flight_->event.seq; })) {
+        // Still local to this frame: discard it while keeping the original
+        // identity collectable. A published event must keep its actual ack.
+        in_flight_->answer = InFlight::Answer::Accepted;
+    }
+}
+void ShellRouter::omit_automatic_space() {
+    if (!on_) {
+        inner_.omit_automatic_space();
+        return;
+    }
+    if (!in_flight_) {
+        return;
+    }
+    const auto pending = std::find_if(pending_.begin(), pending_.end(), [&](const auto& event) {
+        return event.seq == in_flight_->event.seq && event.kind == Event::Kind::Commit;
+    });
+    if (pending != pending_.end() && pending->text.starts_with(' ')) {
+        pending->text.erase(0, 1);
+        if (pending->text.empty()) {
+            pending_.erase(pending);
+            in_flight_->answer = InFlight::Answer::Accepted;
+        }
+        // in_flight_->event stays unchanged: the output owner polls the
+        // original request, while only its unpublished delivery copy changes.
+    }
+}
+
 void ShellRouter::cancel_text() {
     if (!on_) {
         inner_.cancel_text();

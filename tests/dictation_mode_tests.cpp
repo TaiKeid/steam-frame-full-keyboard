@@ -1,5 +1,5 @@
-#include "framekeyboard/bundled.hpp"
 #include "framekeyboard/app.hpp"
+#include "framekeyboard/bundled.hpp"
 #include "framekeyboard/cjk.hpp"
 #include "framekeyboard/dictation_mode.hpp"
 #include "framekeyboard/shell_sink.hpp"
@@ -501,9 +501,11 @@ void key_flick_tests() {
     press(app, "Dictation");
     settle_pause(app);
     const auto [x, y] = key_center(app, "Digit6");
+    // Pulled down by a little more than the key's height, Pull distance's default.
+    const double pull = 1.1 * panel_rect(app.view(), find(app.view(), "Digit6")->bounds).height;
     app.down(0, x, y, clock);
-    app.move(0, x, y + 60);
-    app.up(0, x, y + 60);
+    app.move(0, x, y + pull);
+    app.up(0, x, y + pull);
     require(editor_text(app) == "^" && sink.text.size() == 1,
             "a flick types its Shift character into the editor");
 }
@@ -1786,6 +1788,206 @@ void direct_paste_tests() {
         require(!app.view().dictation_capturing &&
                     app.view().status == "The app did not take a pasted phrase. Dictation paused.",
                 "a paste nobody takes pauses listening and says so");
+    }
+}
+
+// Dictation owns a destination across separate queue runs, including Desktop
+// activation changes which keep Gamescope's window ID fixed (R483).
+void dictation_destination_tests() {
+    struct FocusSink : Sink {
+        std::uint64_t serial{5};
+        bool move_on_control{}, move_window_on_control{};
+        int unnamed_sequence{};
+        bool commit_text(const std::string& value) override {
+            const bool accepted = Sink::commit_text(value);
+            if (accepted && unnamed_sequence) {
+                window = unnamed_sequence++ == 1 ? 7 : 9;
+            }
+            return accepted;
+        }
+        std::uint64_t focus_serial() const override { return serial; }
+        Delivery deliver_key(int code, int value) override {
+            const auto result = Sink::deliver_key(code, value);
+            if (move_on_control && code == KEY_LEFTCTRL && value == 1) {
+                if (move_window_on_control) {
+                    ++window;
+                } else {
+                    ++serial;
+                }
+                move_on_control = false;
+            }
+            return result;
+        }
+    };
+    {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1","dictation_direct":true)");
+        use_fake_helper(options, directory.path, "verylong");
+        FocusSink sink;
+        sink.serial = 0;
+        sink.unnamed_sequence = 1;
+        App app(options, sink);
+        press(app, "Dictation");
+        press(app, "Dictation");
+        wait_until(app, [&] { return app.view().status.starts_with("Another window took focus."); });
+        require(sink.text.size() == 2,
+                "an unnamed live destination binds once known, then stops at the next window");
+        sink.unnamed_sequence = 0;
+        press(app, "Enter");
+        settle(app);
+        require(sink.text.size() > 2, "Enter resumes the remaining pieces after the destination is known");
+    }
+    for (const bool activation : {false, true}) {
+        auto move = [activation](FocusSink& sink) {
+            if (activation) {
+                ++sink.serial;
+            } else {
+                ++sink.window;
+            }
+        };
+        for (const bool pending : {false, true}) {
+            TemporaryDirectory directory;
+            Options options;
+            options.config_dir = directory.path;
+            options.mode = Mode::Vr;
+            options.input = InputBackend::Ei;
+            options.start_enabled = true;
+            write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")");
+            use_fake_helper(options, directory.path, "silent");
+            FocusSink sink;
+            sink.window = 7;
+            sink.desktop = true;
+            App app(options, sink);
+            open_editor(app);
+            type_text(app, std::string(40, 'a'));
+            sink.busy = pending;
+            sink.acknowledged = pending ? 5 : 0;
+            press(app, "Dictation-send");
+            move(sink);
+            settle(app);
+            sink.busy = false;
+            settle(app);
+            require(sink.text.size() == (pending ? 0u : 1u) &&
+                        editor_text(app) == std::string(pending ? 35 : 8, 'a') &&
+                        !app.view().dictation->sending &&
+                        app.view().status.starts_with("Another window took focus."),
+                    "Send keeps its destination between pieces and during pending delivery");
+        }
+        {
+            TemporaryDirectory directory;
+            Options options;
+            options.config_dir = directory.path;
+            options.mode = Mode::Vr;
+            options.input = InputBackend::Ei;
+            options.start_enabled = true;
+            write_config(
+                directory.path,
+                R"(,"dictation":"server","dictation_server":"127.0.0.1","dictation_direct":true)");
+            use_fake_helper(options, directory.path, "direct");
+            FocusSink sink;
+            sink.window = 7;
+            sink.desktop = true;
+            App app(options, sink);
+            press(app, "Dictation");
+            wait_until(app, [&] { return !sink.text.empty(); });
+            move(sink);
+            press(app, "Dictation");
+            wait_until(app, [&] { return app.view().status.starts_with("Another window took focus."); });
+            require(sink.text == std::vector<std::string>{"Hello there."},
+                    "later live phrases wait when the session destination changes");
+            press(app, "Enter");
+            wait_until(app, [&] { return sink.text.size() == 2; });
+            require(sink.text.back() == " Again." && sink.keys.empty(),
+                    "a deliberate Enter resumes live typing in the new destination");
+        }
+        for (const bool direct : {false, true}) {
+            for (const int phase : {1, 2, 3, 4, 5}) {
+                if (!direct && phase >= 4) {
+                    continue;
+                }
+                TemporaryDirectory directory;
+                Options options;
+                options.config_dir = directory.path;
+                options.mode = Mode::Vr;
+                options.input = InputBackend::Ei;
+                options.start_enabled = true;
+                write_config(
+                    directory.path,
+                    std::string(
+                        R"(,"dictation":"server","dictation_server":"127.0.0.1","dictation_send_paste":true)") +
+                        (direct ? R"(,"dictation_direct":true)" : ""));
+                use_fake_helper(options, directory.path, direct ? "direct" : "silent");
+                FocusSink sink;
+                sink.window = 7;
+                sink.desktop = true;
+                struct WaitingClipboard : FakeClipboard {
+                    bool ready{};
+                    std::optional<bool> desktop_result(std::uint64_t number) const override {
+                        return ready ? FakeClipboard::desktop_result(number) : std::optional<bool>{};
+                    }
+                } clipboard;
+                clipboard.sink = &sink;
+                options.clipboard = &clipboard;
+                App app(options, sink);
+                if (direct) {
+                    press(app, "Dictation");
+                } else {
+                    open_editor(app);
+                    type_text(app, "phrase");
+                    press(app, "Dictation-send");
+                }
+                wait_until(app, [&] { return !clipboard.written.empty(); });
+                if (phase == 4) {
+                    clipboard.ready = true;
+                    wait_until(app, [&] { return clipboard.served() == 1; });
+                    settle(app);
+                    clipboard.ready = false;
+                    press(app, "Dictation");
+                    wait_until(app, [&] { return clipboard.written.size() == 2; });
+                    sink.keys.clear(); // Observe only the subsequent phrase's chord.
+                }
+                require(sink.keys.empty(), "clipboard ownership precedes the paste chord");
+                if (phase == 2) {
+                    clipboard.ready = true;
+                    app.tick(clock += .01); // clipboard acquired; settling before Ctrl+V
+                }
+                if (phase >= 3) {
+                    sink.move_on_control = true;
+                    sink.move_window_on_control = phase == 5;
+                } else {
+                    move(sink);
+                }
+                clipboard.ready = true;
+                if (phase == 5) {
+                    wait_until(app, [&] { return sink.keys.size() == 2; });
+                    --sink.window; // A → B → A before the chord's failure is polled.
+                }
+                settle(app);
+                require(clipboard.served() == 0 && sink.text.empty() &&
+                            std::count(sink.keys.begin(), sink.keys.end(), std::pair{KEY_V, 1}) == 0,
+                        "a moved destination cannot start V or fallback text at any paste phase");
+                if (phase >= 3) {
+                    require(
+                        sink.keys == Keys{{KEY_LEFTCTRL, 1}, {KEY_LEFTCTRL, 0}},
+                        "the acquired paste modifier is released after its acknowledgement moved focus");
+                }
+                if (!direct) {
+                    require(editor_text(app) == "phrase" && !app.view().dictation->sending,
+                            "an interrupted paste retains editor text");
+                } else {
+                    const auto written = clipboard.written.size();
+                    press(app, "Enter");
+                    wait_until(app, [&] { return clipboard.served() > 0; });
+                    require(clipboard.written.size() == written + 1,
+                            "Enter explicitly restarts the first live paste in the new destination");
+                }
+            }
+        }
     }
 }
 
@@ -4487,8 +4689,88 @@ void shared_key_pixel_tests() {
     }
 }
 
-int main() {
+// Numeric hints restore within their context and never persist temporary state (R474).
+void numeric_hint_restoration_tests() {
+    for (const bool num : {false, true}) {
+        for (const bool hidden : {false, true}) {
+            TemporaryDirectory directory;
+            Settings settings;
+            settings.num_lock = num;
+            settings.hide_numpad = hidden;
+            save_settings(directory.path, settings);
+            Options options;
+            options.config_dir = directory.path;
+            options.mode = Mode::Vr;
+            options.input = InputBackend::Ei;
+            options.start_enabled = true;
+            Sink sink;
+            App app(options, sink);
+            app.flush_settings();
+            const auto saved = [&] {
+                std::vector<std::string> errors;
+                return load_settings(directory.path, errors);
+            };
+            const auto state = [&](bool expected_num, bool expected_hidden) {
+                require(app.view().keyboard->num() == expected_num &&
+                            app.view().hide_numpad == expected_hidden,
+                        "numeric hints restore the context's current lock and visibility preferences");
+            };
+            const auto hint = [&](const std::string& context, const std::string& purpose) {
+                App::HostHints hints;
+                hints.purpose = purpose;
+                app.set_context(context, hints);
+            };
+            hint("A", "text");
+            state(num, hidden);
+            for (const auto* purpose : {"pin", "number", "pin"}) {
+                hint("A", purpose);
+                state(true, false);
+            }
+            hint("A", "text");
+            state(num, hidden);
+            hint("A", "pin");
+            hint("B", "number");
+            state(true, false);
+            hint("B", "text");
+            state(num, hidden);
+            app.set_context(std::nullopt);
+            state(num, hidden);
+            app.flush_settings();
+            require(saved().num_lock == num && saved().hide_numpad == hidden,
+                    "synthetic numeric hint transitions never save their runtime overrides");
+            hint("A", "pin");
+            auto values = json_ptr(json_object_new_object());
+            json_object_object_add(values.get(), "num_lock", json_object_new_boolean(!num));
+            json_object_object_add(values.get(), "hide_numpad", json_object_new_boolean(!hidden));
+            require(app.host_settings_set(values.get(), 1).first.empty(),
+                    "host can deliberately update saved preferences during a numeric hint");
+            hint("A", "number");
+            state(true, false);
+            hint("A", "text");
+            state(!num, !hidden);
+            app.flush_settings();
+            require(saved().num_lock == !num && saved().hide_numpad == !hidden,
+                    "leaving the hint preserves deliberate host preference changes");
+            hint("B", "pin");
+            // The hinted Num Lock starts on. Finish with a choice opposite to the saved one.
+            press(app, "NumLock");
+            if (num) {
+                press(app, "NumLock");
+            }
+            hint("B", "text");
+            state(num, !hidden);
+            app.flush_settings();
+            require(saved().num_lock == num,
+                    "a deliberate Num Lock key choice also survives ending the numeric hint");
+        }
+    }
+}
+int main(int argc, char** argv) {
     try {
+        if (argc > 1 && std::string(argv[1]) == "--numeric-hints") {
+            numeric_hint_restoration_tests();
+            return 0;
+        }
         settings_tests();
         layout_tests();
         shared_key_pixel_tests();
@@ -4516,6 +4798,7 @@ int main() {
         direction_tests();
         direct_tests();
         direct_paste_tests();
+        dictation_destination_tests();
         terminal_edit_key_tests();
         terminal_paste_tests();
         device_tests();
@@ -4524,6 +4807,7 @@ int main() {
         away_tests();
         accent_tests();
         hosted_tests();
+        numeric_hint_restoration_tests();
         hosted_send_tests();
         hosted_sink_direct_tests();
         shell_server_tests();

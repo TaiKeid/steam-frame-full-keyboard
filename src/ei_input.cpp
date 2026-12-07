@@ -116,16 +116,41 @@ void EiSink::service_text() {
         try {
             text_ = std::make_unique<GamescopeText>(text_socket_.string(), clock_);
             text_->set_character_gap(character_gap_);
+            text_->set_continuation_guard([this] { return text_continuation_allowed(); });
         } catch (const std::exception&) {
             text_retry_at_ = clock_() + text_retry_delay_;
             text_retry_delay_ = std::min(30.0, text_retry_delay_ * 2);
         }
     }
 }
+bool EiSink::text_continuation_allowed() const {
+    return text_focus_ == std::pair{focused_window(), focus_serial()} && (!text_guard_ || text_guard_());
+}
 void EiSink::set_character_gap(double seconds) {
     character_gap_ = seconds;
     if (text_) {
         text_->set_character_gap(seconds);
+    }
+}
+void EiSink::set_private_text(bool value) {
+    private_text_ = value;
+    if (value && entry_ && entry_->write) {
+        entry_->no_fallback = true;
+    }
+    if (value && entry_ && entry_->write && entering() && entry_->next < entry_->keys.size()) {
+        // Its public clipboard write already happened, but no further paste
+        // chord may enter a now-private field. Keep the original result owned
+        // until its caller polls it; never replace a half-issued chord.
+        entry_->uncertain = character_in_flight();
+        release_entry_keys();
+        if (entry_->next >= entry_->paste_trigger) {
+            // The paste key already went down. Releases finish the chord;
+            // retain its receipt barrier before any following direct input.
+            entry_->next = entry_->keys.size();
+        } else {
+            entry_->failed = true;
+            entry_delivered_ = entered(*entry_);
+        }
     }
 }
 bool EiSink::text_available() {
@@ -134,13 +159,21 @@ bool EiSink::text_available() {
 }
 bool EiSink::commit_text(const std::string& text) {
     follow_focus(); // Decided by the window that has the keys now.
-    if (entry_ && entry_->unread && entry_->text == text && !entry_->deletions) {
+    if (entry_ && entry_->unread && !entry_->stopped && entry_->text == text && !entry_->deletions) {
+        if (entry_->no_fallback || private_text_) {
+            entry_->unread = false;
+            entry_->failed = true;
+            return enter(text, 0); // Collect the original refusal without a new Gamescope request.
+        }
         // No one read the paste, as Moonlight's own windows don't: they take
         // Gamescope's typing, and nothing of the paste arrived. Until
         // Gamescope takes the commit, the paste's count of none stands.
+        const auto source_focus = entry_->focus;
         entry_.reset();
         entry_delivered_ = 0;
-        if (!pump() || input_reset_ || !held_.empty() || !text_available()) {
+        text_focus_ = source_focus;
+        if (!pump() || input_reset_ || !held_.empty() || !text_available() ||
+            !text_continuation_allowed()) {
             return false;
         }
         const bool ok = text_->commit(text, 0, on_keymap(text));
@@ -153,6 +186,9 @@ bool EiSink::commit_text(const std::string& text) {
         return enter(text, 0);
     }
     last_entry_ = false;
+    if (!text_ || !text_->pending()) {
+        text_focus_ = {focused_window(), focus_serial()};
+    }
     return pump() && !input_reset_ && held_.empty() && text_available() &&
            text_->commit(text, 0, on_keymap(text));
 }
@@ -169,6 +205,9 @@ bool EiSink::replace_text(std::size_t delete_before, const std::string& text) {
         return enter(text, delete_before);
     }
     last_entry_ = false;
+    if (!text_ || !text_->pending()) {
+        text_focus_ = {focused_window(), focus_serial()};
+    }
     return pump() && !input_reset_ && held_.empty() && text_available() &&
            text_->commit(text, delete_before, on_keymap(text));
 }
@@ -184,6 +223,9 @@ std::size_t EiSink::delivered_characters() const {
 bool EiSink::character_in_flight() const {
     if (!entry_) {
         return text_ && text_->in_flight();
+    }
+    if (entry_->failed) {
+        return entry_->uncertain;
     }
     if (!entering()) {
         return false;
@@ -213,6 +255,18 @@ void EiSink::cancel_text() {
         // preedit; cleaning it up with more keys could reach another target.
         release_entry_keys();
         entry_.reset();
+    }
+}
+void EiSink::finish_delivery() {
+    if (text_) {
+        text_->finish();
+    }
+    if (entry_) {
+        // Preserve the request identity and delivered count until its owner
+        // polls it, without completing Unicode preedit through extra keys.
+        entry_delivered_ = entered(*entry_);
+        release_entry_keys();
+        entry_->stopped = true;
     }
 }
 // Releases the keys an entry holds, the key before its modifiers. Native
@@ -297,7 +351,7 @@ bool EiSink::enter(const std::string& text, std::size_t deletions) {
         if (entering() || text != entry_->text || deletions != entry_->deletions) {
             return false;
         }
-        const bool ok = !entry_->failed && !entry_->unread;
+        const bool ok = entry_->stopped || (!entry_->failed && !entry_->unread);
         entry_.reset();
         return ok;
     }
@@ -312,7 +366,9 @@ bool EiSink::enter(const std::string& text, std::size_t deletions) {
     static constexpr int digits[]{KEY_0, KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7,
                                   KEY_8, KEY_9, KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F};
     Entry entry;
+    entry.focus = {focused_window(), focus_serial()};
     entry.text = text;
+    entry.private_text = private_text_;
     entry.deletions = deletions;
     const auto tap = [&](int code) {
         entry.keys.emplace_back(code, 1);
@@ -344,6 +400,7 @@ bool EiSink::enter(const std::string& text, std::size_t deletions) {
         for (const int modifier : paste.modifiers) {
             entry.keys.emplace_back(modifier, 1);
         }
+        entry.paste_trigger = entry.keys.size() + 1;
         tap(key_code(paste.key));
         for (auto modifier = paste.modifiers.rbegin(); modifier != paste.modifiers.rend(); ++modifier) {
             entry.keys.emplace_back(*modifier, 0);
@@ -418,6 +475,7 @@ void EiSink::advance_entry() {
     // another application.
     if (disconnected_ || !resumed_ || input_reset_ || !keyboard_ ||
         !(entry.stream ? stream_now_ : desktop_now_)) {
+        entry.uncertain = character_in_flight();
         release_entry_keys();
         entry.failed = true;
         entry_delivered_ = entered(entry);
@@ -438,10 +496,18 @@ void EiSink::advance_entry() {
             // its own: then it failed, and may have arrived.
             entry.unread = entry.stream && !entry.read;
             entry.failed = !entry.unread;
+            entry.uncertain = !entry.unread;
         }
         return;
     }
     if (clock_() < entry.next_at) {
+        return;
+    }
+    if (entry.focus != std::pair{focused_window(), focus_serial()} || (text_guard_ && !text_guard_())) {
+        entry.uncertain = character_in_flight();
+        release_entry_keys();
+        entry.failed = true;
+        entry_delivered_ = entered(entry);
         return;
     }
     if (entry.write && entry.next == entry.paste_at) {

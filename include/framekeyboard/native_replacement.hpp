@@ -130,6 +130,20 @@ class NativeReplacement : public KeySink {
         return remote_ ? text_pending() : local_.character_in_flight();
     }
     void cancel_text() override;
+    void finish_delivery() override {
+        if (!remote_) {
+            local_.finish_delivery();
+        }
+    }
+    void set_text_guard(std::function<bool()> guard) override {
+        local_.set_text_guard(std::move(guard));
+    }
+    void set_private_text(bool value) override { local_.set_private_text(value); }
+    void omit_automatic_space() override {
+        if (!remote_) {
+            local_.omit_automatic_space();
+        }
+    }
     bool output_blocked() const override { return !remote_ && local_.output_blocked(); }
     int shortcut_code(xkb_keysym_t symbol, int fallback) override {
         return local_.shortcut_code(symbol, fallback);

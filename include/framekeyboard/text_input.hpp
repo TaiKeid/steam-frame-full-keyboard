@@ -35,6 +35,8 @@ class GamescopeText {
     // Keep its ordering barrier until the sync arrives, even if the caller stops waiting.
     bool busy() const;
     void cancel();
+    void finish();
+    void set_continuation_guard(std::function<bool()> guard);
 
   private:
     struct State;

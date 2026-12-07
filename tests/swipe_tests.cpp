@@ -6,14 +6,17 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <initializer_list>
 #include <iostream>
 #include <linux/input-event-codes.h>
+#include <pango/pango.h>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
 #include <tuple>
 #include <unistd.h>
+#include <utility>
 
 using namespace framekeyboard;
 namespace {
@@ -54,7 +57,8 @@ int letter(const SwipeKeyboard& keyboard, char32_t c) {
 // Emits each letter of a path for two steps, separated by blanks: an ideal
 // encoder output for exactly that collapsed path.
 std::vector<float> emissions(const std::vector<int>& path, int& steps) {
-    steps = 32;
+    // Three steps a letter; longer words than the usual get more.
+    steps = std::max(32, static_cast<int>(path.size()) * 3 + 1);
     const int classes = swipe_max_keys + 1;
     std::vector<float> result(static_cast<std::size_t>(steps * classes), -20.0f);
     int t = 0;
@@ -291,6 +295,10 @@ struct TextSink : KeySink {
     int polls_until_failure{-1};
     bool offline{};        // The input connection is lost.
     bool keys_known{true}; // SteamOS's Desktop hasn't said which app is active yet.
+    std::uint32_t window{}; // The window with the keys.
+    std::uint32_t focused_window() const override { return window; }
+    std::uint64_t serial{}; // SteamOS Desktop's activations inside one window.
+    std::uint64_t focus_serial() const override { return serial; }
     bool edit_keys_known() const override { return keys_known; }
     std::vector<std::size_t> replaced;
     bool pump() override { return !offline; }
@@ -376,18 +384,36 @@ void click(App& app, const std::string& id) {
     app.down(0, x, y, 1);
     app.up(0, x, y);
 }
-void swipe(App& app, const std::vector<std::string>& actions, double now) {
-    auto [x, y] = key_point(app, actions.front());
-    require(app.down(0, x, y, now), "swipe starts on a letter");
-    for (std::size_t i = 1; i < actions.size(); ++i) {
-        const auto [nx, ny] = key_point(app, actions[i]);
+// `pressed` runs right after the press, as SteamVR's cancel of the other
+// hand's laser does.
+// Through points found beforehand, as SteamVR's events carry them.
+void swipe_through(App& app, const std::vector<std::pair<double, double>>& points, double now,
+                   unsigned pointer = 0, const std::function<void()>& pressed = {}) {
+    auto [x, y] = points.front();
+    require(app.down(pointer, x, y, now), "swipe starts on a letter");
+    if (pressed) {
+        pressed();
+    }
+    for (std::size_t i = 1; i < points.size(); ++i) {
+        const auto [nx, ny] = points[i];
         for (int step = 1; step <= 4; ++step) {
-            app.move(0, x + (nx - x) * step / 4, y + (ny - y) * step / 4);
+            app.move(pointer, x + (nx - x) * step / 4, y + (ny - y) * step / 4);
         }
         x = nx;
         y = ny;
     }
-    app.up(0, x, y);
+    app.up(pointer, x, y);
+}
+std::vector<std::pair<double, double>> key_points(App& app, const std::vector<std::string>& actions) {
+    std::vector<std::pair<double, double>> points;
+    for (const auto& action : actions) {
+        points.push_back(key_point(app, action));
+    }
+    return points;
+}
+void swipe(App& app, const std::vector<std::string>& actions, double now, unsigned pointer = 0,
+           const std::function<void()>& pressed = {}) {
+    swipe_through(app, key_points(app, actions), now, pointer, pressed);
 }
 // Long enough for a sanitizer build, whose word lists load several times slower.
 template <class Done> void settle(App& app, Done done, int tries = 2000) {
@@ -455,7 +481,7 @@ void text_output_capture() {
         settle(app, [&] { return recorded.calls.size() == 3; });
         click(app, "swipe-candidate-1");
         require(recorded.calls ==
-                    std::vector<std::string>{"commit:a", "press:1", "commit:hello", "replace:5:helo"},
+                    std::vector<std::string>{"commit:a", "press:1", "commit: hello", "replace:5:helo"},
                 "taps, text keys, swiped words and alternatives use the text output");
         require(sink.text.empty() && sink.replaced.empty(),
                 "nothing reaches the target past the text output");
@@ -673,7 +699,7 @@ void app_flow(bool ordered_replace) {
     swipe(app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
     require(sink.text.size() == 1, "a swipe sends nothing before its result");
     settle(app, [&] { return sink.text.size() == 2; });
-    require(sink.text.back() == "hello", "the swiped word is committed");
+    require(sink.text.back() == " hello", "the swiped word is committed, after the typed a: Auto-space");
     require(has_control(app.view(), "swipe-candidate-1"), "alternatives are offered");
     require(app.view().swipe_trail.empty(), "the trail clears when the swipe ends");
 
@@ -951,7 +977,8 @@ void swipes_from_key_areas() {
     }
     app.up(0, x, y);
     settle(app, [&] { return sink.text.size() == 2; });
-    require(sink.text.back() == "hello" && *calls == 1, "and a swipe starts there as on G");
+    require(sink.text.back() == " hello" && *calls == 1,
+            "and a swipe starts there as on G, a word after the typed g");
 }
 void trail_repaint() {
     TemporaryDirectory directory;
@@ -1260,7 +1287,8 @@ void failed_replacement() {
     const auto [ax, ay] = key_point(app, "KeyA");
     app.down(0, ax, ay, 2);
     app.up(0, ax, ay);
-    require(sink.text.back() == "a", "typing continues after the failure");
+    require(sink.text.size() >= 2 && sink.text[sink.text.size() - 2] == " " && sink.text.back() == "a",
+            "typing continues after the failure, as a new word");
 }
 // A failure can become known inside the next suggestion click, before any
 // tick: that click must not replace by the length of the undelivered word.
@@ -1380,11 +1408,14 @@ void loading_does_not_block() {
     TextSink sink;
     App app(options, sink);
     require(!app.swipe_ready(), "swipe waits for its word list");
+    // Found before the clock starts: only the presses and moves are timed,
+    // as a real pointer's events arrive with their positions (R449).
     const auto [x, y] = key_point(app, "KeyA");
+    const auto hello = key_points(app, {"KeyH", "KeyE", "KeyL", "KeyO"});
     const auto started = std::chrono::steady_clock::now();
     app.down(0, x, y, 1);
     app.up(0, x, y);
-    swipe(app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+    swipe_through(app, hello, 2);
     app.down(0, x, y, 3);
     app.up(0, x, y);
     require(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(150),
@@ -1417,6 +1448,7 @@ int chinese_flow() {
         return encoder;
     };
     TextSink sink;
+    sink.window = 3;
     App app(options, sink);
     settle(app, [&] { return app.swipe_ready(); });
     require(app.selection().language == "zh-cn-pinyin", "Pinyin profile is active");
@@ -1429,6 +1461,18 @@ int chinese_flow() {
             "a Pinyin swipe fills the composer and offers characters");
     require(sink.text.empty() && !has_control(app.view(), "swipe-candidate-0"),
             "nothing is sent and no Latin alternatives appear");
+    {
+        // A known target handoff discards both its old reading and the decoding
+        // swipe. Nothing can go to the other window (R445, R479).
+        swipe(app, {"KeyN", "KeyI", "KeyH", "KeyA", "KeyO"}, 1.5);
+        sink.window = 7; // before any tick takes the result
+        settle(app, [&] { return !app.view().status.empty(); });
+        require(app.view().preedit.empty() && sink.text.empty() &&
+                    app.view().status.starts_with("Swipe discarded: another window"),
+                "a Pinyin swipe finishing in another window is discarded");
+        sink.window = 3;
+        app.tick(monotonic_seconds());
+    }
     const auto before = app.view().preedit;
     const auto [x, y] = key_point(app, "KeyA");
     app.down(0, x, y, 2);
@@ -1476,6 +1520,33 @@ int chinese_flow() {
                     app.view().focus_shake_since != shaken,
                 "a Shift tap without a target is refused as a press is");
         app.set_dashboard_focus(false);
+    }
+    // A long swiped reading can have a completed prefix waiting behind
+    // another request. The ordinary control proves the last swipe produced it.
+    const auto nihao = key_points(app, {"KeyN", "KeyI", "KeyH", "KeyA", "KeyO"});
+    for (const std::string purpose : {"text", "password", "pin"}) {
+        app.set_context("pinyin-" + purpose);
+        sink.text.clear();
+        sink.hold = true;
+        const auto [tx, ty] = key_point(app, "Tab");
+        app.down(0, tx, ty, 50);
+        app.up(0, tx, ty);
+        require(sink.held_pending, "Tab holds the output queue");
+        for (int i = 0; i < 7; ++i) {
+            swipe_through(app, nihao, 51 + i);
+        }
+        // Starting the next letter settles the last decode without committing
+        // the whole reading. Its release is an ordinary Pinyin tap.
+        app.down(0, x, y, 58);
+        require(sink.text.empty(), "the prefix is still queued");
+        App::HostHints hints;
+        hints.purpose = purpose;
+        app.set_context("pinyin-" + purpose, hints);
+        sink.hold = sink.held_pending = false;
+        app.tick(monotonic_seconds());
+        require(purpose == "text" ? sink.text.size() == 1 : sink.text.empty(),
+                "the queued Pinyin prefix follows the field purpose " + purpose);
+        app.up(0, x, y);
     }
     app.cancel();
     return 0;
@@ -1603,8 +1674,8 @@ void swipes_in_the_editor() {
     auto [ax, ay] = key_point(app, "KeyA");
     app.down(0, ax, ay, 3);
     app.up(0, ax, ay);
-    require(text().find(std::string(" ") + other + "a in one go") != std::string::npos,
-            "a tap still types one letter, on release");
+    require(text().find(std::string(" ") + other + " a in one go") != std::string::npos,
+            "a tap types one letter, on release, after a space: Auto-space");
     const auto [bx, by] = key_point(app, "Backspace");
     app.down(0, bx, by, 3.2);
     app.up(0, bx, by);
@@ -2276,6 +2347,58 @@ void tap(App& app, const std::string& action, double now = 1) {
     app.down(0, x, y, now);
     app.up(0, x, y);
 }
+void composition_keeps_destination() {
+    for (const std::string language :
+         {"ja-romaji", "ko-kr", "zh-cn-pinyin", "zh-tw-pinyin", "zh-tw-zhuyin"}) {
+        for (int change : {0, 1, 2, 3}) {
+            for (bool tick_first : {false, true}) {
+                TemporaryDirectory directory;
+                Settings settings;
+                settings.active = {"en-us-full", language, "graphite"};
+                save_settings(directory.path, settings);
+                Options options;
+                options.wait_for_japanese = true;
+                options.config_dir = directory.path;
+                options.mode = Mode::Vr;
+                options.input = InputBackend::Ei;
+                options.start_enabled = true;
+                TextSink sink;
+                sink.window = 7;
+                App app(options, sink);
+                if (app.selection().language != language) {
+                    continue; // Optional engines can be absent from a host build.
+                }
+                app.set_context("same-shell-context");
+                if (language == "ko-kr") {
+                    tap(app, "KeyR");
+                    tap(app, "KeyK");
+                } else {
+                    tap(app, "KeyN");
+                    tap(app, "KeyI");
+                }
+                require(!app.view().preedit.empty(), "an unfinished reading has an owner");
+                const auto before = sink.text.size();
+                if (change == 1) {
+                    ++sink.window;
+                }
+                if (change == 2) {
+                    ++sink.serial;
+                }
+                if (change == 3) {
+                    sink.window = 0;
+                }
+                if (tick_first) {
+                    app.tick(monotonic_seconds());
+                    require(!app.view().preedit.empty() == (change == 0),
+                            "only the same destination keeps its reading");
+                }
+                tap(app, "Enter");
+                require((sink.text.size() > before) == (change == 0),
+                        "a reading cannot follow focus, even before the next tick");
+            }
+        }
+    }
+}
 void type(App& app, const std::string& letters) {
     for (const char letter : letters) {
         tap(app, letter == ' '    ? std::string("Space")
@@ -2298,6 +2421,7 @@ std::vector<std::string> typing_suggestions(App& app) {
 // Scrolls Settings' Languages card until the control shows whole.
 void scroll_to(App& app, const std::string& id) {
     static double now = 100;
+    const auto row = control(app.view(), "language");
     for (int step = 0; step < 20; ++step) {
         const auto view = app.view();
         if (has_control(view, id)) {
@@ -2307,7 +2431,6 @@ void scroll_to(App& app, const std::string& id) {
                 return;
             }
         }
-        const auto row = control(view, "language");
         app.move(9, row.bounds.x + 20, row.bounds.y + 20);
         app.scroll(9, 0, 1);
         for (int i = 0; i < 10; ++i) {
@@ -2346,7 +2469,8 @@ int typing_flow() {
                     std::vector<std::string>{"hello", "help", "held", "helpless", "helmet"},
                 "up to five completions of the typed word, commonest first, offensive words last");
         click(app, "typing-suggestion-1");
-        require(sink.text.back() == "p ", "a pick types the rest of the word and a space");
+        require(sink.text == std::vector<std::string>{"h", "e", "l", "p", " "},
+                "a pick types the rest of the word and a space");
         require(typing_suggestions(app).empty(), "a picked word ends the suggestions");
 
         type(app, "hel");
@@ -2491,23 +2615,41 @@ int typing_flow() {
             "the learned words are the owner's alone");
 
     {
-        // In a password field the swipe button is a lock, and nothing is
-        // suggested.
         Settings swiping;
         swiping.swipe_typing = true;
+        swiping.key_flicks = true;
         save_settings(directory.path, swiping);
-        TextSink sink;
-        App app(options, sink);
-        App::HostHints password;
-        password.purpose = "password";
-        app.set_context(std::string("pw"), password);
-        require(control(app.view(), "swipe-toggle").icon == Icon::Lock, "a lock says why");
-        type(app, "hel");
-        settle(app, [&] { return false; }, 100);
-        require(typing_suggestions(app).empty(), "a password field gets no suggestions");
-        app.set_context(std::nullopt);
-        require(control(app.view(), "swipe-toggle").icon != Icon::Lock,
-                "other fields get the switch back");
+        for (const std::string purpose : {"password", "pin"}) {
+            TextSink sink;
+            App app(options, sink);
+            app.set_context("field");
+            type(app, "hel");
+            settle(app, [&] { return !typing_suggestions(app).empty(); });
+            require(!typing_suggestions(app).empty(), "public suggestions are active before the hint");
+            App::HostHints hints;
+            hints.purpose = purpose;
+            app.set_context("field", hints);
+            require(control(app.view(), "swipe-toggle").icon == Icon::Lock, "a lock says why");
+            const auto before = sink.text.size();
+            type(app, "quux quux quux hel");
+            std::string entered;
+            for (auto i = before; i < sink.text.size(); ++i) {
+                entered += sink.text[i];
+            }
+            require(entered == "quux quux quux hel" && typing_suggestions(app).empty() &&
+                        !app.holds_typing_state(),
+                    "private typing sends exactly the pressed keys");
+            const auto [x, y] = key_point(app, "KeyA");
+            require(app.down(1, x, y, 2), "the private field accepts a held Pull for Shift letter");
+            const auto delivered = sink.text.size();
+            app.set_context("field", {});
+            app.up(1, x, y);
+            require(sink.text.size() == delivered && typing_suggestions(app).empty() &&
+                        !app.holds_typing_state(),
+                    "a public field cannot suggest from the private prefix");
+            tap(app, "Space"); // Cannot learn the preceding private prefix.
+        }
+        require(read_file(learned) == saved, "private typing leaves the learned word file unchanged");
         fs::remove(directory.path / "config.json");
     }
     {
@@ -2555,22 +2697,2110 @@ int typing_flow() {
     return 0;
 }
 
+// An app typing into `sink` with swipe typing on, its swipes decoding to
+// "helo", which the word list ranks after "hello".
+std::unique_ptr<App> swipe_app(const fs::path& directory, TextSink& sink, const Settings& settings,
+                               Mode mode = Mode::Vr, std::shared_ptr<std::atomic<bool>> hold = {}) {
+    fs::create_directories(directory / "swipe/lexicons");
+    std::ofstream(directory / "swipe/lexicons/en-us.tsv") << "hello\t200\nhelo\t100\n";
+    save_settings(directory, settings);
+    auto path =
+        std::make_shared<std::vector<int>>(path_of(keyboard_for("en-us-full", "en-us"), U"helo"));
+    Options options;
+    options.config_dir = directory;
+    options.mode = mode;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    options.swipe_encoder = [path, hold] {
+        auto encoder = std::make_unique<FakeEncoder>();
+        encoder->path = path;
+        encoder->calls = std::make_shared<int>(0);
+        encoder->hold = hold;
+        return encoder;
+    };
+    auto app = std::make_unique<App>(options, sink);
+    settle(*app, [&] { return app->swipe_ready(); });
+    return app;
+}
+// What the target received since `from`, as one string.
+std::string received(const TextSink& sink, std::size_t from) {
+    std::string text;
+    for (auto i = from; i < sink.text.size(); ++i) {
+        text += sink.text[i];
+    }
+    return text;
+}
+// Auto-space (issue 24): swiped words and typed text join with a space,
+// either way round; punctuation follows a swiped word directly. Off, only
+// swiped words are spaced, and a letter lengthens the swiped word.
+void auto_space(bool on) {
+    TemporaryDirectory directory;
+    Settings settings;
+    settings.swipe_typing = true;
+    settings.swipe_auto_space = on;
+    TextSink sink;
+    auto hold = std::make_shared<std::atomic<bool>>(false);
+    const auto app = swipe_app(directory.path, sink, settings, Mode::Vr, hold);
+    double now = 2;
+    const auto swiped = [&] {
+        const auto count = sink.text.size();
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, now += 1);
+        settle(*app, [&] { return sink.text.size() > count; });
+        return received(sink, count);
+    };
+    const auto typed = [&](const std::string& action) {
+        const auto count = sink.text.size();
+        tap(*app, action, now += 1);
+        return received(sink, count);
+    };
+    if (!on) {
+        require(typed("KeyA") == "a" && swiped() == "hello", "off, a typed word gets no space after it");
+        require(typed("KeyS") == "s", "and a letter lengthens the swiped word");
+        require(swiped() == "hello" && swiped() == " hello" && typed("Digit1") == "1",
+                "while swiped words still get theirs");
+        typed("Period");
+        require(!app->holds_typing_state(),
+                "typed text keeps no space for a swiped word, so the laser isn't watched for it");
+        return;
+    }
+    require(typed("KeyA") == "a" && swiped() == " hello",
+            "a swiped word after a typed one gets a space");
+    require(typed("KeyS") == " s" && sink.text.back() == "s",
+            "a letter after a swiped word starts a new word, its space sent on its own");
+    require(swiped() == " hello" && typed("Period") == ".",
+            "punctuation follows the swiped word directly");
+    require(swiped() == " hello", "and a swiped word after it gets a space");
+    require(typed("Digit1") == " 1", "a digit after a swiped word gets one, and keeps repeating alone");
+    require(typed("Space") == " " && swiped() == "hello", "none after a space");
+    require(typed("Minus") == "-" && swiped() == "hello", "none around a hyphen");
+    require(typed("KeyA") == " a" && typed("KeyB") == "b", "letters after a swiped word");
+    typed("Backspace");
+    require(swiped() == " hello", "after Backspace, what the keys typed before the cursor counts");
+    tap(*app, "ShiftLeft", now += 1);
+    require(typed("KeyA") == " A", "a latched Shift keeps the space for the capital");
+    typed("Enter");
+    require(swiped() == "hello", "Enter forgets what was typed: the cursor may be elsewhere");
+    require(typed("KeyA") == " a", "");
+    app->cancel_pointer(0); // The laser leaves, perhaps to click elsewhere in the field.
+    require(swiped() == "hello", "pointing away forgets a typed word's space too");
+    {
+        // Two hands: the other hand's press takes SteamVR's laser, which
+        // cancels the first hand's, and the field's cursor stays.
+        const auto other = [&](const std::string& action) {
+            const auto count = sink.text.size();
+            const auto [x, y] = key_point(*app, action);
+            app->down(1, x, y, now += 1);
+            app->cancel_pointer(0);
+            app->up(1, x, y);
+            return received(sink, count);
+        };
+        require(other("KeyS") == " s", "a letter the other hand taps after a swiped word starts a word");
+        const auto count = sink.text.size();
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, now += 1, 1, [&] { app->cancel_pointer(0); });
+        settle(*app, [&] { return sink.text.size() > count; });
+        require(received(sink, count) == " hello", "a word the other hand swipes after a typed one too");
+        // SteamVR's cancel of the first hand comes up to a quarter second
+        // late, often after a quick tap was let go: the other hand typed
+        // since, so the space stays.
+        swiped();
+        const auto [ix, iy] = key_point(*app, "KeyI");
+        app->down(1, ix, iy, now += 1);
+        app->up(1, ix, iy);
+        app->cancel_pointer(0);
+        {
+            const auto before = sink.text.size();
+            swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, now += 1, 0, [&] { app->cancel_pointer(1); });
+            settle(*app, [&] { return sink.text.size() > before; });
+            require(received(sink, before) == " hello",
+                    "a late cancel after a quick tap keeps the space");
+        }
+        {
+            // The other hand's swipe still decoding when the first hand's
+            // cancel comes: its word isn't discarded.
+            const auto before = sink.text.size();
+            *hold = true;
+            swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, now += 1, 1);
+            app->cancel_pointer(0);
+            *hold = false;
+            settle(*app, [&] { return sink.text.size() > before; });
+            require(received(sink, before) == " hello" && app->view().status.empty(),
+                    "the other hand's word decoding as the first hand's cancel comes is typed");
+        }
+        {
+            // A quick Shift tap by the other hand counts too, also when
+            // SteamVR's cancel comes after it was let go.
+            swiped();
+            const auto [shx, shy] = key_point(*app, "ShiftLeft");
+            app->down(1, shx, shy, now += 1);
+            app->up(1, shx, shy);
+            app->cancel_pointer(0);
+            const auto before = sink.text.size();
+            swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, now += 1, 0, [&] { app->cancel_pointer(1); });
+            settle(*app, [&] { return sink.text.size() > before; });
+            require(received(sink, before) == " Hello", "a Shift the other hand tapped keeps the space");
+        }
+        {
+            // The first hand takes the laser back to click the app: the hand
+            // that latched Shift is canceled, and the space goes.
+            swiped();
+            const auto [shx, shy] = key_point(*app, "ShiftLeft");
+            app->down(1, shx, shy, now += 1);
+            app->up(1, shx, shy);
+            app->cancel_pointer(0);
+            app->cancel_pointer(1);
+            require(swiped() == "Hello", "a cancel of the hand that pressed last ends them");
+        }
+        {
+            // The first hand's own word still decoding as the other hand
+            // presses the panel, here no key, and its cancel comes: typed.
+            app->cancel_pointer(1, true);
+            const auto before = sink.text.size();
+            *hold = true;
+            swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, now += 1, 0);
+            app->down(1, 4, 300, now += .01); // the case's edge: a press on the panel, no key
+            app->up(1, 4, 300);
+            app->cancel_pointer(0);
+            *hold = false;
+            settle(*app, [&] { return sink.text.size() > before; });
+            require(received(sink, before) == "hello" && app->view().status.empty(),
+                    "a word decoding as the other hand presses the panel is typed");
+        }
+        app->cancel_pointer(1, true); // A click off the keys may move the cursor.
+        require(swiped() == "hello", "a click still ends them");
+    }
+    {
+        // Focus that only passes through, as over the dashboard's bar, keeps
+        // a typed word's space; another window keeping the keys drops it.
+        typed("Space");
+        require(typed("KeyA") == "a", "");
+        sink.window = 7;
+        app->tick(now += .1);
+        sink.window = 0;
+        app->tick(now += .1);
+        require(swiped() == " hello", "focus passing through keeps a typed word's space");
+        typed("Space");
+        typed("KeyA");
+        sink.window = 7;
+        app->tick(now += .1);
+        require(swiped() == "hello", "another window has its own cursor: no space");
+        sink.window = 0;
+        app->tick(now += .1);
+    }
+    // Settings: both switches follow Swipe typing, on by default.
+    app->show_settings();
+    scroll_to(*app, "swipe-backspace-word");
+    const auto view = app->view();
+    require(
+        control(view, "swipe-auto-space").selected && control(view, "swipe-backspace-word").selected &&
+            control(view, "swipe-auto-space").bounds.y > control(view, "swipe-typing").bounds.y &&
+            control(view, "swipe-backspace-word").bounds.y > control(view, "swipe-auto-space").bounds.y,
+        "Auto-space and Delete word on Backspace follow Swipe typing, on");
+    click(*app, "swipe-auto-space");
+    click(*app, "apply");
+    app->flush_settings();
+    std::vector<std::string> errors;
+    const auto saved = load_settings(directory.path, errors);
+    require(!saved.swipe_auto_space && saved.swipe_backspace_word, "Apply saves the switch");
+    app->show_settings();
+    click(*app, "swipe-typing");
+    require(!has_control(app->view(), "swipe-auto-space") &&
+                !has_control(app->view(), "swipe-backspace-word"),
+            "with Swipe typing off, they go");
+}
+// Delete word on Backspace (issue 24): Backspace right after a swiped word
+// deletes all of it, with Backspace taps, and the space before it stays.
+void backspace_deletes_word(bool ordered_replace) {
+    TemporaryDirectory directory;
+    Settings settings;
+    settings.swipe_typing = true;
+    TextSink sink;
+    sink.ordered_replace = ordered_replace;
+    const auto app = swipe_app(directory.path, sink, settings);
+    double now = 2;
+    const auto swiped = [&] {
+        const auto count = sink.text.size();
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, now += 1);
+        settle(*app, [&] { return sink.text.size() > count; });
+        return received(sink, count);
+    };
+    // Backspace presses the target got for one press of the key.
+    const auto backspace = [&] {
+        sink.events.clear();
+        sink.replaced.clear();
+        tap(*app, "Backspace", now += 1);
+        require(sink.replaced.empty(), "deleting goes as Backspace keys, never a text replacement");
+        return std::count(sink.events.begin(), sink.events.end(), std::pair{KEY_BACKSPACE, 1});
+    };
+    require(swiped() == "hello" && backspace() == 5, "Backspace after a swiped word deletes all of it");
+    require(!has_control(app->view(), "swipe-candidate-0"), "and its alternatives");
+    require(swiped() == "hello", "the next swiped word starts where it was, without a space");
+    require(swiped() == " hello" && backspace() == 5 && swiped() == "hello",
+            "the space before a deleted word stays, so the next one needs none");
+    click(*app, "swipe-candidate-1");
+    require(backspace() == 4, "an alternative chosen in its place goes whole too");
+    require(backspace() == 1, "the next Backspace deletes one character");
+    {
+        // Another window takes the keys without a click: the word isn't
+        // there, so Backspace deletes one character, and no space goes first.
+        swiped();
+        sink.window = 7;
+        app->tick(now += .1);
+        require(backspace() == 1, "in another window Backspace deletes one character");
+        sink.window = 0;
+        app->tick(now += .1);
+        swiped();
+        sink.window = 7;
+        sink.text.clear();
+        tap(*app, "KeyA", now += 1);
+        require(sink.text == std::vector<std::string>{"a"}, "nor does a letter there take a space");
+        // Focus that only passes through changes nothing.
+        sink.window = 0;
+        app->tick(now += .1);
+        swiped();
+        sink.window = 7;
+        app->tick(now += .1);
+        sink.window = 0;
+        app->tick(now += .1);
+        require(backspace() == 5, "back in the word's window, Backspace deletes the word again");
+        // In SteamOS's Desktop another window's activation shows only in
+        // the activation count: Backspace there deletes one character.
+        swiped();
+        ++sink.serial;
+        app->tick(now += .1);
+        require(backspace() == 1,
+                "after another Desktop window activates, Backspace deletes one character");
+    }
+    {
+        // Held, it deletes only the word: no repeat follows.
+        swiped();
+        sink.events.clear();
+        const auto [x, y] = key_point(*app, "Backspace");
+        app->down(0, x, y, now += 1);
+        for (int i = 1; i <= 20; ++i) {
+            app->tick(now + i * .1);
+        }
+        app->up(0, x, y);
+        now += 3;
+        require(std::count(sink.events.begin(), sink.events.end(), std::pair{KEY_BACKSPACE, 1}) == 5,
+                "a held Backspace deletes the word and no more");
+    }
+    swiped();
+    tap(*app, "ControlLeft", now += 1);
+    require(backspace() == 1, "Ctrl+Backspace is the target's own word deletion");
+    TemporaryDirectory off;
+    settings.swipe_backspace_word = false;
+    TextSink plain;
+    const auto without = swipe_app(off.path, plain, settings);
+    swipe(*without, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+    settle(*without, [&] { return !plain.text.empty(); });
+    tap(*without, "Backspace", 3);
+    require(std::count(plain.events.begin(), plain.events.end(), std::pair{KEY_BACKSPACE, 1}) == 1,
+            "turned off, Backspace deletes one character");
+}
+// Full uppercase can expand one Greek letter into a combining sequence (R461).
+// A grapheme-deleting receiver must never lose the prefix before the word.
+void combining_swipe_edits_preserve_prefix() {
+    TemporaryDirectory directory;
+    fs::create_directories(directory.path / "swipe/lexicons");
+    std::ofstream(directory.path / "swipe/lexicons/el-gr.tsv") << "Μαΐου\t200\nμαίου\t100\n";
+    Settings settings;
+    settings.active = {"international-full", "el-gr", "graphite"};
+    settings.swipe_typing = true;
+    save_settings(directory.path, settings);
+    const auto keyboard = keyboard_for("international-full", "el-gr");
+    auto path = std::make_shared<std::vector<int>>(path_of(keyboard, U"Μαΐου"));
+    Options options;
+    options.mode = Mode::Vr;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    options.config_dir = directory.path;
+    options.swipe_encoder = [path] {
+        auto encoder = std::make_unique<FakeEncoder>();
+        encoder->path = path;
+        encoder->calls = std::make_shared<int>(0);
+        return encoder;
+    };
+    struct Receiver : TextSink {
+        std::string field{"abc "};
+        bool commit_text(const std::string& value) override {
+            field += value;
+            return TextSink::commit_text(value);
+        }
+        void send(int code, int value) override {
+            if (code == KEY_BACKSPACE && value == 1 && !field.empty()) {
+                const auto length = g_utf8_strlen(field.c_str(), -1);
+                std::vector<PangoLogAttr> attrs(static_cast<std::size_t>(length) + 1);
+                pango_get_log_attrs(field.c_str(), static_cast<int>(field.size()), -1, nullptr,
+                                    attrs.data(), static_cast<int>(attrs.size()));
+                auto cursor = length - 1;
+                while (cursor > 0 && !attrs[static_cast<std::size_t>(cursor)].is_cursor_position) {
+                    --cursor;
+                }
+                field.erase(static_cast<std::size_t>(g_utf8_offset_to_pointer(field.c_str(), cursor) -
+                                                     field.c_str()));
+            }
+            TextSink::send(code, value);
+        }
+    } sink;
+    App app(options, sink);
+    settle(app, [&] { return app.swipe_ready(); });
+    tap(app, "CapsLock", 1);
+    std::vector<std::string> keys;
+    for (const auto c : std::u32string(U"Μαΐου")) {
+        const auto index = letter(keyboard, c);
+        keys.push_back(
+            std::find_if(keyboard.key_index.begin(), keyboard.key_index.end(), [&](const auto& key) {
+                return key.second == index;
+            })->first);
+    }
+    swipe(app, keys, 2);
+    settle(app, [&] { return !sink.text.empty(); });
+    require(sink.field == "abc ΜΑΪ́ΟΥ", "Greek uppercase has a combining iota");
+    require(has_control(app.view(), "swipe-candidate-1"), "a second spelling is offered");
+    const auto before = sink.field;
+    click(app, "swipe-candidate-1");
+    require(sink.field == before && sink.replaced.empty() && sink.events.empty(),
+            "an ambiguous deletion count cannot replace the word");
+    // Swipe again, so the Backspace guard is tested independently of the choice.
+    swipe(app, keys, 3);
+    settle(app, [&] { return sink.text.size() == 2; });
+    tap(app, "Backspace", 4);
+    require(sink.field.starts_with("abc ") &&
+                std::count(sink.events.begin(), sink.events.end(), std::pair{KEY_BACKSPACE, 1}) == 1,
+            "ordinary Backspace preserves the entire prefix for a combining word");
+}
+// Ordinary Backspace cannot assume whether the receiver erases code points or
+// graphemes. Only a known final boundary can preserve the tracked word.
+void ambiguous_backspace_forgets_word_history() {
+    for (const auto& word : {std::u32string(U"φαΐ"), std::u32string(U"Μαΐου"), std::u32string(U"ǰa")}) {
+        for (bool simple_suffix : {false, true}) {
+            TemporaryDirectory directory;
+            fs::create_directories(directory.path / "swipe/lexicons");
+            const bool greek = word != U"ǰa";
+            const std::string language = greek ? "el-gr" : "en-us";
+            const std::string layout = greek ? "international-full" : "en-us-full";
+            const auto spelling = word == U"φαΐ" ? "φαΐ" : greek ? "Μαΐου" : "ǰa";
+            std::ofstream(directory.path / "swipe/lexicons" / (language + ".tsv"))
+                << spelling << "\t200\n";
+            Settings settings;
+            settings.active = {layout, language, "graphite"};
+            settings.swipe_typing = true;
+            settings.swipe_auto_space = false;
+            save_settings(directory.path, settings);
+            const auto keyboard = keyboard_for(layout, language);
+            auto path = std::make_shared<std::vector<int>>(path_of(keyboard, word));
+            Options options;
+            options.mode = Mode::Vr;
+            options.input = InputBackend::Ei;
+            options.start_enabled = true;
+            options.config_dir = directory.path;
+            options.swipe_encoder = [path] {
+                auto encoder = std::make_unique<FakeEncoder>();
+                encoder->path = path;
+                encoder->calls = std::make_shared<int>(0);
+                return encoder;
+            };
+            struct Receiver : TextSink {
+                std::string field{"abc "};
+                bool commit_text(const std::string& value) override {
+                    field += value;
+                    return TextSink::commit_text(value);
+                }
+                void send(int code, int value) override {
+                    if (code == KEY_BACKSPACE && value == 1 && !field.empty()) {
+                        const auto count = g_utf8_strlen(field.c_str(), -1);
+                        std::vector<PangoLogAttr> attrs(static_cast<std::size_t>(count) + 1);
+                        pango_get_log_attrs(field.c_str(), static_cast<int>(field.size()), -1, nullptr,
+                                            attrs.data(), static_cast<int>(attrs.size()));
+                        auto last = count - 1;
+                        while (last > 0 && !attrs[static_cast<std::size_t>(last)].is_cursor_position) {
+                            --last;
+                        }
+                        field.erase(static_cast<std::size_t>(
+                            g_utf8_offset_to_pointer(field.c_str(), last) - field.c_str()));
+                    }
+                    TextSink::send(code, value);
+                }
+            } sink;
+            {
+                App app(options, sink);
+                settle(app, [&] { return app.swipe_ready(); });
+                tap(app, "CapsLock", 1);
+                std::vector<std::string> keys;
+                for (const auto c : word) {
+                    const auto index = letter(keyboard, c);
+                    keys.push_back(std::find_if(keyboard.key_index.begin(), keyboard.key_index.end(),
+                                                [&](const auto& key) { return key.second == index; })
+                                       ->first);
+                }
+                swipe(app, keys, 2);
+                settle(app, [&] { return !sink.text.empty(); });
+                if (simple_suffix) {
+                    tap(app, "KeyX", 3); // A standalone letter after the earlier combining cluster.
+                }
+                tap(app, "Backspace", 4);
+                tap(app, "KeyX", 5);
+                tap(app, "Space", 6);
+                require(sink.field.starts_with("abc ") &&
+                            std::count(sink.events.begin(), sink.events.end(),
+                                       std::pair{KEY_BACKSPACE, 1}) == 1,
+                        "ordinary Backspace leaves unknown receiver text intact");
+            }
+            const auto file = directory.path / "words" / (language + ".tsv");
+            const auto saved = fs::exists(file) ? read_file(file) : "";
+            if (word == U"φαΐ" && !simple_suffix) {
+                require(sink.field == "abc ΦΑΧ " && saved.empty(),
+                        "an ambiguous grapheme deletion discards history without phantom letters");
+            } else {
+                const auto expected = sink.field.substr(4, sink.field.size() - 5);
+                require(saved.starts_with(expected + "\t1\t"),
+                        "a simple trailing letter preserves history despite earlier combining marks");
+            }
+        }
+    }
+}
+// In an email or URL field, which takes no automatic space, a swiped word's
+// alternatives and deletion still belong to its own window (R455).
+void address_field_word_keeps_its_window() {
+    for (const std::string purpose : {"email", "url"}) {
+        TemporaryDirectory directory;
+        Settings settings;
+        settings.swipe_typing = true;
+        TextSink sink;
+        const auto app = swipe_app(directory.path, sink, settings);
+        App::HostHints text;
+        app->set_context("first", text);
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2); // in window 0
+        settle(*app, [&] { return !sink.text.empty(); });
+        sink.window = 7;
+        app->tick(monotonic_seconds());
+        App::HostHints address;
+        address.purpose = purpose;
+        app->set_context("second", address);
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 3); // in window 7
+        settle(*app, [&] { return sink.text.size() > 1; });
+        require(has_control(app->view(), "swipe-candidate-0"),
+                "the " + purpose + " word offers alternatives");
+        sink.window = 0; // back to the first window, no click
+        app->tick(monotonic_seconds());
+        sink.events.clear();
+        tap(*app, "Backspace", 4);
+        require(std::count(sink.events.begin(), sink.events.end(), std::pair{KEY_BACKSPACE, 1}) == 1,
+                "in the first window Backspace deletes one character, not the " + purpose + " word");
+    }
+}
+// A terminal field takes no automatic space, so a typed letter keeps no
+// space for a swiped word, and the laser isn't watched for it (R446).
+void terminal_keeps_no_space() {
+    TemporaryDirectory directory;
+    Settings settings;
+    settings.swipe_typing = true;
+    settings.typing_suggestions = false;
+    TextSink sink;
+    const auto app = swipe_app(directory.path, sink, settings);
+    App::HostHints terminal;
+    terminal.purpose = "terminal";
+    app->set_context("shell", terminal);
+    tap(*app, "KeyA", 1);
+    require(!sink.text.empty() && !app->holds_typing_state(),
+            "a letter in a terminal leaves nothing to watch");
+    const auto typed = sink.text.size();
+    swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 1.5);
+    settle(*app, [&] { return sink.text.size() > typed; });
+    require(!app->holds_typing_state(), "nor does a swiped word");
+    App::HostHints text;
+    app->set_context("field", text);
+    tap(*app, "KeyA", 2);
+    require(app->holds_typing_state(), "in a text field it keeps the space a swiped word would take");
+    for (const std::string purpose : {"email", "url"}) {
+        // The same field turning an address field: that space goes (R458).
+        App::HostHints address;
+        address.purpose = purpose;
+        app->set_context("field", address);
+        require(!app->holds_typing_state(),
+                "a field turned " + purpose + " keeps no space to watch for");
+        app->set_context("field", text);
+        tap(*app, "KeyA", 3);
+    }
+    App::HostHints search;
+    search.purpose = "search";
+    app->set_context("field", search);
+    require(app->holds_typing_state(), "a field turned search keeps its usable space");
+}
+// Focus moves while a swiped word decodes, to another window or another
+// SteamOS Desktop window: the word isn't typed there (R445).
+void queued_swipe_edits_end_at_cursor_click() {
+    for (bool paced : {false, true}) {
+        for (bool alternative : {false, true}) {
+            for (bool clicked : {false, true}) {
+                TemporaryDirectory directory;
+                struct Receiver : TextSink {
+                    std::string first, second{"untouched"};
+                    bool second_caret{}, paced{}, blocked{}, awaiting{};
+                    bool stream_focused() const override { return paced; }
+                    bool commit_text(const std::string& value) override {
+                        (second_caret ? second : first) += value;
+                        return TextSink::commit_text(value);
+                    }
+                    Delivery deliver_key(int code, int value) override {
+                        if (code == KEY_BACKSPACE && value == 1) {
+                            if (awaiting) {
+                                if (blocked) {
+                                    return Delivery::Waiting;
+                                }
+                                awaiting = false;
+                                return Delivery::Success;
+                            }
+                            auto& field = second_caret ? second : first;
+                            if (!field.empty()) {
+                                field.pop_back();
+                            }
+                            if (blocked) {
+                                awaiting = true;
+                                return Delivery::Waiting;
+                            }
+                        }
+                        return TextSink::deliver_key(code, value);
+                    }
+                } sink;
+                sink.paced = paced;
+                sink.window = 4;
+                Settings settings;
+                settings.swipe_typing = true;
+                const auto app = swipe_app(directory.path, sink, settings);
+                swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 1);
+                settle(*app, [&] { return has_control(app->view(), "swipe-candidate-1"); });
+                require(sink.first == "hello", "the swipe reached the first field");
+                sink.blocked = !paced;
+                const auto now = monotonic_seconds();
+                if (alternative) {
+                    click(*app, "swipe-candidate-1");
+                } else {
+                    tap(*app, "Backspace", now);
+                }
+                require(sink.first == "hell", "only the first deletion has been submitted");
+                require(app->holds_typing_state(),
+                        "an unfinished deletion keeps VR's existing off-key click watch");
+                // An independent deliberate text key stays ordered after the edit.
+                tap(*app, "KeyZ", now + .001);
+                if (clicked) {
+                    app->cancel_pointer(0, true);
+                    sink.second_caret = true;
+                }
+                sink.blocked = false;
+                for (int i = 1; i < 10; ++i) {
+                    app->tick(now + i * .05);
+                }
+                require(sink.second == (clicked ? "untouchedz" : "untouched"),
+                        "a click cancels unsent Backspaces and replacement text, preserving a key");
+                require(sink.first == (clicked       ? "hell"
+                                       : alternative ? "helo z"
+                                                     : "z"),
+                        "a stationary caret still receives the complete edit");
+            }
+        }
+    }
+}
+void decoded_word_stays_in_its_window() {
+    for (const bool desktop : {false, true}) {
+        TemporaryDirectory directory;
+        Settings settings;
+        settings.swipe_typing = true;
+        TextSink sink;
+        auto hold = std::make_shared<std::atomic<bool>>(false);
+        const auto app = swipe_app(directory.path, sink, settings, Mode::Vr, hold);
+        *hold = true;
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+        if (desktop) {
+            ++sink.serial;
+        } else {
+            sink.window = 7;
+        }
+        app->tick(monotonic_seconds());
+        *hold = false;
+        settle(*app, [&] { return !app->view().status.empty(); });
+        require(sink.text.empty() && app->view().status.starts_with("Swipe discarded: another window"),
+                desktop ? "a word decoded as another Desktop window activates isn't typed"
+                        : "a word decoded as another window takes the keys isn't typed");
+    }
+}
+// A shell switches the same field to password or PIN: the swiped word's
+// deletion ends with the change (R444).
+void purpose_change_retires_the_word() {
+    for (const std::string purpose : {"password", "pin"}) {
+        TemporaryDirectory directory;
+        Settings settings;
+        settings.swipe_typing = true;
+        TextSink sink;
+        const auto app = swipe_app(directory.path, sink, settings);
+        App::HostHints text;
+        app->set_context("field", text);
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+        settle(*app, [&] { return !sink.text.empty(); });
+        App::HostHints secret;
+        secret.purpose = purpose;
+        app->set_context("field", secret);
+        sink.events.clear();
+        tap(*app, "Backspace", 3);
+        require(std::count(sink.events.begin(), sink.events.end(), std::pair{KEY_BACKSPACE, 1}) == 1,
+                "after the field turns " + purpose + ", Backspace deletes one character");
+    }
+}
+// An output acknowledgment can change focus inside admission. A successful
+// submission can do so before returning to App, too.
+void focus_changes_during_swipe_delivery() {
+    struct Receiver : TextSink {
+        bool wait{}, ack{}, move_on_submission{}, desktop{};
+        bool text_pending() const override { return held_pending; }
+        void move_focus() {
+            if (desktop) {
+                ++serial;
+            } else {
+                ++window;
+            }
+        }
+        bool commit_text(const std::string& value) override {
+            if (held_pending) {
+                if (!ack) {
+                    return false;
+                }
+                held_pending = false;
+                move_focus();
+                return true;
+            }
+            text.push_back(value);
+            if (move_on_submission) {
+                move_focus();
+            }
+            held_pending = std::exchange(wait, false);
+            return !held_pending;
+        }
+    };
+    enum class Work { Word, Delete, AfterWordDelete, AfterWordChoose };
+    for (const auto work : {Work::Word, Work::Delete, Work::AfterWordDelete, Work::AfterWordChoose}) {
+        for (const bool desktop : {false, true}) {
+            TemporaryDirectory directory;
+            Settings settings;
+            settings.swipe_typing = true;
+            Receiver sink;
+            sink.window = 7;
+            sink.desktop = desktop;
+            sink.ordered_replace = true;
+            sink.wait = work == Work::Word || work == Work::Delete;
+            sink.move_on_submission = !sink.wait;
+            const auto app = swipe_app(directory.path, sink, settings);
+            if (work == Work::Word) {
+                tap(*app, "KeyA", 1);
+            }
+            swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+            if (work == Work::Word) {
+                sink.ack = true;
+                tap(*app, "CapsLock", 3); // admission settles the preceding A
+                require(received(sink, 0) == "a", "a swipe never follows admission into a new window");
+                continue;
+            }
+            settle(*app, [&] { return has_control(app->view(), "swipe-candidate-1"); });
+            require(received(sink, 0) == "hello", "the swiped word reached its original window");
+            sink.ack = true;
+            if (work == Work::AfterWordChoose) {
+                click(*app, "swipe-candidate-1");
+                require(sink.replaced.empty(), "the alternative cannot edit the other window");
+            } else {
+                tap(*app, "Backspace", 3);
+                const auto deletions =
+                    std::count(sink.events.begin(), sink.events.end(), std::pair{KEY_BACKSPACE, 1});
+                require(deletions == (work == Work::Delete ? 0 : 1),
+                        "focus moving during admission drops the edit; a fresh press there deletes one");
+            }
+        }
+    }
+}
+void private_field_drops_queued_swipe_edits() {
+    enum class Edit { Delete, Alternative, OrderedAlternative, SpacedDigit };
+    for (const auto edit :
+         {Edit::Delete, Edit::Alternative, Edit::OrderedAlternative, Edit::SpacedDigit}) {
+        for (const std::string purpose : {"text", "password", "pin"}) {
+            TemporaryDirectory directory;
+            TextSink sink;
+            sink.ordered_replace = edit == Edit::OrderedAlternative;
+            Settings settings;
+            settings.swipe_typing = true;
+            const auto app = swipe_app(directory.path, sink, settings);
+            app->set_context("field");
+            sink.hold = true;
+            tap(*app, "Tab", 1);
+            swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+            settle(*app, [&] { return has_control(app->view(), "swipe-candidate-1"); });
+            if (edit == Edit::Delete) {
+                tap(*app, "Backspace", 3); // deletes the queued word
+                tap(*app, "Backspace", 4); // an independent ordinary key
+            } else if (edit == Edit::SpacedDigit) {
+                tap(*app, "Digit1", 3);
+            } else {
+                click(*app, "swipe-candidate-1");
+            }
+            require(sink.held_pending && sink.text.empty(), "Tab still holds the edit");
+            App::HostHints hints;
+            hints.purpose = purpose;
+            app->set_context("field", hints);
+            sink.hold = sink.held_pending = false;
+            app->tick(monotonic_seconds());
+            const bool ordinary = purpose == "text";
+            const bool candidate = edit == Edit::Alternative || edit == Edit::OrderedAlternative;
+            const auto expected_text = (ordinary ? std::string("hello") : "") +
+                                       (ordinary && candidate ? "helo" : "") +
+                                       (edit == Edit::SpacedDigit ? (ordinary ? " 1" : "1") : "");
+            const int taps = (edit == Edit::Delete ? 1 : 0) +
+                             (ordinary && (edit == Edit::Delete || edit == Edit::Alternative) ? 5 : 0);
+            require(received(sink, 0) == expected_text &&
+                        std::count(sink.events.begin(), sink.events.end(),
+                                   std::pair{KEY_BACKSPACE, 1}) == taps &&
+                        sink.replaced == (ordinary && edit == Edit::OrderedAlternative
+                                              ? std::vector<std::size_t>{5}
+                                              : std::vector<std::size_t>{}),
+                    "queued text and deletions follow the purpose " + purpose);
+        }
+    }
+}
+// A key can activate another window while its delivery call returns (R467).
+// Its spacing state belongs to the receiver sampled before that call.
+void typed_spacing_keeps_its_delivery_target() {
+    for (const int path : {0, 1, 2, 3, 4}) {
+        for (const int moved : {0, 1, 2}) {
+            struct Receiver : TextSink {
+                int moved{};
+                bool armed{}, native{};
+                std::vector<OutputFocus> destinations;
+                void move_focus() {
+                    if (std::exchange(armed, false)) {
+                        window += moved == 1;
+                        serial += moved == 2;
+                    }
+                }
+                bool commit_text(const std::string& text) override {
+                    destinations.push_back({window, serial});
+                    const auto accepted = TextSink::commit_text(text);
+                    if (!native) {
+                        move_focus();
+                    }
+                    return accepted;
+                }
+                void send(int code, int value) override {
+                    TextSink::send(code, value);
+                    if (native && code == KEY_BACKSPACE && value == 1) {
+                        move_focus();
+                    }
+                }
+            } sink;
+            TemporaryDirectory directory;
+            Settings settings;
+            settings.swipe_typing = true;
+            settings.key_flicks = path == 2 || path == 3;
+            sink.window = 7;
+            sink.serial = 1;
+            sink.moved = moved;
+            sink.native = path == 4;
+            const auto app = swipe_app(directory.path, sink, settings);
+            if (sink.native) {
+                tap(*app, "KeyA", 1);
+                tap(*app, "KeyB", 1.1);
+                sink.armed = true;
+                tap(*app, "Backspace", 1.2); // one letter remains in the original window
+            } else {
+                sink.armed = true;
+                if (path == 3) {
+                    const auto [x, y] = key_point(*app, "Digit1");
+                    app->down(0, x, y, 1);
+                    app->move(0, x, y + 160);
+                    app->up(0, x, y + 160);
+                    require(sink.text == std::vector<std::string>{"!"},
+                            "the pulled key types its Shift symbol");
+                } else {
+                    tap(*app, path == 1 ? "KeyA" : "Digit1", 1);
+                }
+            }
+            require(!sink.destinations.empty() && sink.destinations.front() == OutputFocus{7, 1},
+                    "the deliberate key reached its original destination");
+            app->tick(monotonic_seconds());
+            const auto before = sink.text.size();
+            swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+            settle(*app, [&] { return sink.text.size() > before; });
+            require(received(sink, before) == (moved ? "hello" : " hello"),
+                    "only the destination that received the key inherits its automatic space");
+        }
+    }
+}
+// Purpose changes remove only generated spaces, even once queue ownership
+// has transferred to a retry (R466).
+void purpose_change_drops_queued_automatic_spaces() {
+    enum class Space { Separate, Prefix, Explicit };
+    for (const auto space : {Space::Separate, Space::Prefix, Space::Explicit}) {
+        for (const bool retry : {false, true}) {
+            for (const std::string purpose : {"text", "email", "url", "terminal"}) {
+                TemporaryDirectory directory;
+                TextSink sink;
+                Settings settings;
+                settings.swipe_typing = true;
+                const auto app = swipe_app(directory.path, sink, settings);
+                app->set_context("field");
+                sink.hold = true;
+                tap(*app, "Tab", 1);
+                if (space != Space::Separate) {
+                    tap(*app, "KeyA", 2);
+                    if (space == Space::Explicit) {
+                        tap(*app, "Space", 3);
+                    }
+                }
+                swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 4);
+                settle(*app, [&] { return has_control(app->view(), "swipe-candidate-1"); });
+                if (space == Space::Separate) {
+                    tap(*app, "Digit1", 5);
+                }
+                require(sink.held_pending && sink.text.empty(), "Tab still holds the queued text");
+                if (retry) {
+                    sink.refuse = true;
+                    sink.hold = sink.held_pending = false;
+                    app->tick(monotonic_seconds());
+                    require(sink.text.empty(), "the refused word transfers to the retry queue");
+                }
+                App::HostHints hints;
+                hints.purpose = purpose;
+                app->set_context("field", hints);
+                sink.refuse = sink.hold = sink.held_pending = false;
+                if (retry) {
+                    tap(*app, "Enter", 6);
+                } else {
+                    app->tick(monotonic_seconds());
+                }
+                const auto separated = purpose == "text" || space == Space::Explicit;
+                const auto expected = space == Space::Separate ? (separated ? "hello 1" : "hello1")
+                                                               : (separated ? "a hello" : "ahello");
+                settle(*app, [&] { return received(sink, 0) == expected; }, 100);
+                require(received(sink, 0) == expected,
+                        "purpose " + purpose + " preserves the word, direct keys and explicit spaces");
+                require(std::count(sink.events.begin(), sink.events.end(), std::pair{KEY_ENTER, 1}) == 0,
+                        "the explicit retry consumes Enter without duplicating the sequence");
+            }
+        }
+    }
+}
+// Turning private while a swipe decodes, or while a Pull for Shift key is
+// held after a swiped word: nothing of the word, and no space, reaches the
+// field (R451). Turning search keeps the word's alternatives and space (R454).
+void purpose_changes_and_swipes() {
+    for (const std::string purpose : {"password", "pin"}) {
+        TemporaryDirectory directory;
+        Settings settings;
+        settings.swipe_typing = true;
+        settings.key_flicks = true;
+        TextSink sink;
+        auto hold = std::make_shared<std::atomic<bool>>(false);
+        const auto app = swipe_app(directory.path, sink, settings, Mode::Vr, hold);
+        App::HostHints text;
+        App::HostHints secret;
+        secret.purpose = purpose;
+        app->set_context("field", text);
+        *hold = true;
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+        app->set_context("field", secret);
+        *hold = false;
+        settle(*app, [&] { return false; }, 100);
+        require(sink.text.empty(), "a word decoding as the field turns " + purpose + " types nothing");
+        app->set_context("field", text);
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 3);
+        settle(*app, [&] { return !sink.text.empty(); });
+        const auto [x, y] = key_point(*app, "Digit1");
+        app->down(1, x, y, 4);
+        app->set_context("field", secret);
+        app->up(1, x, y);
+        require(received(sink, 1) == "1", "a held key typed after the field turns " + purpose +
+                                              " takes no space: " + received(sink, 1));
+    }
+    for (const bool turns_private : {true, false}) {
+        // A word decoded and queued, not yet sent, as the field turns
+        // password: none of it goes. Staying ordinary, it goes once (R451).
+        TemporaryDirectory directory;
+        Settings settings;
+        settings.swipe_typing = true;
+        TextSink sink;
+        const auto app = swipe_app(directory.path, sink, settings);
+        App::HostHints text;
+        app->set_context("field", text);
+        sink.hold = true; // the target holds the Tab before it
+        tap(*app, "Tab", 2);
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 3);
+        settle(*app, [&] { return has_control(app->view(), "swipe-candidate-0"); });
+        require(sink.text.empty(), "the word waits behind the Tab");
+        if (turns_private) {
+            App::HostHints secret;
+            secret.purpose = "password";
+            app->set_context("field", secret);
+        }
+        sink.hold = false;
+        sink.held_pending = false;
+        settle(*app, [&] { return false; }, 100);
+        require(turns_private ? sink.text.empty() : sink.text == std::vector<std::string>{"hello"},
+                turns_private ? "a queued word doesn't reach a field turned password"
+                              : "in a field that stays ordinary it arrives once");
+    }
+    TemporaryDirectory directory;
+    Settings settings;
+    settings.swipe_typing = true;
+    TextSink sink;
+    const auto app = swipe_app(directory.path, sink, settings);
+    App::HostHints text;
+    App::HostHints search;
+    search.purpose = "search";
+    app->set_context("field", text);
+    swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+    settle(*app, [&] { return !sink.text.empty(); });
+    app->set_context("field", search);
+    require(has_control(app->view(), "swipe-candidate-0"),
+            "a field turned search keeps the alternatives");
+    tap(*app, "KeyA", 3);
+    require(received(sink, 0) == "hello a", "and the space: " + received(sink, 0));
+}
+// A tapped letter the output rejects types nothing, so the next swiped word
+// takes no space for it (R443).
+void rejected_tap_leaves_no_space() {
+    struct Rejecting : RecordedText {
+        std::string refused;
+        bool commit_text(const std::string& text) override {
+            return text != refused && RecordedText::commit_text(text);
+        }
+    };
+    for (const bool reject : {true, false}) {
+        TemporaryDirectory directory;
+        fs::create_directories(directory.path / "swipe/lexicons");
+        std::ofstream(directory.path / "swipe/lexicons/en-us.tsv") << "hello\t200\nhelo\t100\n";
+        Settings settings;
+        settings.swipe_typing = true;
+        save_settings(directory.path, settings);
+        auto path =
+            std::make_shared<std::vector<int>>(path_of(keyboard_for("en-us-full", "en-us"), U"helo"));
+        Rejecting recorded;
+        recorded.refused = reject ? "a" : "";
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        options.text_output = &recorded;
+        options.swipe_encoder = [path] {
+            auto encoder = std::make_unique<FakeEncoder>();
+            encoder->path = path;
+            encoder->calls = std::make_shared<int>(0);
+            return encoder;
+        };
+        TextSink sink;
+        App app(options, sink);
+        settle(app, [&] { return app.swipe_ready(); });
+        tap(app, "KeyA", 1);
+        swipe(app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+        settle(app, [&] {
+            return !recorded.calls.empty() && recorded.calls.back().find("hello") != std::string::npos;
+        });
+        const auto expected = reject ? std::vector<std::string>{"commit:hello"}
+                                     : std::vector<std::string>{"commit:a", "commit: hello"};
+        require(recorded.calls == expected, reject
+                                                ? "after a rejected tap the word comes without a space"
+                                                : "after an accepted tap, with one");
+    }
+}
+// A short Backspace with a frame during it isn't a repeat: the next swiped
+// word follows the surviving letter with its space (R453).
+void short_backspace_keeps_the_space() {
+    TemporaryDirectory directory;
+    Settings settings;
+    settings.swipe_typing = true;
+    TextSink sink;
+    const auto app = swipe_app(directory.path, sink, settings);
+    tap(*app, "KeyA", 10);
+    tap(*app, "KeyB", 10.2);
+    const auto [bx, by] = key_point(*app, "Backspace");
+    app->down(0, bx, by, 10.4);
+    app->tick(10.45); // a frame during the press
+    app->up(0, bx, by);
+    app->tick(10.5);
+    const auto before = sink.text.size();
+    swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 10.6);
+    settle(*app, [&] { return sink.text.size() > before; });
+    require(received(sink, before) == " hello",
+            "after a short Backspace the word keeps its space: " + received(sink, before));
+}
+// Held keys and the swiped word: a Backspace let go just before its first
+// repeat keeps the space (R453); a word and a digit's repeat in one tick
+// retire the word (R452); a key let go ends its repeat tracking even when
+// the same pointer presses Shift at once (R456).
+void held_key_timing() {
+    for (const bool another_repeat : {false, true}) {
+        TemporaryDirectory directory;
+        Settings settings;
+        settings.swipe_typing = true;
+        TextSink sink;
+        const auto app = swipe_app(directory.path, sink, settings);
+        const auto [dx, dy] = key_point(*app, "Digit1");
+        app->down(1, dx, dy, 10);
+        app->tick(10.505);
+        require(received(sink, 0) == "11", "the digit already repeated");
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 10.51);
+        tap(*app, "CapsLock", 10.518); // settles decode before the next repeat
+        app->tick(another_repeat ? 10.6 : 10.52);
+        const auto text = received(sink, 0);
+        require(another_repeat ? text.ends_with("hello1") : text.ends_with("hello"),
+                "the receiver establishes the repeat's order");
+        require(has_control(app->view(), "swipe-candidate-1") == !another_repeat,
+                "only a repeat after the word retires its alternatives");
+        app->up(1, dx, dy);
+        tap(*app, "Backspace", 11);
+        require(std::count(sink.events.begin(), sink.events.end(), std::pair{KEY_BACKSPACE, 1}) ==
+                    (another_repeat ? 1 : 5),
+                "Backspace follows the received order");
+    }
+    {
+        TemporaryDirectory directory;
+        Settings settings;
+        settings.swipe_typing = true;
+        TextSink sink;
+        const auto app = swipe_app(directory.path, sink, settings);
+        tap(*app, "KeyA", 10);
+        tap(*app, "KeyB", 10.2);
+        const auto [bx, by] = key_point(*app, "Backspace");
+        app->down(0, bx, by, 10.4);
+        app->tick(10.87); // 470 ms: its first repeat isn't due until 500
+        app->up(0, bx, by);
+        const auto before = sink.text.size();
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 10.9);
+        settle(*app, [&] { return sink.text.size() > before; });
+        require(received(sink, before) == " hello",
+                "a Backspace let go before its first repeat keeps the space: " + received(sink, before));
+    }
+    {
+        TemporaryDirectory directory;
+        Settings settings;
+        settings.swipe_typing = true;
+        TextSink sink;
+        auto hold = std::make_shared<std::atomic<bool>>(false);
+        const auto app = swipe_app(directory.path, sink, settings, Mode::Vr, hold);
+        const auto [dx, dy] = key_point(*app, "Digit1");
+        app->down(1, dx, dy, 10);
+        *hold = true;
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 10.1);
+        *hold = false;
+        // Every frame is due another repeat, including the one that takes
+        // the decoded word. The worker may need several frames under load.
+        for (int i = 0; i < 2000 && !received(sink, 0).ends_with("hello1"); ++i) {
+            app->tick(10.6 + .06 * i);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        require(received(sink, 0).ends_with("hello1") && !has_control(app->view(), "swipe-candidate-1"),
+                "the receiver got the repeat after the word in the decode frame");
+        app->up(1, dx, dy);
+        sink.events.clear();
+        tap(*app, "Backspace", 10.7);
+        require(std::count(sink.events.begin(), sink.events.end(), std::pair{KEY_BACKSPACE, 1}) == 1,
+                "a word and a repeat in one tick: Backspace deletes one character");
+    }
+    {
+        TemporaryDirectory directory;
+        Settings settings;
+        settings.swipe_typing = true;
+        TextSink sink;
+        const auto app = swipe_app(directory.path, sink, settings);
+        const auto [dx, dy] = key_point(*app, "Digit1");
+        const auto [sx, sy] = key_point(*app, "ShiftLeft");
+        app->down(0, dx, dy, 10);
+        app->tick(10.6); // it repeats
+        app->up(0, dx, dy);
+        app->down(0, sx, sy, 10.65); // Shift, held, by the same pointer
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 10.7, 1);
+        settle(*app, [&] { return has_control(app->view(), "swipe-candidate-0"); });
+        app->tick(monotonic_seconds());
+        require(has_control(app->view(), "swipe-candidate-0"),
+                "Shift held after a repeating digit keeps them");
+        app->up(0, sx, sy);
+    }
+}
+// A repeat after decode invalidates the learning buffer too (R465), while
+// an earlier repeat leaves the word that actually followed it available.
+void repeats_preserve_learning_order() {
+    for (const bool after_word : {false, true}) {
+        for (const bool continuation : {false, true}) {
+            TemporaryDirectory directory;
+            Settings settings;
+            settings.swipe_typing = true;
+            settings.swipe_auto_space = false;
+            TextSink sink;
+            {
+                const auto app = swipe_app(directory.path, sink, settings);
+                const auto [x, y] = key_point(*app, "Digit1");
+                app->down(1, x, y, 10);
+                app->tick(10.505);
+                require(received(sink, 0) == "11", "the held digit repeats before the word");
+                swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 10.51);
+                tap(*app, "CapsLock", 10.518); // collect decode without advancing the repeat clock
+                tap(*app, "CapsLock", 10.519); // keep subsequent letters lowercase
+                if (continuation) {
+                    tap(*app, "KeyX", 10.52); // dismiss alternatives before the next repeat
+                }
+                app->tick(after_word ? 10.6 : 10.53);
+                app->up(1, x, y);
+                tap(*app, continuation ? "KeyY" : "KeyX", 11);
+                tap(*app, "Space", 12);
+                const auto expected = continuation ? (after_word ? "11hellox1y " : "11helloxy ")
+                                                   : (after_word ? "11hello1x " : "11hellox ");
+                require(received(sink, 0) == expected,
+                        "the isolated receiver establishes the order used for learning");
+            }
+            const auto saved = read_file(directory.path / "words/en-us.tsv");
+            const auto word = continuation ? "helloxy" : "hellox";
+            require(after_word ? saved.find(std::string(word) + "\t") == std::string::npos
+                               : saved.find(std::string(word) + "\t1\t") != std::string::npos,
+                    "only repeats after tracked text invalidate its learning buffer");
+        }
+    }
+}
+// The target refuses the space before a digit typed after a swiped word:
+// the digit isn't lost, and Enter's retry types both, once (R442).
+void refused_space_is_retried(bool flicks) {
+    TemporaryDirectory directory;
+    Settings settings;
+    settings.swipe_typing = true;
+    settings.key_flicks = flicks;
+    TextSink sink;
+    const auto app = swipe_app(directory.path, sink, settings);
+    swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+    settle(*app, [&] { return !sink.text.empty(); });
+    const auto typed = sink.text.size();
+    sink.refuse = true;
+    tap(*app, "Digit1", 3);
+    app->tick(monotonic_seconds());
+    sink.refuse = false;
+    sink.events.clear();
+    tap(*app, "Enter", 4);
+    settle(*app, [&] { return received(sink, typed) == " 1"; }, 200);
+    require(received(sink, typed) == " 1",
+            std::string(flicks ? "Pull for Shift: " : "") +
+                "Enter's retry types the space and the digit: " + received(sink, typed));
+    require(std::count(sink.events.begin(), sink.events.end(), std::pair{KEY_ENTER, 1}) == 0,
+            "and Enter itself goes nowhere");
+}
+// A repeat can move the cursor before or after the word. Check the ordering
+// in the receiver, including the local dictation editor (R441, R462).
+void repeating_key_retires_the_word() {
+    {
+        TemporaryDirectory directory;
+        Settings settings;
+        settings.swipe_typing = true;
+        TextSink sink;
+        const auto app = swipe_app(directory.path, sink, settings);
+        const auto [ax, ay] = key_point(*app, "ArrowLeft");
+        app->down(1, ax, ay, 10);
+        app->tick(10.51);
+        require(std::count(sink.events.begin(), sink.events.end(), std::pair{KEY_LEFT, 2}) == 1,
+                "the arrow repeated before the swipe");
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 10.52);
+        tap(*app, "CapsLock", 10.53); // settle the decode, still behind the held arrow
+        app->tick(11);
+        require(sink.text.empty() &&
+                    std::count(sink.events.begin(), sink.events.end(), std::pair{KEY_LEFT, 2}) == 1,
+                "the queued word waits for release and no repeat overtakes it");
+        app->up(1, ax, ay);
+        app->tick(11.1);
+        require(received(sink, 0) == "hello", "the word followed the last native repeat");
+        sink.events.clear();
+        tap(*app, "Backspace", 12);
+        require(std::count(sink.events.begin(), sink.events.end(), std::pair{KEY_BACKSPACE, 1}) == 5,
+                "a native repeat before the word keeps its correction");
+    }
+    {
+        // A held digit repeats as text through the output, not as a key
+        // (R452).
+        TemporaryDirectory directory;
+        Settings settings;
+        settings.swipe_typing = true;
+        TextSink sink;
+        const auto app = swipe_app(directory.path, sink, settings);
+        const auto [dx, dy] = key_point(*app, "Digit1");
+        app->down(1, dx, dy, 10);
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 10.1);
+        tap(*app, "CapsLock", 10.2); // collect the word before the synthetic repeat deadline
+        require(received(sink, 0).ends_with("hello"), "the word preceded the digit's repeat");
+        app->tick(11);
+        require(received(sink, 0).ends_with("hello1"), "the held digit repeated after the word");
+        app->up(1, dx, dy);
+        sink.events.clear();
+        tap(*app, "Backspace", 12);
+        require(std::count(sink.events.begin(), sink.events.end(), std::pair{KEY_BACKSPACE, 1}) == 1,
+                "after a repeating digit, Backspace deletes one character");
+        require(!has_control(app->view(), "swipe-candidate-0"), "and the alternatives are gone");
+    }
+    {
+        TemporaryDirectory directory;
+        Settings settings;
+        settings.swipe_typing = true;
+        TextSink sink;
+        const auto app = swipe_app(directory.path, sink, settings, Mode::RenderDictation);
+        app->show_dictation();
+        const auto text = [&] { return app->view().dictation->text; };
+        const auto [ax, ay] = key_point(*app, "ArrowLeft");
+        app->down(1, ax, ay, 10);
+        const auto before = text();
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 10.1);
+        settle(*app, [&] { return text() != before; });
+        app->tick(monotonic_seconds() + 1); // the editor's Left repeats, on settle()'s clock
+        app->up(1, ax, ay);
+        const auto moved = text();
+        tap(*app, "Backspace", 12);
+        require(g_utf8_strlen(text().c_str(), -1) == g_utf8_strlen(moved.c_str(), -1) - 1,
+                "in the editor too, Backspace deletes one character");
+    }
+}
+// In dictation's editor, a dead key after a swiped word types nothing yet;
+// the letter it makes starts the next word, with its space.
+void editor_dead_key_after_a_swipe() {
+    TemporaryDirectory directory;
+    fs::create_directories(directory.path / "swipe/lexicons");
+    std::ofstream(directory.path / "swipe/lexicons/de-de.tsv") << "hello\t200\n";
+    Settings settings;
+    settings.swipe_typing = true;
+    settings.active = {"international-full", "de-de", "graphite"};
+    save_settings(directory.path, settings);
+    auto path = std::make_shared<std::vector<int>>(
+        path_of(keyboard_for("international-full", "de-de"), U"hello"));
+    Options options;
+    options.config_dir = directory.path;
+    options.mode = Mode::RenderDictation;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    options.swipe_encoder = [path] {
+        auto encoder = std::make_unique<FakeEncoder>();
+        encoder->path = path;
+        encoder->calls = std::make_shared<int>(0);
+        return encoder;
+    };
+    TextSink sink;
+    App app(options, sink);
+    settle(app, [&] { return app.swipe_ready(); });
+    app.show_dictation();
+    const auto text = [&] { return app.view().dictation->text; };
+    const auto before = text();
+    swipe(app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+    settle(app, [&] { return text() != before; });
+    tap(app, "Equal", 3); // ´, a dead key
+    tap(app, "KeyE", 4);
+    require(text().find("hello é") != std::string::npos, "the accented letter starts a word: " + text());
+}
+// The space before a letter typed after a swiped word and the letter are
+// two entries in the output queue: with room for one, neither goes.
+void space_needs_room() {
+    TemporaryDirectory directory;
+    Settings settings;
+    settings.swipe_typing = true;
+    TextSink sink;
+    const auto app = swipe_app(directory.path, sink, settings);
+    sink.hold = true; // The target takes keys only slowly: they queue up.
+    double now = 2;
+    for (int i = 0; i < 30; ++i) {
+        tap(*app, "Tab", now += .01);
+    }
+    swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, now += 1);
+    settle(*app, [&] {
+        return !app->view().controls.empty() && has_control(app->view(), "swipe-candidate-0");
+    });
+    tap(*app, "KeyS", now += 1);
+    require(app->view().status.starts_with("Input queue full"),
+            "with room for one, the letter waits: " + app->view().status);
+    sink.hold = false;
+    sink.held_pending = false;
+    settle(*app, [&] { return received(sink, 0) == "hello"; });
+    tap(*app, "KeyS", now += 1);
+    require(received(sink, 0) == "hello s",
+            "once there is room, the space and the letter go: " + received(sink, 0));
+}
+// Dictation's editor with room for one character after a swiped word: a
+// letter typed then would need its space too, so neither goes.
+void editor_space_needs_room() {
+    TemporaryDirectory directory;
+    Settings settings;
+    settings.swipe_typing = true;
+    TextSink sink;
+    const auto app = swipe_app(directory.path, sink, settings, Mode::RenderDictation);
+    app->show_dictation();
+    const auto length = [&] {
+        const auto text = app->view().dictation->text; // a copy: the view is a temporary
+        return static_cast<std::size_t>(g_utf8_strlen(text.c_str(), -1));
+    };
+    const auto [dx, dy] = key_point(*app, "KeyD");
+    double now = 1;
+    for (int i = 0; i < 1200 && length() < DictationEditor::hard_limit - 7; ++i) {
+        app->down(0, dx, dy, now += .05);
+        app->up(0, dx, dy);
+    }
+    require(length() == DictationEditor::hard_limit - 7, "the editor fills to 7 short");
+    tap(*app, "Space", now += 1);
+    swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, now += 1);
+    settle(*app, [&] { return length() == DictationEditor::hard_limit - 1; });
+    require(length() == DictationEditor::hard_limit - 1,
+            "the swiped word fills the editor to one short");
+    const auto full = app->view().dictation->text;
+    tap(*app, "KeyS", now += 1);
+    require(app->view().dictation->text == full &&
+                app->view().dictation->notice.starts_with("The editor is full"),
+            "a letter that would need its space too types nothing, and says why");
+}
+// With Pull for Shift, a key the other hand holds as the first hand clicks
+// the app types at the new cursor without the swiped word's space.
+void held_pull_after_a_click() {
+    TemporaryDirectory directory;
+    Settings settings;
+    settings.swipe_typing = true;
+    settings.key_flicks = true;
+    TextSink sink;
+    const auto app = swipe_app(directory.path, sink, settings);
+    swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+    settle(*app, [&] { return !sink.text.empty(); });
+    const auto [x, y] = key_point(*app, "Digit1");
+    app->down(1, x, y, 3);
+    app->cancel_pointer(0, true); // the first hand clicks the app
+    app->up(1, x, y);
+    require(received(sink, 0) == "hello1", "the held key types without the space: " + received(sink, 0));
+}
+// A swiped word longer than the output queue can hold as Backspace taps:
+// Backspace deletes one character, as without the switch.
+void backspace_after_a_long_word() {
+    TemporaryDirectory directory;
+    fs::create_directories(directory.path / "swipe/lexicons");
+    const std::string word = "wirtschaftsforderungsgesellschaften"; // 35 letters
+    std::ofstream(directory.path / "swipe/lexicons/en-us.tsv") << word << "\t200\n";
+    Settings settings;
+    settings.swipe_typing = true;
+    save_settings(directory.path, settings);
+    std::u32string letters(word.begin(), word.end());
+    auto path =
+        std::make_shared<std::vector<int>>(path_of(keyboard_for("en-us-full", "en-us"), letters));
+    Options options;
+    options.config_dir = directory.path;
+    options.mode = Mode::Vr;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    options.swipe_encoder = [path] {
+        auto encoder = std::make_unique<FakeEncoder>();
+        encoder->path = path;
+        encoder->calls = std::make_shared<int>(0);
+        return encoder;
+    };
+    TextSink sink;
+    App app(options, sink);
+    settle(app, [&] { return app.swipe_ready(); });
+    swipe(app, {"KeyW", "KeyI", "KeyR", "KeyT"}, 2);
+    settle(app, [&] { return received(sink, 0).size() == word.size(); }); // in two pieces
+    {
+        std::string all;
+        for (const auto& piece : sink.text) {
+            all += piece;
+        }
+        require(all == word, "the long word is typed, not " + all);
+    }
+    sink.events.clear();
+    tap(app, "Backspace", 3);
+    settle(app, [&] { return !sink.events.empty(); }, 200);
+    const auto presses = std::count(sink.events.begin(), sink.events.end(), std::pair{KEY_BACKSPACE, 1});
+    require(presses == 1, "Backspace after it deletes one character, not " + std::to_string(presses));
+}
+// In dictation's editor, Backspace after a swiped word deletes it in one edit.
+void backspace_deletes_word_in_the_editor() {
+    TemporaryDirectory directory;
+    Settings settings;
+    settings.swipe_typing = true;
+    TextSink sink;
+    const auto app = swipe_app(directory.path, sink, settings, Mode::RenderDictation);
+    app->show_dictation();
+    const auto text = [&] { return app->view().dictation->text; };
+    const auto before = text();
+    swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+    settle(*app, [&] { return text() != before; });
+    require(text() != before, "the word joins the editor");
+    tap(*app, "Backspace", 3);
+    // The editor's sample text puts the cursor after a word, so the swiped
+    // word came with a space, which stays.
+    auto expected = before;
+    expected.insert(before.find(" in one go"), " ");
+    require(text() == expected && sink.events.empty(),
+            "Backspace takes the whole word out of the editor, and nothing reaches the target");
+    // A tap in the text moves the cursor: what is typed there next follows
+    // the text, not the swiped word.
+    swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 4);
+    settle(*app, [&] { return text() != expected; });
+    const auto area = app->view().dictation->bounds;
+    app->down(0, area.x + 30, area.y + 30, 5);
+    app->up(0, area.x + 30, area.y + 30);
+    const auto moved = text();
+    tap(*app, "KeyX", 6);
+    require(text().size() == moved.size() + 1, "a letter typed after moving the cursor takes no space");
+}
+// Prefix ownership is captured before delivery, and checked at selection (R470).
+void typing_completion_focus() {
+    for (const bool activation : {false, true}) {
+        struct Receiver : TextSink {
+            bool move_after_commit{};
+            bool activation{};
+            bool commit_text(const std::string& value) override {
+                const bool result = TextSink::commit_text(value);
+                if (std::exchange(move_after_commit, false)) {
+                    activation ? ++serial : ++window;
+                }
+                return result;
+            }
+        } sink;
+        sink.window = 10;
+        sink.activation = activation;
+        TemporaryDirectory directory;
+        Settings settings;
+        settings.swipe_typing = true;
+        const auto app = swipe_app(directory.path, sink, settings);
+        app->set_context("field");
+        app->tick(monotonic_seconds());
+        type(*app, "hel");
+        settle(*app, [&] { return !typing_suggestions(*app).empty(); });
+        require(!typing_suggestions(*app).empty(), "A offers a completion");
+        activation ? ++sink.serial : ++sink.window;
+        const auto sent = sink.text.size();
+        click(*app, "typing-suggestion-0");
+        require(sink.text.size() == sent && typing_suggestions(*app).empty(),
+                "choosing A's completion before a tick sends no suffix to B");
+        // A genuine B prefix entered before a tick belongs to B, not the last sampled A.
+        type(*app, "hel");
+        app->tick(monotonic_seconds());
+        require(!typing_suggestions(*app).empty(), "fresh B typing keeps its suggestions across tick");
+        click(*app, "typing-suggestion-0");
+        require(received(sink, sent) == "hello ", "a same-window completion still works");
+        tap(*app, "Enter", 5);
+        type(*app, "he");
+        sink.move_after_commit = true;
+        type(*app, "l");
+        require(typing_suggestions(*app).empty(),
+                "a letter delivered before focus moves cannot seed the next window's word");
+        type(*app, "hel");
+        require(!typing_suggestions(*app).empty(), "the next window can start its own prefix");
+    }
+}
+void typing_completion_admission_focus() {
+    struct Receiver : TextSink {
+        bool waiting{}, blocked{}, move_on_ack{};
+        std::string pending_text;
+        bool output_blocked() const override { return waiting; }
+        bool text_pending() const override { return waiting; }
+        bool commit_text(const std::string& value) override {
+            if (waiting) {
+                require(value == pending_text, "a pending prefix keeps its request identity");
+                if (blocked) {
+                    return false;
+                }
+                waiting = false;
+                if (std::exchange(move_on_ack, false)) {
+                    ++serial;
+                }
+                return true;
+            }
+            TextSink::commit_text(value);
+            if (blocked) {
+                pending_text = value;
+                waiting = true;
+                return false;
+            }
+            return true;
+        }
+        void cancel_text() override { waiting = false; }
+    } sink;
+    sink.window = 10;
+    TemporaryDirectory directory;
+    Settings settings;
+    settings.swipe_typing = true;
+    const auto app = swipe_app(directory.path, sink, settings);
+    app->set_context("field");
+    app->tick(monotonic_seconds());
+    sink.blocked = true;
+    type(*app, "hel");
+    settle(*app, [&] { return !typing_suggestions(*app).empty(); });
+    require(!typing_suggestions(*app).empty(), "the queued A prefix offers a completion");
+    sink.blocked = false;
+    sink.move_on_ack = true;
+    click(*app, "typing-suggestion-0");
+    require(received(sink, 0) == "h", "admission observes focus moving before the suffix is queued");
+    tap(*app, "Enter", 5);
+    app->tick(monotonic_seconds());
+    require(received(sink, 0).find("lo") == std::string::npos,
+            "failure and Enter cannot replay a completion suffix at the new target");
+}
+void typing_completion_purpose_spacing() {
+    for (const bool retry : {false, true}) {
+        for (const bool explicit_space : {false, true}) {
+            for (const std::string purpose : {"text", "email", "url", "terminal"}) {
+                TemporaryDirectory directory;
+                TextSink sink;
+                Settings settings;
+                settings.swipe_typing = true;
+                const auto app = swipe_app(directory.path, sink, settings);
+                app->set_context("field");
+                sink.hold = true;
+                tap(*app, "Tab", 1);
+                type(*app, "hel");
+                settle(*app, [&] { return !typing_suggestions(*app).empty(); });
+                require(!typing_suggestions(*app).empty(), "queued prefix offers hello");
+                click(*app, "typing-suggestion-0");
+                if (explicit_space) {
+                    tap(*app, "Space", 2);
+                }
+                if (retry) {
+                    sink.hold = sink.held_pending = false;
+                    sink.refuse = true;
+                    app->tick(monotonic_seconds());
+                }
+                App::HostHints hints;
+                hints.purpose = purpose;
+                app->set_context("field", hints);
+                app->set_context("field", {}); // Omission survives a return to ordinary text.
+                sink.hold = sink.held_pending = sink.refuse = false;
+                if (retry) {
+                    tap(*app, "Enter", 3);
+                }
+                app->tick(monotonic_seconds());
+                require(received(sink, 0) == "hello" + std::string(purpose == "text" ? " " : "") +
+                                                 (explicit_space ? " " : ""),
+                        "completion in " + purpose + " keeps only the appropriate spaces");
+            }
+        }
+    }
+}
+void learning_waits_for_delivery() {
+    enum class Finish { Success, Enter, Reject, LateSpace, Cancel, Private, Retry, Click, Focus };
+    for (const auto finish :
+         {Finish::Success, Finish::Enter, Finish::Reject, Finish::LateSpace, Finish::Cancel,
+          Finish::Private, Finish::Retry, Finish::Click, Finish::Focus}) {
+        TemporaryDirectory directory;
+        TextSink sink;
+        Settings settings;
+        settings.swipe_typing = true;
+        {
+            const auto app = swipe_app(directory.path, sink, settings);
+            app->set_context("field");
+            sink.hold = true;
+            tap(*app, "Tab", 1);
+            type(*app, finish == Finish::LateSpace ? "melon" : "melon ");
+            require(sink.text.empty(), "a blocked Tab keeps the word and its delimiter undelivered");
+            if (finish == Finish::Enter) {
+                tap(*app, "Enter", 2);
+            }
+            if (finish == Finish::Reject || finish == Finish::LateSpace) {
+                sink.polls_until_failure = 0;
+            } else if (finish == Finish::Cancel) {
+                app->cancel();
+            } else if (finish == Finish::Private) {
+                App::HostHints hints;
+                hints.purpose = "password";
+                app->set_context("field", hints);
+                app->set_context("field", {}); // Returning public cannot resurrect its observation.
+            } else if (finish == Finish::Click) {
+                app->cancel_pointer(0, true);
+            } else if (finish == Finish::Focus) {
+                ++sink.serial;
+            }
+            if (finish != Finish::Reject && finish != Finish::LateSpace) {
+                sink.held_pending = sink.hold = false;
+            }
+            if (finish == Finish::Retry) {
+                sink.refuse = true; // Nothing of the queued word was submitted.
+            }
+            app->tick(monotonic_seconds());
+            if (finish == Finish::LateSpace) {
+                sink.hold = sink.held_pending = false;
+                tap(*app, "Space", 3);
+            }
+            if (finish == Finish::Retry) {
+                sink.refuse = false;
+                tap(*app, "Enter", 3);
+                app->tick(monotonic_seconds());
+                tap(*app, "Space", 4);
+                tap(*app, "Backspace", 5);
+                tap(*app, "Space", 6); // The retry and a rewind cannot count the word twice.
+            }
+        }
+        const auto file = directory.path / "words/en-us.tsv";
+        const auto saved = fs::exists(file) ? read_file(file) : "";
+        const bool learned =
+            finish == Finish::Success || finish == Finish::Enter || finish == Finish::Retry;
+        require(saved.starts_with("melon\t1\t") == learned,
+                "only a confirmed same-field word and delimiter count, once, after retry too: " +
+                    std::to_string(static_cast<int>(finish)));
+        if (!learned) {
+            require(saved.empty(), "an invalid delivery leaves no personal word observation");
+        }
+    }
+    // Confirmed first words survive a later refusal, even if one drain observes both.
+    {
+        TemporaryDirectory directory;
+        struct Receiver : TextSink {
+            bool commit_text(const std::string& value) override {
+                if (value == "s" && text.size() >= 6) {
+                    return false;
+                }
+                return TextSink::commit_text(value);
+            }
+        } sink;
+        Settings settings;
+        settings.swipe_typing = true;
+        {
+            const auto app = swipe_app(directory.path, sink, settings);
+            sink.hold = true;
+            tap(*app, "Tab", 1);
+            type(*app, "first second ");
+            sink.hold = sink.held_pending = false;
+            app->tick(monotonic_seconds());
+        }
+        const auto saved = read_file(directory.path / "words/en-us.tsv");
+        require(saved.starts_with("first\t1\t") && saved.find("second") == std::string::npos,
+                "a later refused word does not revoke an earlier acknowledged word");
+    }
+    for (const std::string purpose : {"email", "url"}) {
+        TemporaryDirectory directory;
+        TextSink sink;
+        Settings settings;
+        settings.swipe_typing = true;
+        {
+            const auto app = swipe_app(directory.path, sink, settings);
+            App::HostHints hints;
+            hints.purpose = purpose;
+            app->set_context("field", hints);
+            type(*app, "hel");
+            settle(*app, [&] { return !typing_suggestions(*app).empty(); });
+            click(*app, "typing-suggestion-0");
+            require(received(sink, 0) == "hello", "a no-space field receives the explicit pick");
+        }
+        require(read_file(directory.path / "words/en-us.tsv").starts_with("hello\t1\t"),
+                "a confirmed explicit pick can finish a word without a delimiter");
+    }
+    for (bool clear : {false, true}) {
+        TemporaryDirectory directory;
+        TextSink sink;
+        Settings settings;
+        settings.swipe_typing = true;
+        {
+            const auto app = swipe_app(directory.path, sink, settings);
+            type(*app, "apple "); // There is a dictionary to clear in Settings.
+            sink.hold = true;
+            tap(*app, "Tab", 1);
+            type(*app, "melon ");
+            app->show_settings();
+            if (clear) {
+                scroll_to(*app, "clear-learning");
+                click(*app, "clear-learning");
+                click(*app, "confirm-row-0");
+                click(*app, "confirm-accept");
+            } else {
+                scroll_to(*app, "typing-suggestions");
+                click(*app, "typing-suggestions");
+                click(*app, "apply");
+            }
+            sink.hold = sink.held_pending = false;
+            app->tick(monotonic_seconds());
+        }
+        const auto file = directory.path / "words/en-us.tsv";
+        const auto saved = fs::exists(file) ? read_file(file) : "";
+        require(saved.find("melon") == std::string::npos,
+                "an explicit dictionary clear or disabled suggestions invalidates pending words");
+    }
+    {
+        TemporaryDirectory directory;
+        struct Receiver : TextSink {
+            bool awaiting{}, blocked{true}, reject{true};
+            bool text_pending() const override { return awaiting; }
+            bool commit_text(const std::string& value) override {
+                if (awaiting) {
+                    if (blocked) {
+                        return false;
+                    }
+                    awaiting = false;
+                    return !reject && TextSink::commit_text(value);
+                }
+                if (blocked) {
+                    awaiting = true;
+                    return false;
+                }
+                return TextSink::commit_text(value);
+            }
+        } sink;
+        Settings settings;
+        settings.swipe_typing = true;
+        {
+            const auto app = swipe_app(directory.path, sink, settings);
+            type(*app, "melon ");
+            sink.blocked = false;
+            app->tick(monotonic_seconds()); // The submitted first letter fails asynchronously.
+            sink.reject = false;
+            tap(*app, "Enter", 2); // Its uncertain retry cannot certify the original observation.
+            app->tick(monotonic_seconds());
+            tap(*app, "ArrowRight", 3);
+            type(*app, "kiwi ");
+        }
+        const auto saved = read_file(directory.path / "words/en-us.tsv");
+        require(saved.starts_with("kiwi\t1\t") && saved.find("melon") == std::string::npos,
+                "an asynchronous failure is unlearned and fresh confirmed words still learn");
+    }
+}
+void unobserved_prefix_does_not_learn() {
+    TemporaryDirectory directory;
+    TextSink sink;
+    Settings settings;
+    settings.swipe_typing = true;
+    {
+        const auto app = swipe_app(directory.path, sink, settings);
+        sink.keys_known = false;
+        type(*app, "melon");
+        sink.keys_known = true;
+        tap(*app, "Space", 2);
+        type(*app, "kiwi ");
+    }
+    const auto saved = read_file(directory.path / "words/en-us.tsv");
+    require(saved.starts_with("kiwi\t1\t") && saved.find("melon") == std::string::npos,
+            "a delimiter alone cannot certify an unobserved prefix, and the next word learns");
+}
+void typing_completion_refusal_does_not_learn() {
+    TemporaryDirectory directory;
+    {
+        TextSink sink;
+        Settings settings;
+        settings.swipe_typing = true;
+        const auto app = swipe_app(directory.path, sink, settings);
+        type(*app, "hel");
+        settle(*app, [&] { return !typing_suggestions(*app).empty(); });
+        sink.refuse = true;
+        click(*app, "typing-suggestion-0");
+        require(received(sink, 0) == "hel" && !typing_suggestions(*app).empty(),
+                "a synchronously refused completion keeps its prefix and suggestions");
+    }
+    require(!fs::exists(directory.path / "words/en-us.tsv") ||
+                read_file(directory.path / "words/en-us.tsv").empty(),
+            "a completion whose suffix never arrived is not learned");
+}
+// A no-space hint also discards the space captured by a still-held key (R473).
+void held_flick_drops_hint_space() {
+    for (const std::string purpose : {"text", "email", "url", "terminal"}) {
+        TemporaryDirectory directory;
+        TextSink sink;
+        Settings settings;
+        settings.swipe_typing = settings.key_flicks = true;
+        const auto app = swipe_app(directory.path, sink, settings);
+        app->set_context("field");
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 1);
+        settle(*app, [&] { return !sink.text.empty(); });
+        const auto [x, y] = key_point(*app, "Digit1");
+        require(app->down(1, x, y, 2), "a Pull for Shift digit is held after the swipe");
+        App::HostHints hints;
+        hints.purpose = purpose;
+        app->set_context("field", hints);
+        app->set_context("field", {});
+        app->up(1, x, y);
+        require(received(sink, 0) == (purpose == "text" ? "hello 1" : "hello1"),
+                "the held digit cannot restore a space discarded by " + purpose);
+    }
+}
+// Candidate personalization belongs to confirmed delivery, not admission
+// (R484). Both adapters must preserve the actual selected choice while the
+// composer moves on, and retain no learning after an invalidated delivery.
+void chinese_learning_waits_for_delivery() {
+    enum class Finish {
+        Sync,
+        Success,
+        Reject,
+        Refuse,
+        Cancel,
+        Private,
+        Terminal,
+        Context,
+        Focus,
+        Window,
+        Clear,
+        Retry,
+        Reuse
+    };
+    for (const std::string language : {"zh-cn-pinyin", "zh-tw-pinyin", "zh-tw-zhuyin"}) {
+        const bool zhuyin = language == "zh-tw-zhuyin";
+        const auto history_file =
+            zhuyin ? "chinese/mcbopomofo/picks.tsv" : "chinese/libime/user.history";
+        std::string control_history, control_dictionary;
+        for (const auto finish :
+             {Finish::Sync, Finish::Success, Finish::Reject, Finish::Refuse, Finish::Cancel,
+              Finish::Private, Finish::Terminal, Finish::Context, Finish::Focus, Finish::Window,
+              Finish::Clear, Finish::Retry, Finish::Reuse}) {
+            TemporaryDirectory directory;
+            struct Receiver : TextSink {
+                bool blocked{}, reject{}, pending{};
+                bool text_pending() const override { return pending; }
+                bool commit_text(const std::string& value) override {
+                    if (blocked) {
+                        pending = true;
+                        return false;
+                    }
+                    pending = false;
+                    return !reject && TextSink::commit_text(value);
+                }
+                void cancel_text() override { pending = false; }
+            } sink;
+            sink.window = 7;
+            sink.serial = 3;
+            Settings settings;
+            settings.active = {"en-us-full", language, "graphite"};
+            save_settings(directory.path, settings);
+            Options options;
+            options.config_dir = directory.path;
+            options.mode = Mode::Vr;
+            options.input = InputBackend::Ei;
+            options.start_enabled = true;
+            {
+                App app(options, sink);
+                require(app.selection().language == language, "Chinese learning profile is active");
+                app.set_context("field");
+                app.tick(monotonic_seconds());
+                const auto pick = [&] {
+                    if (zhuyin) {
+                        for (const auto* key :
+                             {"KeyS", "KeyU", "Digit3", "KeyC", "KeyL", "Digit3", "Space"}) {
+                            tap(app, key);
+                        }
+                    } else {
+                        for (const auto* key : {"KeyN", "KeyI", "KeyH", "KeyA", "KeyO"}) {
+                            tap(app, key);
+                        }
+                    }
+                    tap(app, "Digit2");
+                    if (!app.view().preedit.empty()) {
+                        tap(app, zhuyin ? "Enter" : "Space");
+                    }
+                };
+                if (finish == Finish::Clear) {
+                    pick(); // A confirmed record makes Chinese's Clear row available.
+                }
+                if (finish == Finish::Retry) {
+                    App::HostHints terminal;
+                    terminal.purpose = "terminal";
+                    app.set_context("field", terminal);
+                    sink.blocked = true;
+                    pick(); // Unlearnable text waits ahead of the selected candidate.
+                    app.set_context("field", {});
+                }
+                sink.blocked = finish != Finish::Sync && finish != Finish::Refuse;
+                sink.reject = finish == Finish::Refuse;
+                pick();
+                if (finish != Finish::Sync && finish != Finish::Clear && finish != Finish::Refuse) {
+                    require(sink.pending && sink.text.empty() &&
+                                !fs::exists(directory.path / history_file),
+                            "admission alone neither delivers nor saves Chinese learning");
+                }
+                if (finish == Finish::Refuse) {
+                    require(!app.view().preedit.empty(),
+                            "synchronous refusal keeps the original reading");
+                } else if (finish == Finish::Private || finish == Finish::Terminal) {
+                    App::HostHints hints;
+                    hints.purpose = finish == Finish::Private ? "password" : "terminal";
+                    app.set_context("field", hints);
+                    app.set_context("field", {}); // Public again cannot resurrect learning.
+                } else if (finish == Finish::Context) {
+                    app.set_context("other");
+                    app.set_context("field");
+                } else if (finish == Finish::Focus) {
+                    ++sink.serial;
+                } else if (finish == Finish::Window) {
+                    ++sink.window;
+                } else if (finish == Finish::Cancel) {
+                    app.cancel();
+                } else if (finish == Finish::Clear) {
+                    app.show_settings();
+                    scroll_to(app, "clear-learning");
+                    click(app, "clear-learning");
+                    require(app.view().confirm && app.view().confirm->rows.size() == 1 &&
+                                app.view().confirm->rows[0].title == "Chinese",
+                            "the confirmed Chinese record has its own clear row");
+                    click(app, "confirm-row-0");
+                    click(app, "confirm-accept");
+                } else if (finish == Finish::Reuse) {
+                    tap(app, zhuyin ? "KeyS" : "KeyA"); // The next reading must not own the old pick.
+                }
+                sink.blocked = false;
+                sink.reject =
+                    finish == Finish::Reject || finish == Finish::Refuse || finish == Finish::Retry;
+                app.tick(monotonic_seconds());
+                if (finish == Finish::Retry) {
+                    require(sink.text.empty(), "the earlier request refused both queued conversions");
+                    sink.reject = false;
+                    tap(app, "Enter"); // Same-field, unsubmitted choice has an unambiguous retry.
+                    app.tick(monotonic_seconds());
+                }
+                for (int i = 0; i < 3; ++i) {
+                    app.tick(monotonic_seconds()); // Confirmation and saving cannot double-count.
+                }
+                app.show_settings();
+            }
+            const auto history_path = directory.path / history_file;
+            auto history = fs::exists(history_path) ? read_file(history_path) : std::string{};
+            if (zhuyin && !history.empty()) {
+                history.erase(0, history.find('\t') + 1); // Only the confirmation timestamp differs.
+            }
+            const auto dictionary_path = directory.path / "chinese/libime/user.dict";
+            const auto dictionary =
+                fs::exists(dictionary_path) ? read_file(dictionary_path) : std::string{};
+            const bool learned = finish == Finish::Sync || finish == Finish::Success ||
+                                 finish == Finish::Retry || finish == Finish::Reuse;
+            const auto label = language + " finish " + std::to_string(static_cast<int>(finish));
+            if (finish == Finish::Sync) {
+                require(!history.empty() && sink.text.size() == 1,
+                        "successful control learns: " + label);
+                control_history = history;
+                control_dictionary = dictionary;
+            } else if (learned) {
+                require(
+                    !history.empty() && history == control_history && dictionary == control_dictionary,
+                    "confirmed delayed/retried choices match one synchronous learning event: " + label);
+                require(!sink.text.empty(), "learning follows actual receiver delivery: " + label);
+            } else {
+                require(history.empty() && dictionary.empty(),
+                        "invalidated delivery leaves no Chinese history: " + label);
+            }
+        }
+    }
+}
+
+// Admission of a new choice can confirm an older one before the next tick.
+// Compare native history to the two exact choices learned in delivery order.
+void chinese_learning_confirmation_order() {
+    const auto normalized = [](std::string text, bool zhuyin) {
+        if (!zhuyin) {
+            return text;
+        }
+        std::istringstream lines(text);
+        std::string line, result;
+        while (std::getline(lines, line)) {
+            result += line.substr(line.find('\t') + 1) + "\n";
+        }
+        return result;
+    };
+    for (const std::string language : {"zh-cn-pinyin", "zh-tw-pinyin", "zh-tw-zhuyin"}) {
+        const bool zhuyin = language == "zh-tw-zhuyin";
+        const std::string method = zhuyin                       ? "chinese-zhuyin"
+                                   : language == "zh-cn-pinyin" ? "chinese-pinyin-simplified"
+                                                                : "chinese-pinyin-traditional";
+        const std::string history_file = zhuyin ? "mcbopomofo/picks.tsv" : "libime/user.history";
+        TemporaryDirectory directory;
+        struct Receiver : TextSink {
+            bool blocked{true}, pending{};
+            bool text_pending() const override { return pending; }
+            bool commit_text(const std::string& value) override {
+                pending = blocked;
+                return !blocked && TextSink::commit_text(value);
+            }
+        } sink;
+        sink.window = 7;
+        Settings settings;
+        settings.active = {"en-us-full", language, "graphite"};
+        save_settings(directory.path, settings);
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        App app(options, sink);
+        app.set_context("field");
+        const auto read = [&] {
+            if (zhuyin) {
+                for (const auto* key : {"KeyS", "KeyU", "Digit3", "Space"}) {
+                    tap(app, key);
+                }
+            } else {
+                for (const auto* key : {"KeyN", "KeyI"}) {
+                    tap(app, key);
+                }
+            }
+        };
+        read();
+        tap(app, "Digit2");
+        if (zhuyin) {
+            tap(app, "Enter");
+        }
+        require(app.view().preedit.empty() && sink.pending && sink.text.empty(),
+                "the first exact choice is owned by pending delivery: " + language +
+                    " preedit=" + std::to_string(!app.view().preedit.empty()) +
+                    " pending=" + std::to_string(sink.pending) + " text=" + std::to_string(sink.text.size()));
+        read();
+        sink.blocked = false;
+        tap(app, "Digit3");
+        if (zhuyin) {
+            tap(app, "Enter");
+        }
+        require(sink.text.size() == 2 && sink.text[0] != sink.text[1] && app.view().preedit.empty(),
+                "new admission confirms two distinct choices before any tick");
+        app.show_settings();
+        const auto expected_dir = directory.path / "expected";
+        std::unique_ptr<CjkLearning> last;
+        {
+            CjkComposer expected(method, expected_dir);
+            for (const auto& text : sink.text) {
+                for (const char key : std::string(zhuyin ? "su3" : "ni")) {
+                    expected.type(key);
+                }
+                const auto candidates = expected.candidates();
+                const auto choice = std::find(candidates.begin(), candidates.end(), text);
+                require(choice != candidates.end(),
+                        "the native control offers the exact delivered choice");
+                expected.choose(static_cast<int>(choice - candidates.begin()));
+                if (text == sink.text.front()) {
+                    expected.committed(true);
+                } else {
+                    last = expected.snapshot_learning();
+                    require(last != nullptr, "the optional snapshot preserves the second exact choice");
+                }
+                expected.cancel();
+            }
+        }
+        // The composer and its original module owner are gone. Confirmation
+        // still owns all code/data, and is single-use even without a next tick.
+        require(last->confirm() && !last->confirm(), "detached native learning confirms exactly once");
+        last.reset();
+        const auto actual = normalized(read_file(directory.path / "chinese" / history_file), zhuyin);
+        const auto expected = normalized(read_file(expected_dir / history_file), zhuyin);
+        require(!actual.empty() && actual == expected,
+                "new synchronous confirmation follows newly acknowledged older learning: " + language);
+    }
+}
+
 int main(int argc, char** argv) {
     try {
         const std::string mode = argc > 1 ? argv[1] : "--core";
+        if (mode == "--held-space-hint") {
+            held_flick_drops_hint_space();
+            return 0;
+        }
         if (mode == "--typing") {
+            typing_completion_focus();
+            typing_completion_admission_focus();
+            typing_completion_purpose_spacing();
+            typing_completion_refusal_does_not_learn();
+            learning_waits_for_delivery();
+            unobserved_prefix_does_not_learn();
             return typing_flow();
         }
         if (mode == "--model") {
             return model();
         }
         if (mode == "--chinese") {
+            chinese_learning_waits_for_delivery();
+            chinese_learning_confirmation_order();
             return chinese_flow();
         }
         if (mode == "--casing") {
             turkic_swipe_case();
             return 0;
         }
+        composition_keeps_destination();
         keyboard_geometry();
         dvorak_geometry();
         lexicon_paths();
@@ -2598,6 +4828,36 @@ int main(int argc, char** argv) {
         loading_does_not_block();
         app_flow(false);
         app_flow(true);
+        auto_space(true);
+        auto_space(false);
+        backspace_deletes_word(false);
+        backspace_deletes_word(true);
+        combining_swipe_edits_preserve_prefix();
+        ambiguous_backspace_forgets_word_history();
+        backspace_deletes_word_in_the_editor();
+        backspace_after_a_long_word();
+        editor_dead_key_after_a_swipe();
+        repeating_key_retires_the_word();
+        short_backspace_keeps_the_space();
+        held_key_timing();
+        repeats_preserve_learning_order();
+        rejected_tap_leaves_no_space();
+        purpose_change_retires_the_word();
+        purpose_changes_and_swipes();
+        decoded_word_stays_in_its_window();
+        queued_swipe_edits_end_at_cursor_click();
+        focus_changes_during_swipe_delivery();
+        private_field_drops_queued_swipe_edits();
+        purpose_change_drops_queued_automatic_spaces();
+        held_flick_drops_hint_space();
+        typed_spacing_keeps_its_delivery_target();
+        terminal_keeps_no_space();
+        address_field_word_keeps_its_window();
+        refused_space_is_retried(false);
+        refused_space_is_retried(true);
+        space_needs_room();
+        held_pull_after_a_click();
+        editor_space_needs_room();
         turkic_swipe_case();
         text_output_capture();
         waiting_message();

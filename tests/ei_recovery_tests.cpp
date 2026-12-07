@@ -11,6 +11,7 @@
 #include <future>
 #include <iostream>
 #include <libeis.h>
+#include <linux/input-event-codes.h>
 #include <map>
 #include <poll.h>
 #include <stdexcept>
@@ -944,6 +945,22 @@ void stream_paste() {
     require(!sink->commit_text("ж") && !sink->text_pending() && sink->delivered_characters() == 0,
             "a refused fallback delivered nothing");
     sink->send(42, 0);
+    // A fallback still belongs to the paste's original output owner.
+    server.pump();
+    bool owner_current = true;
+    sink->set_text_guard([&] { return owner_current; });
+    server.keys.clear();
+    const auto before_fallback = text.commits.size();
+    require(!sink->commit_text("ж"), "another paste starts in its owner");
+    settle_paste();
+    server.until([&] { return server.keys.size() == 8; });
+    now += EiSink::paste_wait;
+    sink->pump();
+    owner_current = false;
+    require(!sink->commit_text("ж") && !sink->text_pending() && sink->delivered_characters() == 0 &&
+                text.commits.size() == before_fallback,
+            "an unread paste cannot restart Gamescope typing in a different owner");
+    sink->set_text_guard({});
     // A replacement already out as Gamescope's commit still reports its
     // result once a streaming client has the keys.
     streaming = false;
@@ -957,6 +974,450 @@ void stream_paste() {
         return sink->replace_text(1, "ab");
     });
     require(!sink->text_pending() && !sink->output_blocked(), "and is collected");
+}
+// Private provenance stays with deferred keys and repeats after a public
+// hint or a clipboard-setting refresh (R468). All clipboard data is synthetic.
+void private_unicode_avoids_clipboard() {
+    for (const bool stream : {false, true}) {
+        Server server;
+        TextServer text(server.directory / "text");
+        double now = 10;
+        auto connecting = std::async(std::launch::async, [&] {
+            return std::make_unique<EiSink>(server.socket, server.directory / "text",
+                                            [&] { return now; });
+        });
+        server.until([&] { return connecting.wait_for(0ms) == std::future_status::ready; });
+        auto sink = connecting.get();
+        server.until([&] {
+            text.pump();
+            return sink->text_available();
+        });
+        sink->take_input_reset();
+        sink->set_desktop_focus([&] { return !stream; });
+        sink->set_stream_focus([&] { return stream; });
+        sink->set_edit_keys([] { return EditKeys::Standard; });
+        struct MemoryClipboard : Clipboard {
+            std::vector<std::string> written;
+            std::optional<bool> owned{false};
+            std::uint64_t taken{};
+            std::uint64_t write(const std::string& value) override {
+                written.push_back(value);
+                return written.size();
+            }
+            std::optional<bool> result(std::uint64_t) const override { return owned; }
+            std::uint64_t served() const override { return taken; }
+        } clipboard;
+        struct Gate : NativeReplacement {
+            using NativeReplacement::NativeReplacement;
+            bool block_tab{}, tab_pending{};
+            Delivery deliver_key(int code, int value) override {
+                if (code == KEY_TAB && value == 1) {
+                    if (block_tab) {
+                        if (!tab_pending) {
+                            NativeReplacement::deliver_key(code, value);
+                            tab_pending = true;
+                        }
+                        return Delivery::Waiting;
+                    }
+                    if (std::exchange(tab_pending, false)) {
+                        return Delivery::Success;
+                    }
+                }
+                return NativeReplacement::deliver_key(code, value);
+            }
+        } wrapper(*sink);
+        OutputController output(wrapper);
+        output.set_enabled(true);
+        const auto configure_paste = [&] {
+            output.set_desktop_paste(&clipboard);
+            output.set_stream_paste(&clipboard);
+        };
+        configure_paste();
+        const auto finish = [&] {
+            server.until([&] {
+                now += .01;
+                text.pump();
+                output.pump();
+                output.tick(now);
+                return !output.text_pending();
+            });
+        };
+        for (const bool keyed_private : {false, true}) {
+            wrapper.block_tab = true;
+            output.native_press(9, {KEY_TAB}, 0, now);
+            output.release(9);
+            output.set_private_text(keyed_private);
+            require(output.commit_key_text("é"), "a synthetic accent waits behind Tab");
+            output.set_private_text(!keyed_private);
+            configure_paste(); // Settings may restore their configured clipboard pointers at any time.
+            wrapper.block_tab = false;
+            finish();
+            require(clipboard.written.empty() && !output.retry_available(),
+                    "private source or destination forbids clipboard delivery and delayed replay");
+            output.set_private_text(false);
+        }
+        output.set_private_text(true);
+        require(output.text_press(1, "é", now), "a private accent can be held");
+        output.set_private_text(false);
+        configure_paste();
+        finish();
+        now += 1;
+        output.tick(now); // A supported key repeats with its original private provenance.
+        finish();
+        output.release(1);
+        require(clipboard.written.empty() && !output.retry_available(),
+                "held private input never becomes a clipboard paste after a public hint");
+        const auto before_backspace = server.keys.size();
+        require(output.tap({KEY_BACKSPACE}), "an explicit Backspace remains usable");
+        server.until([&] {
+            return server.keys.size() >= before_backspace + 2 &&
+                   server.keys.back() == std::pair<unsigned, bool>{KEY_BACKSPACE, false};
+        });
+        require(server.keys.back() == std::pair<unsigned, bool>{KEY_BACKSPACE, false},
+                "the user's Backspace is released normally");
+        if (!stream) {
+            for (const int phase : {0, 1, 2}) {
+                output.set_private_text(false);
+                clipboard.owned.reset();
+                const auto writes = clipboard.written.size();
+                require(output.commit_key_text("é") && clipboard.written.size() == writes + 1,
+                        "a public write may already be waiting for clipboard ownership");
+                if (phase >= 1) {
+                    clipboard.owned = true;
+                    now += .01;
+                    output.pump(); // Ctrl goes first, then V on a later frame.
+                    if (phase == 2) {
+                        now += .01;
+                        output.pump();
+                    }
+                    server.pump();
+                }
+                const auto at_hint = server.keys.size();
+                const auto completed = output.completed();
+                output.set_private_text(true);
+                configure_paste();
+                clipboard.owned = true;
+                if (phase == 2) {
+                    ++clipboard.taken; // The already-pressed paste keeps its original receipt.
+                }
+                finish();
+                server.pump();
+                require(clipboard.written.size() == writes + 1 && !output.retry_available() &&
+                            std::all_of(server.keys.begin() + static_cast<std::ptrdiff_t>(at_hint),
+                                        server.keys.end(), [](const auto& key) { return !key.second; }),
+                        "an unsent or partial paste chord stops at the private hint with releases only");
+                require(output.completed() == completed + (phase == 2 ? 1 : 0),
+                        "only a paste key already pressed can complete its original request");
+            }
+            // A paste already fully issued retains its actual receipt.
+            output.set_private_text(false);
+            const auto at_paste = server.keys.size();
+            require(output.commit_key_text("é"), "a complete public paste starts");
+            server.until([&] {
+                now += .01;
+                output.pump();
+                return server.keys.size() >= at_paste + 4 &&
+                       server.keys.back() == std::pair<unsigned, bool>{KEY_LEFTCTRL, false};
+            });
+            const auto completed = output.completed();
+            output.set_private_text(true);
+            ++clipboard.taken;
+            finish();
+            require(output.completed() == completed + 1 && !output.retry_available(),
+                    "a published paste acknowledgment remains owned after a private hint");
+        }
+        if (stream) {
+            for (const bool already_unread : {false, true}) {
+                output.set_private_text(false);
+                clipboard.owned = true;
+                const auto writes = clipboard.written.size();
+                const auto before_paste = server.keys.size();
+                require(output.commit_key_text("é"), "a public stream paste starts");
+                server.until([&] {
+                    now += .01;
+                    output.pump();
+                    return server.keys.size() >= before_paste + 8;
+                });
+                if (already_unread) {
+                    now += EiSink::paste_wait;
+                    output.pump();
+                }
+                output.set_private_text(true);
+                now += EiSink::paste_wait;
+                finish();
+                require(text.commits.empty() && clipboard.written.size() == writes + 1 &&
+                            !output.retry_available(),
+                        "a private hint blocks unread-paste fallback before or after classification");
+            }
+        }
+        // Public accents immediately use the original configured Paste route.
+        output.set_private_text(false);
+        clipboard.owned = false;
+        const auto public_writes = clipboard.written.size();
+        require(output.commit_key_text("é"), "ordinary Unicode remains usable after private refusal");
+        finish();
+        require(clipboard.written.size() == public_writes + 1 && clipboard.written.back() == "é",
+                "public input restores the configured Desktop or stream clipboard route");
+        output.cancel();
+        require(text.commits.empty(),
+                "private Unicode never falls back to an unrelated Gamescope target");
+    }
+}
+// The route can know a Desktop activation that the local sink cannot (R464).
+// Both direct sink pumps and controller polls must consult that owner.
+void paced_text_obeys_owner_focus() {
+    for (const int moved : {0, 1, 2}) {
+        for (const bool pump_first : {false, true}) {
+            Server server;
+            TextServer text(server.directory / "text");
+            double now = 10;
+            auto connecting = std::async(std::launch::async, [&] {
+                return std::make_unique<EiSink>(server.socket, server.directory / "text",
+                                                [&] { return now; });
+            });
+            server.until([&] { return connecting.wait_for(0ms) == std::future_status::ready; });
+            auto sink = connecting.get();
+            server.until([&] {
+                text.pump();
+                return sink->text_available();
+            });
+            sink->take_input_reset();
+            struct Target : NativeReplacement {
+                using NativeReplacement::NativeReplacement;
+                std::uint32_t window{7};
+                std::uint64_t serial{1};
+                std::uint32_t focused_window() const override { return window; }
+                std::uint64_t focus_serial() const override { return serial; }
+            } wrapper(*sink);
+            {
+                OutputController output(wrapper);
+                output.set_enabled(true);
+                output.set_swipe_target(output.focus());
+                require(output.commit_text("hello"), "the owner's word is queued");
+                output.set_swipe_target({});
+                server.until([&] {
+                    text.pump();
+                    sink->pump();
+                    return !sink->character_in_flight();
+                });
+                require(text.commits == std::vector<std::string>{"h"}, "only h is acknowledged");
+                wrapper.window += moved == 1;
+                wrapper.serial += moved == 2;
+                now += .1;
+                if (pump_first) {
+                    sink->pump(); // App::refresh_typing also reaches this through the wrappers.
+                } else {
+                    output.tick(now); // Polling the result can pump too.
+                }
+                text.pump();
+                require(text.commits ==
+                            (moved ? std::vector<std::string>{"h"} : std::vector<std::string>{"h", "e"}),
+                        "every advancement checks the authoritative route's focus");
+                output.tick(now);
+                if (moved) {
+                    require(output.failures() == 1 && output.retry_text() == "ello" &&
+                                !output.retry_uncertain(),
+                            "only the certainly unsent suffix waits for an explicit retry");
+                    require(output.retry(), "an explicit retry binds the new destination");
+                }
+                server.until([&] {
+                    now += .01;
+                    text.pump();
+                    output.pump();
+                    output.tick(now);
+                    return !output.text_pending();
+                });
+                require(text.commits == std::vector<std::string>{"h", "e", "l", "l", "o"},
+                        "the safe suffix is delivered once, with its acknowledged prefix skipped");
+                // All of the next request is sent before focus changes. Its
+                // final sync still completes successfully in its original owner.
+                now += 1;
+                output.tick(now);
+                require(output.commit_key_text("z"), "one complete character is submitted");
+                ++wrapper.serial;
+                server.until([&] {
+                    text.pump();
+                    output.pump();
+                    output.tick(now);
+                    return !output.text_pending();
+                });
+                require(!output.retry_available() && output.completed() == 2,
+                        "the final acknowledgment remains successful after focus changes");
+            }
+            // Destruction removes the callback; direct sink users keep their
+            // pump-driven progression with their own focus snapshot.
+            require(!sink->commit_text("ab"), "a direct request starts after queue teardown");
+            server.until([&] {
+                now += .01;
+                text.pump();
+                sink->pump();
+                return sink->commit_text("ab");
+            });
+        }
+    }
+    // Unicode entry in the nested Desktop also advances from pump().
+    Server server;
+    TextServer text(server.directory / "text");
+    double now = 10;
+    auto connecting = std::async(std::launch::async, [&] {
+        return std::make_unique<EiSink>(server.socket, server.directory / "text", [&] { return now; });
+    });
+    server.until([&] { return connecting.wait_for(0ms) == std::future_status::ready; });
+    auto sink = connecting.get();
+    sink->take_input_reset();
+    sink->set_desktop_focus([] { return true; });
+    struct Target : NativeReplacement {
+        using NativeReplacement::NativeReplacement;
+        std::uint32_t focused_window() const override { return 7; }
+        std::uint64_t serial{1};
+        std::uint64_t focus_serial() const override { return serial; }
+    } wrapper(*sink);
+    OutputController output(wrapper);
+    output.set_enabled(true);
+    require(output.commit_text("日本"), "a nested Desktop entry starts");
+    server.until([&] { return !server.keys.empty(); });
+    const auto before = server.keys.size();
+    ++wrapper.serial;
+    now += .1;
+    sink->pump();
+    server.pump();
+    require(std::all_of(server.keys.begin() + static_cast<std::ptrdiff_t>(before), server.keys.end(),
+                        [](const auto& key) { return !key.second; }),
+            "a changed owner permits only releases of the old Unicode entry");
+    output.tick(now);
+    require(output.retry_text() == "日本" && output.retry_uncertain(),
+            "a partial Unicode entry retains its uncertain explicit retry ownership");
+}
+// A private hint stops the suffix without surrendering the in-flight result
+// to the deliberate key queued behind it (R463).
+void private_hint_stops_paced_text() {
+    for (const bool in_flight : {false, true}) {
+        Server server;
+        TextServer text(server.directory / "text");
+        double now = 10;
+        auto connecting = std::async(std::launch::async, [&] {
+            return std::make_unique<EiSink>(server.socket, server.directory / "text",
+                                            [&] { return now; });
+        });
+        server.until([&] { return connecting.wait_for(0ms) == std::future_status::ready; });
+        auto sink = connecting.get();
+        server.until([&] {
+            text.pump();
+            return sink->text_available();
+        });
+        sink->take_input_reset();
+        NativeReplacement wrapper(*sink);
+        OutputController output(wrapper);
+        output.set_enabled(true);
+        require(output.commit_text("hello"), "the generated word is admitted");
+        if (!in_flight) {
+            server.until([&] {
+                text.pump();
+                sink->pump();
+                return !wrapper.character_in_flight();
+            });
+            require(text.commits == std::vector<std::string>{"h"} && wrapper.delivered_characters() == 1,
+                    "one acknowledged character precedes the private hint");
+        }
+        output.keep_direct_keys(); // Both password and PIN select this policy in App.
+        require(output.commit_key_text("1"), "the deliberate key retains queue ownership");
+        server.until([&] {
+            now += .01;
+            text.pump();
+            output.pump();
+            output.tick(now);
+            return !output.text_pending();
+        });
+        for (int i = 0; i < 20; ++i) {
+            now += .05;
+            text.pump();
+            output.pump();
+            output.tick(now);
+        }
+        text.pump();
+        require(text.commits == std::vector<std::string>{"h", "1"},
+                "only the deliberate digit follows the private hint, with no generated Backspaces");
+        require(output.completed() == 2 && !output.retry_available() && output.failures() == 0,
+                "each submitted result is collected once without retaining the generated suffix");
+        require(output.tap({28}), "Enter is an ordinary control after private truncation");
+        server.until([&] { return server.keys.size() == 2; });
+        require(text.commits == std::vector<std::string>{"h", "1"},
+                "later Enter does not replay private generated text");
+    }
+}
+// Unsupported private Unicode gives a readable notice without retaining or pasting it (R471).
+void private_refusal_notice() {
+    Server server;
+    TextServer text(server.directory / "text");
+    auto connecting = std::async(std::launch::async, [&] {
+        return std::make_unique<EiSink>(server.socket, server.directory / "text");
+    });
+    server.until([&] { return connecting.wait_for(0ms) == std::future_status::ready; });
+    auto sink = connecting.get();
+    server.until([&] {
+        text.pump();
+        return sink->text_available();
+    });
+    sink->take_input_reset();
+    sink->set_stream_focus([] { return true; });
+    sink->set_edit_keys([] { return EditKeys::Standard; });
+    struct MemoryClipboard : Clipboard {
+        unsigned writes{};
+        std::uint64_t write(const std::string&) override { return ++writes; }
+        std::optional<bool> result(std::uint64_t) const override { return false; }
+        std::uint64_t served() const override { return 0; }
+    } clipboard;
+    NativeReplacement wrapper(*sink);
+    Options options;
+    options.config_dir = server.directory / "config";
+    options.mode = Mode::Vr;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    options.clipboard = &clipboard;
+    Settings settings;
+    settings.active = {"international-full", "fr-fr", "graphite"};
+    save_settings(options.config_dir, settings);
+    App app(options, wrapper);
+    App::HostHints hints;
+    hints.purpose = "password";
+    app.set_context("field", hints);
+    app.tick(monotonic_seconds()); // Installs Moonlight's clipboard route before the private key.
+    const auto tap = [&](const std::string& action) {
+        const auto view = app.view();
+        for (int y = 96; y < panel_height; y += 4) {
+            for (int x = 0; x < panel_width; x += 4) {
+                const auto* key = app.renderer.hit_key(view, x, y);
+                if (key && key->action == action) {
+                    require(app.down(0, x, y, monotonic_seconds()), "private fixture key accepted");
+                    app.up(0, x, y);
+                    return;
+                }
+            }
+        }
+        throw std::runtime_error("missing private fixture key");
+    };
+    tap("Digit2"); // French AZERTY's unshifted é.
+    const auto message = app.view().status;
+    require(message == "Input not sent. Queued input was discarded.", "refusal is reported");
+    for (int i = 0; i < 10; ++i) {
+        server.pump();
+        text.pump();
+        app.tick(monotonic_seconds());
+    }
+    require(app.view().status == message && clipboard.writes == 0 && text.commits.empty(),
+            "idle ticks preserve the notice with zero clipboard or compositor writes");
+    std::this_thread::sleep_for(2100ms);
+    app.tick(monotonic_seconds());
+    require(app.view().status.empty(), "the ordinary notice timeout clears it");
+    app.set_context("field", {});
+    tap("Enter");
+    for (int i = 0; i < 10; ++i) {
+        server.pump();
+        text.pump();
+        app.tick(monotonic_seconds());
+    }
+    require(clipboard.writes == 0 && text.commits.empty(),
+            "a later public-field Enter cannot retry the discarded private character");
 }
 void app_ordering_barrier() {
     Server server;
@@ -1131,7 +1592,11 @@ int main() {
         asynchronous_text();
         desktop_entry();
         stream_paste();
+        private_unicode_avoids_clipboard();
+        paced_text_obeys_owner_focus();
+        private_hint_stops_paced_text();
         app_ordering_barrier();
+        private_refusal_notice();
 #endif
         for (const auto* layout : {"us", "fr"}) {
             Server mapping("input", layout);

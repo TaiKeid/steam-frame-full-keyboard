@@ -143,10 +143,10 @@ struct Headset {
                         ++dismissals;
                     },
                 .cancel_device =
-                    [&](std::uint32_t device) {
+                    [&](std::uint32_t device, bool clicked) {
                         for (auto it = pointers.begin(); it != pointers.end();) {
                             if (it->second == device) {
-                                app->cancel_pointer(it->first);
+                                app->cancel_pointer(it->first, clicked);
                                 it = pointers.erase(it);
                             } else {
                                 ++it;

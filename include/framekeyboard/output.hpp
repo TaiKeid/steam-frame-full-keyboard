@@ -4,10 +4,17 @@
 #include "input.hpp"
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <tuple>
 #include <utility>
 
 namespace framekeyboard {
+// Gamescope's focused window and the activation inside SteamOS Desktop.
+struct OutputFocus {
+    std::uint32_t window{};
+    std::uint64_t serial{};
+    bool operator==(const OutputFocus&) const = default;
+};
 // Where App sends typed text. OutputController delivers it to the target; a
 // local editor can take its place. Native key presses stay with KeyboardState.
 class TextOutput {
@@ -16,16 +23,34 @@ class TextOutput {
     // A held text key: typed once now, then repeated while held.
     virtual bool text_press(unsigned pointer, const std::string& text, double now) = 0;
     virtual bool commit_text(const std::string& text) = 0;
+    // A completion suffix stays with the window that received its prefix.
+    // Its generated trailing space can be omitted while the suffix is still going out.
+    virtual bool commit_completion_text(const std::string& text, OutputFocus, bool = false) {
+        return commit_text(text);
+    }
+    // A swiped word can carry a generated leading space. Local editors just
+    // insert it; the queue retains its provenance until it is delivered.
+    virtual bool commit_swipe_text(const std::string& text, bool) { return commit_text(text); }
+    // A character entered on release (a tap or a flick) has no repeat owner.
+    virtual bool commit_key_text(const std::string& text) { return commit_text(text); }
     // Whether replace_text() is one ordered request; otherwise use taps_then_text().
     virtual bool replaces_text() = 0;
     virtual bool replace_text(std::size_t delete_before, const std::string& text) = 0;
+    // `count` taps of `code`, then `text` unless it is empty, as one sequence.
     virtual bool taps_then_text(int code, std::size_t count, const std::string& text) = 0;
+    // A space, then `text` as its own entry: pressed by `press` (held, it
+    // repeats only `text`) or committed. Both are queued before either goes,
+    // so text the target refuses keeps both for a retry.
+    virtual bool spaced_text(const std::string& text, std::optional<unsigned> press, double now,
+                             OutputFocus) {
+        return commit_text(" ") && (press ? text_press(*press, text, now) : commit_text(text));
+    }
 };
 // One field-scoped output session. Pointer/legend state stays in KeyboardState;
 // transport protocol state stays in the sinks. Only this class orders delivery.
 class OutputController : public KeySink, public TextOutput {
   public:
-    explicit OutputController(KeySink& target) : target_(target) {}
+    explicit OutputController(KeySink& target);
     ~OutputController() override;
     static constexpr std::size_t capacity = 32;
     static constexpr std::size_t commit_limit = 32;
@@ -42,6 +67,18 @@ class OutputController : public KeySink, public TextOutput {
     std::size_t pending_entries() const { return queue_.size(); }
     // Counts cancels, each of which drops whatever was still queued.
     std::uint64_t cancels() const { return cancels_; }
+    // Optional learning receipt. Only an interested producer allocates one;
+    // entries retain it through an unambiguous explicit retry.
+    struct Receipt {
+        std::size_t pending{};
+        bool invalid{};
+        // A native chord's final down was attempted, including a pending or
+        // failed result. Before then an interrupted paste is definitely unsent.
+        bool native_triggered{};
+        OutputFocus destination;
+        std::shared_ptr<Receipt> prefix;
+    };
+    void capture_receipt(std::shared_ptr<Receipt> receipt) { receipt_capture_ = std::move(receipt); }
     // Whether the retry's first character may already have arrived: it was
     // sent when delivery stopped. Not when another window took focus between
     // the characters of a commit, or before the text went out.
@@ -98,13 +135,49 @@ class OutputController : public KeySink, public TextOutput {
     bool text_available() override { return target_.text_available(); }
     // A longer composition is admitted as one bounded batch, then delivered
     // in paced commits. True transfers all retry ownership to this queue.
-    bool commit_text(const std::string& text) override;
+    bool commit_text(const std::string& text) override { return commit(text, Origin::Generated); }
+    bool commit_swipe_text(const std::string& text, bool automatic_prefix) override {
+        return commit(text, Origin::Generated, automatic_prefix);
+    }
+    bool commit_completion_text(const std::string& text, OutputFocus destination,
+                                bool automatic_suffix = false) override;
+    bool commit_key_text(const std::string& text) override { return commit(text, Origin::DirectKey); }
     bool replaces_text() override { return target_.replaces_text(); }
     bool replace_text(std::size_t delete_before, const std::string& text) override;
     // Queues `count` taps of `code`, then `text`, as one sequence admitted
     // once. A failure found while delivering it drops the rest; no later part
     // is admitted again as fresh input. Nothing is queued if `text` is invalid.
     bool taps_then_text(int code, std::size_t count, const std::string& text) override;
+    bool spaced_text(const std::string& text, std::optional<unsigned> press, double now,
+                     OutputFocus space_focus) override;
+    OutputFocus focus() const { return {target_.focused_window(), target_.focus_serial()}; }
+    // Entries queued for a swipe stay with the field where it was decoded.
+    void set_swipe_target(std::optional<OutputFocus> target, bool caret_dependent = true) {
+        swipe_target_ = target;
+        caret_dependent_ = target && caret_dependent;
+    }
+    // A same-window click can move the caret without changing focus. Finish only
+    // the submitted request and discard its unsent edit, preserving deliberate keys.
+    void cancel_caret_edits();
+    bool caret_edits_pending() const { return !caret_edits_.expired(); }
+    void keep_direct_keys();
+    void drop_automatic_spaces();
+    void set_automatic_spaces(bool allowed) {
+        automatic_spaces_allowed_ = allowed;
+        if (!allowed) {
+            drop_automatic_spaces();
+        }
+    }
+    void set_private_text(bool value) override {
+        private_text_ = value;
+        target_.set_private_text(value);
+    }
+    // Each repeat gets its order when queued, including native repeats sent immediately.
+    std::uint64_t repeats_queued() const { return repeats_queued_; }
+    std::uint64_t last_repeat_sent() const { return last_repeat_sent_; }
+    // A follow-up edit queues behind an earlier repeat, even when the
+    // transport is still blocked. Releasing its owner cancels an unsent repeat.
+    bool repeat_precedes_edit(std::uint64_t order) const;
     // Presses `codes` in order as one entry, then releases them in reverse
     // once all are delivered, as a chord such as Shift+Enter.
     bool tap(const std::vector<int>& codes);
@@ -131,6 +204,7 @@ class OutputController : public KeySink, public TextOutput {
     std::optional<bool> num_lock_state() override { return target_.num_lock_state(); }
 
   private:
+    enum class Origin { Generated, DirectKey, Replacement, Completion };
     struct Entry {
         std::string text;
         std::size_t delete_before{}; // Text entries only: deletions sent with the text.
@@ -150,11 +224,31 @@ class OutputController : public KeySink, public TextOutput {
         std::size_t done_bytes{}, done_characters{};
         double repeat_at{};
         std::weak_ptr<Entry> owner;
+        std::optional<OutputFocus> swipe_target;
+        // One shared lifetime for all pending cursor-dependent entries. The weak
+        // reference answers the VR pointer watch without scanning the idle queue.
+        std::shared_ptr<char> caret_edit;
+        std::shared_ptr<Receipt> receipt;
+        OutputFocus
+            hold_target{}; // A repeat belongs to the original press, even after its queue drains.
+        // After a private hint only collect the already submitted request's result.
+        bool finish_only{};
+        bool caret_cancelled{}; // Its late result cannot fail later deliberate input.
+        Origin origin{Origin::Generated};
+        bool automatic_space{}; // The leading space was generated, not explicitly pressed.
+        bool private_text{};    // Keyed in, or first dispatched to, a private field.
+        std::uint64_t repeat_order{};
     };
-    bool enqueue_text(const std::string& text, std::shared_ptr<Entry> entry = {});
+    bool enqueue_text(const std::string& text, const std::shared_ptr<Entry>& entry);
+    void mark_caret_edit(Entry& entry);
+    void note_queued(Entry& entry, bool count = true);
+    bool reject_receipt();
+    static void retire_receipt(Entry& entry, bool invalid = true);
+    bool commit(const std::string& text, Origin origin, bool automatic_prefix = false,
+                std::optional<OutputFocus> destination = {}, bool automatic_suffix = false);
     static bool sendable(const std::string& text);
     bool settling() const;
-    bool window_moved();
+    bool window_moved(OutputFocus current);
     void note_text_time(bool paced, bool fresh_tick);
     void drain(bool fresh_tick = false);
     // `delivered` characters at the start of the front text entry are known
@@ -162,6 +256,7 @@ class OutputController : public KeySink, public TextOutput {
     // character may have arrived too unless `uncertain` is false.
     void fail(std::size_t delivered = 0, bool uncertain = true);
     void drop_holds();
+    void retire_moved_holds();
     void release_codes(Entry& entry, std::optional<int> only = {});
     // Ends a direct hold (send): released, or dropped while still queued.
     std::map<int, std::shared_ptr<Entry>>::iterator
@@ -195,7 +290,15 @@ class OutputController : public KeySink, public TextOutput {
     // a click or a closing dashboard can focus mid-run; the rest is kept for
     // a retry, which belongs to the window focused then.
     std::uint32_t window_{};
+    std::uint64_t focus_{}; // SteamOS Desktop's activation when window_ was taken.
+    std::optional<OutputFocus> swipe_target_;
+    bool caret_dependent_{};
+    std::weak_ptr<char> caret_edits_;
+    std::shared_ptr<Receipt> receipt_capture_;
+    std::uint64_t repeats_queued_{}, last_repeat_sent_{};
     bool retry_uncertain_{true}; // Set by every fail(), which also fills the retry.
+    bool automatic_spaces_allowed_{true};
+    bool private_text_{};
     bool enabled_{}, failed_{};
     bool discarded_{}; // by the last fail()
     std::uint64_t failures_{}, completed_{}, queued_{}, cancels_{};

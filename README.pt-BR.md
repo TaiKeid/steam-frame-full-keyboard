@@ -180,6 +180,7 @@ Privacidade:
 
 - No dispositivo, o áudio nunca sai do Frame. No servidor próprio, ele vai só para o servidor que você informou, e só enquanto você dita ou pressiona Testar. Um endereço `host:port` simples não é criptografado, então mantenha o servidor na sua própria rede; as Configurações avisam sobre endereços que não são locais.
 - Áudio e texto ficam só na memória. Nada do que você fala ou digita é registrado ou salvo, exceto as frases em japonês que o [aprendizado](docs/japanese.md#learning) guarda, as conversões que o [aprendizado do chinês](docs/languages.md#chinese-engines) guarda as palavras que as [sugestões de digitação](docs/configuration.md#typing-suggestions) contam e os rótulos, nomes e comandos que você digita no editor da barra de atalhos, salvos em `shortcuts.json`, e nunca de campos marcados como senha, PIN ou terminal nem de terminais que o teclado reconhece.
+- O Steam usa o próprio teclado nos campos de senha que reconhece. Quando um shell identifica um campo como senha ou PIN, o Full Keyboard aceita apenas toques diretos nas teclas. A composição, as sugestões e o aprendizado ficam desativados, e os caracteres digitados não passam pela área de transferência.
 - A escuta para assim que você tira o headset ou quando ele acorda do modo de suspensão, e após 60 s de silêncio.
 - O microfone ouve todos que estão por perto. Enquanto um jogo está rodando, o som dele também pode ser captado, e uma mensagem avisa isso durante a escuta.
 

@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -100,6 +101,11 @@ using ReleasePreparedCjkEngine = void (*)(void* prepared);
 // Optional: writes what the module's engines learned and have not saved yet,
 // called under the engines' lock. Never throws.
 using SaveCjkLearning = void (*)();
+// Optional, without changing CjkEngine v3: detaches a chosen conversion's
+// learning intent. The host pins the module until the action is applied or
+// discarded. Called and destroyed under the engines' lock, never held across
+// delivery. An older module can still learn synchronous confirmations.
+using SnapshotCjkLearning = void (*)(CjkEngine* engine, std::function<void()>* action);
 // Optional: the engines learning into this folder forget it all in memory,
 // keeping their readings; removing the files is the app's. Called under the
 // engines' lock. Never throws.

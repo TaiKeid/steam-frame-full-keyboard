@@ -180,6 +180,7 @@ Privacidad:
 
 - En el dispositivo, el audio nunca sale del Frame. En modo autoalojado, solo va al servidor que hayas introducido, y solo mientras dictas o pulsas Probar. Una dirección `host:port` simple no está cifrada, así que mantén el servidor en tu propia red; Ajustes avisa de las direcciones que no son locales.
 - El audio y el texto solo se quedan en memoria. Nada de lo que dices o escribes se registra ni se guarda, salvo las frases en japonés que conserva el [aprendizaje](docs/japanese.md#learning), las conversiones que conserva el [aprendizaje del chino](docs/languages.md#chinese-engines) las palabras que cuentan las [sugerencias de escritura](docs/configuration.md#typing-suggestions) y las etiquetas, nombres y comandos que escribes en el editor de la barra de atajos, que se guardan en `shortcuts.json`, y nunca de campos marcados como contraseña, PIN o terminal ni de terminales que el teclado reconoce.
+- Steam usa su propio teclado en los campos de contraseña que reconoce. Si un shell marca un campo como contraseña o PIN, Full Keyboard solo admite pulsaciones directas. Desactiva la composición, las sugerencias y el aprendizaje, y no copia los caracteres al portapapeles.
 - La escucha se detiene en cuanto te quitas el visor o este despierta del modo de suspensión, y tras 60 s de silencio.
 - El micrófono oye a todos los que están cerca. Mientras se ejecuta un juego, también puede captar su sonido, y un mensaje lo indica mientras escucha.
 

@@ -69,15 +69,17 @@ c.commit()
 }
 struct Sink final : KeySink {
     bool available{};
-    bool delayed{}, waiting{}, move_on_commit{};
+    bool delayed{}, waiting{}, move_on_commit{}, activate_on_commit{};
     unsigned credits{};
     std::uint32_t window{1};
+    std::uint64_t serial{1};
     std::size_t calls{}, refuse_call{};
     std::vector<std::string> commits;
     std::vector<std::pair<int, int>> keys;
     void send(int code, int value) override { keys.emplace_back(code, value); }
     bool text_available() override { return available; }
     std::uint32_t focused_window() const override { return window; }
+    std::uint64_t focus_serial() const override { return serial; }
     bool text_pending() const override { return waiting; }
     void cancel_text() override { waiting = false; }
     bool commit_text(const std::string& text) override {
@@ -98,6 +100,9 @@ struct Sink final : KeySink {
         commits.push_back(text);
         if (std::exchange(move_on_commit, false)) {
             ++window;
+        }
+        if (std::exchange(activate_on_commit, false)) {
+            ++serial;
         }
         return true;
     }
@@ -334,8 +339,9 @@ void contextual_tables(const fs::path& directory) {
         require(first(*f.app) == "1 木", "the next normal lookup uses acknowledged context");
         f.sink.window = 2;
         f.app->down(8, -100, -100, f.now);
-        require(first(*f.app) == "1 木", "target invalidation does not rewrite the presented list");
-        f.press("Backspace");
+        require(f.app->view().preedit.empty() && !f.app->view().candidates,
+                "a target handoff discards the old reading and its presented list");
+        f.press("KeyQ");
         f.press("KeyQ");
         require(first(*f.app) == "1 日", "a new lookup cannot borrow the old cached target context");
     }
@@ -396,7 +402,26 @@ void contextual_tables(const fs::path& directory) {
         f.recover();
         App::HostHints hints;
         hints.purpose = purpose;
-        f.app->set_context(std::string("private-fixture"), hints);
+        f.app->set_context(std::string("field"));
+        f.press("KeyQ");
+        require(!f.app->view().preedit.empty(), "the public field has an open reading");
+        f.app->set_context(std::string("field"), hints);
+        if (hints.purpose != "terminal") {
+            f.press("KeyA");
+            f.press("Digit1");
+            f.press("KeyQ");
+            f.press("KeyQ");
+            const auto view = f.app->view();
+            require(f.sink.delivered() == "a1qq" && view.preedit.empty() && !view.candidates &&
+                        !f.app->holds_typing_state(),
+                    "private fields accept direct keys without conversion or candidates");
+            f.app->set_context(std::string("field"), {});
+            f.press("KeyQ");
+            f.press("KeyQ");
+            require(first(*f.app) == "1 日", "conversion resumes with an empty reading");
+            continue;
+        }
+        f.press("Escape"); // Discard the public reading in the terminal control.
         f.press("KeyA");
         f.press("Digit1");
         f.press("KeyQ");
@@ -416,8 +441,8 @@ void contextual_tables(const fs::path& directory) {
         f.sink.window = 2;
         f.app->down(9, old.x + old.width / 2, old.y + old.height / 2, f.now);
         f.app->up(9, old.x + old.width / 2, old.y + old.height / 2);
-        require(f.sink.delivered() == "日木",
-                "invalidation on down preserves the exact presented candidate identity");
+        require(f.sink.delivered() == "日",
+                "an old candidate cannot commit into another target");
     }
     for (const auto* action : {"Space", "Digit2"}) {
         for (const bool cancel : {false, true}) {
@@ -436,9 +461,9 @@ void contextual_tables(const fs::path& directory) {
                 f.sink.window = 2;
             }
             f.press(action);
-            require(f.sink.delivered() == "日" + expected,
-                    "keyboard acceptance after uncertainty delivers the presented label, never a "
-                    "retargeted one");
+            require(cancel ? f.sink.delivered() == "日" + expected
+                           : f.sink.delivered() != "日" + expected,
+                    "same-target uncertainty keeps labels; a target handoff discards the reading");
         }
     }
     {
@@ -455,6 +480,58 @@ void contextual_tables(const fs::path& directory) {
         require(!f.app->holds_typing_state(),
                 "an acknowledgement that changes target cannot temporarily seed the new scope");
         f.app->up(7, r.x + r.width / 2, r.y + r.height / 2);
+    }
+    for (int move : {0, 1, 2}) {
+        for (bool tick_first : {false, true}) {
+            Fixture f("zh-tw-cangjie");
+            f.recover();
+            f.press("KeyA");
+            f.press("Digit1");
+            if (move == 1) {
+                ++f.sink.window;
+            }
+            if (move == 2) {
+                ++f.sink.serial;
+            }
+            if (tick_first) {
+                f.tick(.1);
+            }
+            f.press("KeyQ");
+            f.press("KeyQ");
+            require(first(*f.app) == (move == 0 ? "1 木" : "1 日"),
+                    "new lookups retain context only in the same window and Desktop activation");
+        }
+    }
+    for (bool during_commit : {false, true}) {
+        Fixture f("zh-tw-cangjie");
+        f.recover();
+        f.sink.delayed = !during_commit;
+        f.sink.activate_on_commit = during_commit;
+        f.press("KeyA");
+        f.press("Digit1");
+        if (!during_commit) {
+            ++f.sink.serial;
+            f.sink.credits = 1;
+            f.tick(.1);
+        }
+        f.press("KeyQ");
+        f.press("KeyQ");
+        require(first(*f.app) == "1 日",
+                "an old activation's receipt cannot seed the new activation's context");
+    }
+    {
+        Fixture f("zh-tw-cangjie");
+        f.recover();
+        f.press("KeyA");
+        f.press("Digit1");
+        f.press("KeyQ");
+        f.press("KeyQ");
+        const auto chip = f.app->view().candidates->chips.front().bounds;
+        f.app->down(8, chip.x + 2, chip.y + 2, f.now);
+        ++f.sink.serial;
+        f.app->up(8, chip.x + 2, chip.y + 2);
+        require(f.sink.delivered() == "日" && f.app->view().preedit.empty(),
+                "an activation handoff discards an old held candidate instead of delivering it");
     }
 }
 void recovery(const char* language, std::size_t count) {

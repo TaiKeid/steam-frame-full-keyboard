@@ -136,14 +136,14 @@ void VrLifecycle::suspend_input() {
     effects_.set_interaction(false);
 }
 void VrLifecycle::device_lost(std::uint32_t device, std::optional<std::uint32_t> drag_owner) {
-    effects_.cancel_device(device);
+    effects_.cancel_device(device, false);
     if (drag_owner == device) {
         effects_.stop_drag();
     }
 }
-void VrLifecycle::pointer_left(std::uint32_t device, bool dragging) {
+void VrLifecycle::pointer_left(std::uint32_t device, bool dragging, bool clicked) {
     if (!dragging) {
-        effects_.cancel_device(device);
+        effects_.cancel_device(device, clicked);
     }
 }
 void VrLifecycle::request_recenter() {

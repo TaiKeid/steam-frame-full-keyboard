@@ -563,12 +563,12 @@ bool KeyboardState::down(unsigned pointer, const Key& key, double now, bool loca
     now_ = now;
     Press press;
     press.id = key.id;
+    press.at = now;
     const int code =
         key.action_kind == ActionKind::Key ? (native_code ? native_code : key_code(key.action)) : 0;
     if (is_modifier(code)) {
         press.modifier = code;
         press.used = !key.sticky || references_.contains(code);
-        press.at = now;
         press.unlocks = locked_.contains(code);
         // Every sticky modifier locks: Shift, Ctrl, Alt, AltGr and the left
         // Super. The right Super is momentary (not sticky) and never does.

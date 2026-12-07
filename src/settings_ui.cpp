@@ -12,6 +12,9 @@ constexpr double card_width = 470, card_gap = 18, row_height = 76, menu_row_heig
 // right inset, clear of the card's vertical scrollbar.
 constexpr double row_left = 30, row_right = 24, label_gap = 14, dropdown_width = 290, checkbox_size = 56;
 constexpr double narrow_width = 170;
+// A row that belongs to the one above it starts this much further in; its
+// group's guide line runs down between the two left edges.
+constexpr double child_indent = 24, guide_offset = 6, guide_width = 2;
 constexpr int visible_choices = 5;
 bool intersects(Rect a, Rect b) {
     return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
@@ -50,8 +53,12 @@ Rect SettingsUi::body(std::size_t i) const {
 Rect SettingsUi::field_bounds(std::size_t i, std::size_t field) const {
     const auto r = card_bounds(i);
     const auto& definition = cards_[i].fields[field];
+    // A segmented row under its parent gives up the indent, so its label
+    // keeps the room it had.
+    const double indent =
+        definition.child && definition.style == ControlStyle::Segment ? child_indent : 0;
     const double width = definition.style == ControlStyle::Checkbox ? checkbox_size
-                         : definition.width > 0                     ? definition.width
+                         : definition.width > 0                     ? definition.width - indent
                          : definition.narrow                        ? narrow_width
                                                                     : dropdown_width;
     return {r.x + r.width - row_right - width,
@@ -162,24 +169,41 @@ void SettingsUi::append(PanelView& view) const {
         for (std::size_t j = 0; j < cards_[i].fields.size(); ++j) {
             const auto& field = cards_[i].fields[j];
             const auto bounds = field_bounds(i, j);
+            const double left = row_left + (field.child ? child_indent : 0);
+            if (field.child && (j == 0 || !cards_[i].fields[j - 1].child)) {
+                // A group of rows under their parent: one line from just under
+                // the parent's row to the foot of the last of them.
+                std::size_t last = j;
+                bool usable = false;
+                for (std::size_t k = j; k < cards_[i].fields.size() && cards_[i].fields[k].child; ++k) {
+                    last = k;
+                    usable |= cards_[i].fields[k].enabled;
+                }
+                const double top = bounds.y - 12, bottom = field_bounds(i, last).y + 56;
+                const Rect line{r.x + row_left + guide_offset - guide_width / 2, top, guide_width,
+                                bottom - top};
+                if (intersects(line, clip)) {
+                    view.settings_guides.push_back({line, clip, usable});
+                }
+            }
             if (field.style == ControlStyle::Note) {
-                const Rect text{r.x + row_left, bounds.y, r.width - row_left - row_right, bounds.height};
+                const Rect text{r.x + left, bounds.y, r.width - left - row_right, bounds.height};
                 if (intersects(text, clip)) {
                     view.field_labels.push_back(
                         {field.label, text, clip, true, field.enabled, 16, true, !field.plain});
                 }
                 continue;
             }
-            const double label_width = bounds.x - label_gap - (r.x + row_left);
+            const double label_width = bounds.x - label_gap - (r.x + left);
             // A note becomes a smaller second line, keeping the row one control high.
             const bool noted = !field.note.empty();
-            const Rect text{r.x + row_left, bounds.y + (noted ? 2 : 0), label_width,
+            const Rect text{r.x + left, bounds.y + (noted ? 2 : 0), label_width,
                             noted ? 30 : bounds.height};
             if (intersects(text, clip)) {
                 view.field_labels.push_back({field.label, text, clip, true, field.enabled});
             }
             if (noted) {
-                const Rect note{r.x + row_left, bounds.y + 32, label_width, 22};
+                const Rect note{r.x + left, bounds.y + 32, label_width, 22};
                 if (intersects(note, clip)) {
                     view.field_labels.push_back({field.note, note, clip, true, field.enabled, 16});
                     // A translated note may take a second line in the gap to the next row.

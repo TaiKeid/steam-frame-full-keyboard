@@ -9,6 +9,7 @@
 #include <map>
 #include <mutex>
 #include <stdexcept>
+#include <utility>
 
 namespace framekeyboard {
 namespace {
@@ -36,6 +37,7 @@ struct Module {
     PrepareCjkEngine prepare{};
     ReleasePreparedCjkEngine release{};
     SaveCjkLearning save{};
+    SnapshotCjkLearning snapshot{};
     ClearCjkLearning clear{};
     explicit Module(const std::string& module) : name(module) {
         const auto executable = std::filesystem::read_symlink("/proc/self/exe").parent_path();
@@ -62,6 +64,8 @@ struct Module {
             prepare = nullptr;
         }
         save = reinterpret_cast<SaveCjkLearning>(dlsym(handle, "framekeyboard_save_cjk_v1"));
+        snapshot = reinterpret_cast<SnapshotCjkLearning>(
+            dlsym(handle, "framekeyboard_snapshot_cjk_learning_v1"));
         clear = reinterpret_cast<ClearCjkLearning>(dlsym(handle, "framekeyboard_clear_cjk_v1"));
     }
     ~Module() { dlclose(handle); }
@@ -175,6 +179,52 @@ struct CjkComposer::State {
         }
     }
 };
+struct CjkLearning::State {
+    // Destruction order keeps the module loaded until its closure and engine
+    // data have gone, including when a canceled commit was their last owner.
+    std::shared_ptr<Module> module;
+    std::function<void()> action;
+};
+CjkLearning::CjkLearning(std::unique_ptr<State> state) : state_(std::move(state)) {
+}
+CjkLearning::~CjkLearning() {
+    std::lock_guard lock(engine_mutex());
+    state_.reset();
+}
+bool CjkLearning::confirm() noexcept {
+    std::lock_guard lock(engine_mutex());
+    if (!state_->action) {
+        return false;
+    }
+    auto action = std::exchange(state_->action, {});
+    try {
+        action();
+        return true;
+    } catch (...) {
+        // A module-owned exception must die while its module is pinned.
+        // Final observation can run during App destruction and never throws.
+        return false;
+    }
+}
+std::unique_ptr<CjkLearning> CjkComposer::snapshot_learning() {
+    std::lock_guard lock(engine_mutex());
+    if (!state_->module || !state_->module->snapshot) {
+        return {};
+    }
+    std::function<void()> action;
+    try {
+        state_->module->snapshot(state_->engine.get(), &action);
+    } catch (...) {
+        return {}; // Reject optional learning while its module still owns the exception.
+    }
+    if (!action) {
+        return {};
+    }
+    auto snapshot = std::make_unique<CjkLearning::State>();
+    snapshot->module = state_->module;
+    snapshot->action = std::move(action);
+    return std::unique_ptr<CjkLearning>(new CjkLearning(std::move(snapshot)));
+}
 void CjkComposer::save_learning() {
     std::lock_guard lock(engine_mutex());
     for (const auto& [name, weak] : modules()) {

@@ -15,6 +15,7 @@ struct GamescopeText::State {
     enum class Phase { Registry, Input, Ready, Dead } phase{Phase::Registry};
     enum class Result { None, Waiting, Success, Failure } result{Result::None};
     Clock clock;
+    std::function<bool()> continuation_guard;
     wl_display* display{};
     wl_registry* registry{};
     wl_seat* seat{};
@@ -34,7 +35,7 @@ struct GamescopeText::State {
     std::string remaining;
     std::size_t acknowledged{}; // Characters of `submitted`, kept after its result is consumed.
     double next_character{};
-    bool between_characters{};
+    bool between_characters{}, per_character{};
     ~State() {
         if (sync) {
             wl_callback_destroy(sync);
@@ -169,17 +170,28 @@ bool GamescopeText::ready() {
             wl_display_flush(s.display);
         } else if (s.phase == State::Phase::Input) {
             s.phase = s.available ? State::Phase::Ready : State::Phase::Dead;
-        } else if (s.result == State::Result::Waiting && !s.remaining.empty()) {
-            ++s.acknowledged;
-            s.between_characters = true;
         } else if (s.result == State::Result::Waiting) {
-            s.result = State::Result::Success;
+            if (s.per_character) {
+                ++s.acknowledged;
+            }
+            if (!s.remaining.empty()) {
+                s.between_characters = true;
+            } else {
+                s.result = State::Result::Success;
+            }
         }
     }
     if (s.between_characters && s.clock() >= s.next_character) {
         s.between_characters = false;
         if (s.result == State::Result::Waiting && !s.remaining.empty()) {
-            s.send_next();
+            if (s.continuation_guard && !s.continuation_guard()) {
+                // Keep the original request and its acknowledged prefix for
+                // result collection. Only an explicit retry may send its rest.
+                s.remaining.clear();
+                s.result = State::Result::Failure;
+            } else {
+                s.send_next();
+            }
         }
     }
     if (s.sync && s.clock() >= s.deadline) {
@@ -205,6 +217,9 @@ bool GamescopeText::pending() const {
 void GamescopeText::set_character_gap(double seconds) {
     state_->character_gap = seconds;
 }
+void GamescopeText::set_continuation_guard(std::function<bool()> guard) {
+    state_->continuation_guard = std::move(guard);
+}
 std::size_t GamescopeText::acknowledged() const {
     return state_->acknowledged;
 }
@@ -221,6 +236,14 @@ void GamescopeText::cancel() {
     state_->submitted_deletions = 0;
     state_->remaining.clear();
     state_->between_characters = false;
+}
+void GamescopeText::finish() {
+    auto& s = *state_;
+    s.remaining.clear();
+    s.between_characters = false;
+    if (s.result == State::Result::Waiting && !s.sync) {
+        s.result = State::Result::Success;
+    }
 }
 bool GamescopeText::commit(const std::string& text, std::size_t delete_before, bool per_character) {
     auto& s = *state_;
@@ -239,6 +262,9 @@ bool GamescopeText::commit(const std::string& text, std::size_t delete_before, b
     if (busy() || text.empty() || text.find('\0') != std::string::npos ||
         !g_utf8_validate(text.c_str(), static_cast<gssize>(text.size()), nullptr) ||
         g_utf8_strlen(text.c_str(), -1) > 32 || delete_before > 64) {
+        return false;
+    }
+    if (s.continuation_guard && !s.continuation_guard()) {
         return false;
     }
     // Each action is its own double-buffered commit; one sync covers them all.
@@ -267,6 +293,7 @@ bool GamescopeText::commit(const std::string& text, std::size_t delete_before, b
         gamescope_input_method_commit(s.input, s.serial);
     }
     s.submitted = text;
+    s.per_character = per_character;
     s.submitted_deletions = delete_before;
     s.acknowledged = 0;
     s.result = State::Result::Waiting;

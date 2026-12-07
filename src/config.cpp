@@ -666,6 +666,9 @@ bool valid_haptic_effect(const std::string& effect) {
 bool valid_haptic_volume(int volume) {
     return volume == 25 || volume == 50 || volume == 75 || volume == 100;
 }
+bool valid_key_flick_distance(double distance) {
+    return distance == .5 || distance == 1 || distance == 1.5 || distance == 2;
+}
 bool valid_dictation_server(const std::string& server) {
     // The helper's own check (dictation_helper.py, Target) is the authority;
     // this one only keeps a typo from reaching it.
@@ -764,86 +767,9 @@ Settings load_settings(const fs::path& user_dir, std::vector<std::string>& error
         auto document = decode(read_file(path));
         schema(document.get());
         settings.active = selection(field(document.get(), "active", json_type_object));
-        if (auto* pinned = field(document.get(), "pinned", json_type_boolean, true)) {
-            settings.pinned = json_object_get_boolean(pinned);
-        }
-        if (auto* passthrough = field(document.get(), "passthrough", json_type_boolean, true)) {
-            settings.passthrough = json_object_get_boolean(passthrough);
-        }
-        if (auto* keep = field(document.get(), "keep_open", json_type_boolean, true)) {
-            settings.keep_open = json_object_get_boolean(keep);
-        }
-        if (auto* num = field(document.get(), "num_lock", json_type_boolean, true)) {
-            settings.num_lock = json_object_get_boolean(num);
-        }
-        if (auto* hidden = field(document.get(), "hide_numpad", json_type_boolean, true)) {
-            settings.hide_numpad = json_object_get_boolean(hidden);
-        }
-        if (auto* fade = field(document.get(), "hover_fade", json_type_boolean, true)) {
-            settings.hover_fade = json_object_get_boolean(fade);
-        }
-        if (auto* curved = field(document.get(), "curved_keyboard", json_type_boolean, true)) {
-            settings.curved_keyboard = json_object_get_boolean(curved);
-        }
-        if (auto* drag = field(document.get(), "use_drag_to_move", json_type_boolean, true)) {
-            settings.use_drag_to_move = json_object_get_boolean(drag);
-        }
-        if (auto* leveling = field(document.get(), "auto_leveling", json_type_boolean, true)) {
-            settings.auto_leveling = json_object_get_boolean(leveling);
-        }
-        if (auto* vibration = field(document.get(), "vibration", json_type_boolean, true)) {
-            settings.vibration = json_object_get_boolean(vibration);
-        }
-        if (auto* replace = field(document.get(), "replace_native_keyboard", json_type_boolean, true)) {
-            settings.replace_native_keyboard = json_object_get_boolean(replace);
-        }
-        if (auto* startup = field(document.get(), "start_with_steamos", json_type_boolean, true)) {
-            settings.start_with_steamos = json_object_get_boolean(startup);
-        }
-        if (auto* streaming = field(document.get(), "streaming_support", json_type_boolean, true)) {
-            settings.streaming_support = json_object_get_boolean(streaming);
-        }
-        if (auto* swipe = field(document.get(), "swipe_typing", json_type_boolean, true)) {
-            settings.swipe_typing = json_object_get_boolean(swipe);
-        }
-        if (auto* suggestions = field(document.get(), "typing_suggestions", json_type_boolean, true)) {
-            settings.typing_suggestions = json_object_get_boolean(suggestions);
-        }
-        if (auto* flicks = field(document.get(), "key_flicks", json_type_boolean, true)) {
-            settings.key_flicks = json_object_get_boolean(flicks);
-        }
-        if (auto* swipe = field(document.get(), "swipe_switch", json_type_boolean, true)) {
-            settings.swipe_switch = json_object_get_boolean(swipe);
-        }
-        if (auto* sounds = field(document.get(), "haptic_sounds_switch", json_type_boolean, true)) {
-            settings.haptic_sounds_switch = json_object_get_boolean(sounds);
-        }
-        if (auto* flicks = field(document.get(), "key_flicks_switch", json_type_boolean, true)) {
-            settings.key_flicks_switch = json_object_get_boolean(flicks);
-        }
-        if (auto* close = field(document.get(), "emoji_close_on_select", json_type_boolean, true)) {
-            settings.emoji_close_on_select = json_object_get_boolean(close);
-        }
-        if (auto* collision = field(document.get(), "extended_key_collision", json_type_boolean, true)) {
-            settings.extended_key_collision = json_object_get_boolean(collision);
-        }
-        if (auto* flick_only = field(document.get(), "flick_only", json_type_boolean, true)) {
-            settings.flick_only = json_object_get_boolean(flick_only);
-        }
-        if (auto* katakana = field(document.get(), "flick_katakana", json_type_boolean, true)) {
-            settings.flick_katakana = json_object_get_boolean(katakana);
-        }
-        if (auto* tooltip = field(document.get(), "focus_tooltip", json_type_boolean, true)) {
-            settings.focus_tooltip = json_object_get_boolean(tooltip);
-        }
-        if (auto* paste = field(document.get(), "desktop_unicode_paste", json_type_boolean, true)) {
-            settings.desktop_unicode_paste = json_object_get_boolean(paste);
-        }
-        if (auto* developer = field(document.get(), "developer_options", json_type_boolean, true)) {
-            settings.developer_options = json_object_get_boolean(developer);
-        }
         // Parse each optional field independently so saving a fallback cannot
-        // overwrite valid neighboring preferences.
+        // overwrite valid neighboring preferences, and a value of the wrong
+        // type resets only its own option to its default.
         auto optional_field = [&](const char* name, auto read) {
             try {
                 read();
@@ -870,6 +796,34 @@ Settings load_settings(const fs::path& user_dir, std::vector<std::string>& error
                 }
             });
         };
+        optional_boolean("pinned", settings.pinned);
+        optional_boolean("passthrough", settings.passthrough);
+        optional_boolean("keep_open", settings.keep_open);
+        optional_boolean("num_lock", settings.num_lock);
+        optional_boolean("hide_numpad", settings.hide_numpad);
+        optional_boolean("hover_fade", settings.hover_fade);
+        optional_boolean("curved_keyboard", settings.curved_keyboard);
+        optional_boolean("use_drag_to_move", settings.use_drag_to_move);
+        optional_boolean("auto_leveling", settings.auto_leveling);
+        optional_boolean("vibration", settings.vibration);
+        optional_boolean("replace_native_keyboard", settings.replace_native_keyboard);
+        optional_boolean("start_with_steamos", settings.start_with_steamos);
+        optional_boolean("streaming_support", settings.streaming_support);
+        optional_boolean("swipe_typing", settings.swipe_typing);
+        optional_boolean("typing_suggestions", settings.typing_suggestions);
+        optional_boolean("key_flicks", settings.key_flicks);
+        optional_boolean("swipe_auto_space", settings.swipe_auto_space);
+        optional_boolean("swipe_backspace_word", settings.swipe_backspace_word);
+        optional_boolean("swipe_switch", settings.swipe_switch);
+        optional_boolean("haptic_sounds_switch", settings.haptic_sounds_switch);
+        optional_boolean("key_flicks_switch", settings.key_flicks_switch);
+        optional_boolean("emoji_close_on_select", settings.emoji_close_on_select);
+        optional_boolean("extended_key_collision", settings.extended_key_collision);
+        optional_boolean("flick_only", settings.flick_only);
+        optional_boolean("flick_katakana", settings.flick_katakana);
+        optional_boolean("focus_tooltip", settings.focus_tooltip);
+        optional_boolean("desktop_unicode_paste", settings.desktop_unicode_paste);
+        optional_boolean("developer_options", settings.developer_options);
         if (!optional_text(
                 "dictation", settings.dictation,
                 [](const auto& value) {
@@ -944,6 +898,18 @@ Settings load_settings(const fs::path& user_dir, std::vector<std::string>& error
         } catch (const std::exception&) {
             field_problems.push_back("config.json: haptic_volume must be 25, 50, 75 or 100; it is 75");
             settings.haptic_volume = 75;
+        }
+        try {
+            if (json_object_object_get_ex(document.get(), "key_flick_distance", nullptr)) {
+                settings.key_flick_distance = number(document.get(), "key_flick_distance", .5, 2);
+                if (!valid_key_flick_distance(settings.key_flick_distance)) {
+                    throw std::runtime_error("bad value");
+                }
+            }
+        } catch (const std::exception&) {
+            field_problems.push_back(
+                "config.json: key_flick_distance must be 0.5, 1, 1.5 or 2; it is 1");
+            settings.key_flick_distance = 1;
         }
         optional_field("dictation_send_gap_ms", [&] {
             if (auto* gap = field(document.get(), "dictation_send_gap_ms", json_type_int, true)) {
@@ -1106,6 +1072,12 @@ void write_settings(const fs::path& user_dir, const Selection& s, const Settings
                                json_object_new_boolean(settings->typing_suggestions));
         json_object_object_add(document.get(), "key_flicks",
                                json_object_new_boolean(settings->key_flicks));
+        json_object_object_add(document.get(), "key_flick_distance",
+                               json_object_new_double(settings->key_flick_distance));
+        json_object_object_add(document.get(), "swipe_auto_space",
+                               json_object_new_boolean(settings->swipe_auto_space));
+        json_object_object_add(document.get(), "swipe_backspace_word",
+                               json_object_new_boolean(settings->swipe_backspace_word));
         json_object_object_add(document.get(), "swipe_switch",
                                json_object_new_boolean(settings->swipe_switch));
         json_object_object_add(document.get(), "haptic_sounds_switch",

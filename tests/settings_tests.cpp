@@ -1482,11 +1482,54 @@ void key_flicks_setting() {
     const auto flicks = control(app.view(), "key-flicks"), swipe = control(app.view(), "swipe-typing");
     require(!flicks.selected && flicks.bounds.y > swipe.bounds.y && flicks.bounds.x == swipe.bounds.x,
             "the option follows swipe typing, unchecked");
+    require(!has(app.view(), "key-flick-distance:1"), "Pull distance shows only with the option on");
     click(app, "key-flicks");
     require(control(app.view(), "key-flicks").selected && !saved(app).key_flicks,
             "it stays pending until Apply");
+    {
+        const auto distance = shown_control(app, "key-flick-distance:1");
+        require(distance.selected && distance.label == "1.0x" &&
+                    shown_control(app, "key-flick-distance:0.5").label == "0.5x" &&
+                    distance.bounds.y > control(app.view(), "key-flicks").bounds.y,
+                "Pull distance follows the option at 1.0x, its segments named 0.5x to 2.0x");
+    }
+    click(app, "key-flick-distance:2");
+    require(saved(app).key_flick_distance == 1, "a distance stays pending until Apply too");
     click(app, "apply");
-    require(saved(app).key_flicks, "Apply saves it");
+    require(saved(app).key_flicks && saved(app).key_flick_distance == 2, "Apply saves both");
+    {
+        App restarted(options, sink);
+        restarted.show_settings();
+        require(shown_control(restarted, "key-flick-distance:2").selected,
+                "the distance is there after a restart");
+    }
+    {
+        // A distance that is not one of the four is reported and becomes 1.
+        TemporaryDirectory other;
+        std::ofstream(other.path / "config.json")
+            << R"({"schema_version":1,"active":{"layout":"en-us-full","language":"en-us","theme":"graphite"},)"
+            << R"("key_flicks":true,"key_flick_distance":0.7})";
+        std::vector<std::string> errors;
+        const auto loaded = load_settings(other.path, errors);
+        require(loaded.key_flick_distance == 1 && errors.size() == 1 &&
+                    errors.front().find("key_flick_distance") != std::string::npos,
+                "an unknown distance is reported and replaced by 1");
+    }
+    {
+        // A switch of the wrong type resets only itself (R447).
+        TemporaryDirectory other;
+        std::ofstream(other.path / "config.json")
+            << R"({"schema_version":1,"active":{"layout":"international-full","language":"de-de","theme":"graphite"},)"
+            << R"("replace_native_keyboard":true,"swipe_auto_space":"false","swipe_backspace_word":0,"key_flicks":true})";
+        std::vector<std::string> errors;
+        const auto loaded = load_settings(other.path, errors);
+        require(loaded.active.language == "de-de" && loaded.replace_native_keyboard && loaded.key_flicks,
+                "the other preferences stay");
+        require(loaded.swipe_auto_space && loaded.swipe_backspace_word && errors.size() == 2 &&
+                    errors.front().find("swipe_auto_space") != std::string::npos &&
+                    errors.back().find("swipe_backspace_word") != std::string::npos,
+                "each wrong switch is reported and takes its default");
+    }
     // The toolbar's own switch pauses flicks, saved as it changes.
     require(control(app.view(), "key-flicks-toggle").icon == Icon::KeyFlick,
             "with the option on, the toolbar has a key flick switch, on");

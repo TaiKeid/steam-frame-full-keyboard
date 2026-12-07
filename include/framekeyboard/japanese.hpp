@@ -253,6 +253,7 @@ class JapaneseComposer {
     void set_learning(bool on) { learning_ = on; }
     // After commit_text() reached the field: teaches the converter the phrase.
     void learn();
+    bool learns_commit() const { return predicted_ || (converting() && converted_ == reading_); }
     // The words of the converted phrase commit_text() gives that have a usual
     // form (set_preferred), each with the form it was committed in, without
     // its particle: いく and 生く for 生くね. Remembered as the user's choice,

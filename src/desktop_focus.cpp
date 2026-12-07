@@ -131,6 +131,12 @@ void watch_connection(DesktopFocus::State& state, xcb_connection_t* connection, 
     std::chrono::steady_clock::time_point retry_at;
     // The identity follows the focused window and, inside the Desktop, its
     // KWin's reports; published with the window it belongs to.
+    // The Desktop's activations count only while it has the focus: its KWin
+    // goes on reporting while another app has it, which must not look like
+    // a change of window there (R457). 0 otherwise; the window shows that.
+    const auto publish_activations = [&] {
+        state.desktop_activations = desktop ? terminal.activations() : 0;
+    };
     const auto publish_app = [&] {
         FocusFacts facts;
         facts.window = static_cast<std::uint32_t>(current >> 32);
@@ -206,6 +212,7 @@ void watch_connection(DesktopFocus::State& state, xcb_connection_t* connection, 
             if (desktop && terminal.attached(desktop_bus)) {
                 keys = terminal.edit_keys();
             }
+            publish_activations();
             retry_at = {}; // Attached below if not yet, before the next wait.
             state.edit_keys = keys;
             follow_report();
@@ -256,7 +263,7 @@ void watch_connection(DesktopFocus::State& state, xcb_connection_t* connection, 
         if (terminal.process() && desktop) {
             state.edit_keys = terminal.edit_keys();
         }
-        state.desktop_activations = terminal.activations();
+        publish_activations();
         follow_report();
         publish_app();
         // sd-bus may need to wake for its own timeouts, or at once when more
@@ -268,7 +275,7 @@ void watch_connection(DesktopFocus::State& state, xcb_connection_t* connection, 
                 if (terminal.attach(desktop_bus)) {
                     terminal.process(); // The script reports the active window as it starts.
                     state.edit_keys = terminal.edit_keys();
-                    state.desktop_activations = terminal.activations();
+                    publish_activations();
                     follow_report();
                     publish_app();
                 }

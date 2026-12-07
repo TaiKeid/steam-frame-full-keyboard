@@ -23,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <utility>
 
 namespace framekeyboard {
 namespace {
@@ -234,7 +235,8 @@ class LibimeEngine final : public CjkEngine {
     LibimeEngine(const std::string& method, const fs::path& learning_dir)
         : sentences_(method == sentences_method), reranker_(experimental_reranker(method)),
           wider_search_(!sentences_ && (reranker_.has_value() || experimental_search())),
-          library_(library_for(sentences_, wider_search_, learning_dir)), context_(library_->ime.get()),
+          library_(library_for(sentences_, wider_search_, learning_dir)),
+          context_(std::make_shared<libime::PinyinContext>(library_->ime.get())),
           traditional_(method == "chinese-pinyin-traditional" || sentences_) {
         if (method != "chinese-pinyin-simplified" && !traditional_) {
             throw CjkMessage("ime.engine-missing");
@@ -244,33 +246,33 @@ class LibimeEngine final : public CjkEngine {
         }
     }
     void type(char key) override {
-        if (context_.empty() && front_.empty()) {
+        if (context_->empty() && front_.empty()) {
             front_produced_ = false; // A new reading after an emptied/canceled composition.
         }
-        if (context_.size() >= max_keys && !sentences_) {
+        if (context_->size() >= max_keys && !sentences_) {
             send_front();
         }
-        context_.type(
+        context_->type(
             std::string(1, static_cast<char>(key >= 'A' && key <= 'Z' ? key - 'A' + 'a' : key)));
         refresh();
     }
     void backspace() override {
-        if (context_.size() > context_.selectedLength()) {
-            context_.backspace();
+        if (context_->size() > context_->selectedLength()) {
+            context_->backspace();
         } else if (!chosen_.empty()) {
             // Nothing left to delete: the last choice is undone instead.
-            context_.cancelTill(chosen_.back());
+            context_->cancelTill(chosen_.back());
             chosen_.pop_back();
             chosen_display_.pop_back();
             defaulted_.pop_back();
-            picked_.resize(std::min(picked_.size(), context_.selectedWords().size()));
+            picked_.resize(std::min(picked_.size(), context_->selectedWords().size()));
         } else if (!front_.empty()) {
             front_.resize(utf8_prefix(front_, utf8_length(front_) - 1));
         }
         refresh();
     }
     void cancel() override {
-        context_.clear();
+        context_->clear();
         chosen_.clear();
         chosen_display_.clear();
         defaulted_.clear();
@@ -282,7 +284,7 @@ class LibimeEngine final : public CjkEngine {
     // Esc: the reading goes, and front text the field refused stays to go
     // with the next commit (R149); with only that left, it goes too (R156).
     void cancel_open() override {
-        if (context_.empty()) {
+        if (context_->empty()) {
             cancel();
             return;
         }
@@ -301,14 +303,14 @@ class LibimeEngine final : public CjkEngine {
         if (index < 0 || index >= static_cast<int>(shown_.size())) {
             return;
         }
-        const auto before = context_.selectedWords().size();
+        const auto before = context_->selectedWords().size();
         // After an earlier choice, the top candidate for the rest is what
         // the user accepted, not picked: 来, 一局, then Space for 马.
         defaulted_.push_back(index == 0 && !chosen_.empty());
-        chosen_.push_back(context_.selectedLength());
+        chosen_.push_back(context_->selectedLength());
         chosen_display_.push_back(shown_[static_cast<std::size_t>(index)]);
-        context_.select(source_[static_cast<std::size_t>(index)]);
-        const auto words = context_.selectedWords();
+        context_->select(source_[static_cast<std::size_t>(index)]);
+        const auto words = context_->selectedWords();
         picked_.resize(before);
         for (std::size_t i = before; i < words.size(); ++i) {
             picked_.push_back(index != 0);
@@ -318,16 +320,17 @@ class LibimeEngine final : public CjkEngine {
     // The syllables shown apart, as libime splits them: ni hao. Without a
     // conversion libime shows none of them, so they show as typed.
     std::string preedit() const override {
-        const auto chosen = context_.selectedSentence();
-        auto rest = context_.preedit(libime::PinyinPreeditMode::RawText).substr(chosen.size());
+        const auto chosen = context_->selectedSentence();
+        auto rest = context_->preedit(libime::PinyinPreeditMode::RawText).substr(chosen.size());
         if (rest.empty()) {
-            rest = context_.userInput().substr(context_.selectedLength());
+            rest = context_->userInput().substr(context_->selectedLength());
         }
         return front_ + selected_display() + rest;
     }
     std::string text() const override {
         if (typed_) {
-            return front_ + selected_display() + context_.userInput().substr(context_.selectedLength());
+            return front_ + selected_display() +
+                   context_->userInput().substr(context_->selectedLength());
         }
         return front_ + default_text();
     }
@@ -336,51 +339,29 @@ class LibimeEngine final : public CjkEngine {
     void as_typed() override { typed_ = true; }
     void type_reading(const std::string& keys) override {
         cancel();
-        context_.type(keys);
+        context_->type(keys);
         refresh();
     }
     std::vector<std::string> candidates() const override { return shown_; }
     int selected() const override { return selected_; }
-    bool empty() const override { return context_.empty() && front_.empty(); }
-    bool has_reading() const override { return context_.size() > context_.selectedLength(); }
+    bool empty() const override { return context_->empty() && front_.empty(); }
+    bool has_reading() const override { return context_->size() > context_->selectedLength(); }
     bool chinese() const override { return true; }
     void committed(bool learn) override {
-        if (!learn || library_->learning.empty() || (typed_ && !context_.selected())) {
-            return; // Letters typed as they are teach nothing.
+        if (learn && prepare_learning()) {
+            learn_selection(library_, *context_, defaulted_, picked_);
         }
-        // Without Enter's letters, the top candidate for what was left went
-        // in; it counts as accepted.
-        for (std::size_t i = 0; i < max_keys && !context_.selected() && !context_.candidates().empty();
-             ++i) {
-            // The delivered default may differ from libime's original row 0.
-            // Select exactly that source before learning its words/history.
-            defaulted_.push_back(!chosen_.empty());
-            chosen_.push_back(context_.selectedLength());
-            chosen_display_.push_back(shown_.front());
-            context_.select(default_source());
-            refresh();
+    }
+    std::function<void()> snapshot_learning() {
+        if (!prepare_learning()) {
+            return {};
         }
-        if (!context_.selected()) {
-            return;
-        }
-        if (std::find(defaulted_.begin(), defaulted_.end(), true) == defaulted_.end()) {
-            context_.learn(); // The whole sentence, as a word of its own if picked in parts.
-        } else {
-            // Learn each pick alone, with no sentence transitions: even a
-            // contiguous 来, 一局 run can promote an accepted 马 tail.
-            // With its Pinyin, so a pick raises the character only for the
-            // reading it was picked with (R139); a word without Pinyin is
-            // left out, as libime's own learn() does.
-            if (!remember_picked_words(context_.selectedWordsWithPinyin(), picked_,
-                                       [&](const auto& word) {
-                                           if (!word.front().second.empty()) {
-                                               library_->ime->model()->history().addWithCode(word);
-                                           }
-                                       })) {
-                return;
-            }
-        }
-        library_->unsaved = true;
+        // Keep libime's actual selected nodes, source Pinyin and sentence
+        // ownership. Re-decoding later could choose a different conversion.
+        auto replacement = std::make_shared<libime::PinyinContext>(library_->ime.get());
+        auto selected = std::exchange(context_, std::move(replacement));
+        return [library = library_, selected = std::move(selected), defaulted = defaulted_,
+                picked = picked_] { learn_selection(library, *selected, defaulted, picked); };
     }
 
   private:
@@ -388,7 +369,7 @@ class LibimeEngine final : public CjkEngine {
     std::optional<PinyinReranker> reranker_;
     bool wider_search_;
     std::shared_ptr<Library> library_; // Before context_, which uses its IME.
-    libime::PinyinContext context_;
+    std::shared_ptr<libime::PinyinContext> context_;
     bool traditional_;
     opencc::ConverterPtr converter_; // Traditional only: keeps the shared converter loaded.
     int selected_{};
@@ -407,6 +388,37 @@ class LibimeEngine final : public CjkEngine {
     std::vector<std::string> shown_;
     std::vector<std::size_t> source_;
 
+    bool prepare_learning() {
+        if (library_->learning.empty() || (typed_ && !context_->selected())) {
+            return false; // Letters typed as they are teach nothing.
+        }
+        // Finalize exactly the default that text() displayed, preserving its
+        // source spelling even for Traditional output and selected prefixes.
+        for (std::size_t i = 0; i < max_keys && !context_->selected() && !context_->candidates().empty();
+             ++i) {
+            defaulted_.push_back(!chosen_.empty());
+            chosen_.push_back(context_->selectedLength());
+            chosen_display_.push_back(shown_.front());
+            context_->select(default_source());
+            refresh();
+        }
+        return context_->selected();
+    }
+    static void learn_selection(const std::shared_ptr<Library>& library, libime::PinyinContext& context,
+                                const std::vector<bool>& defaulted, const std::vector<bool>& picked) {
+        if (std::find(defaulted.begin(), defaulted.end(), true) == defaulted.end()) {
+            context.learn(); // Preserve libime's whole-sentence and user-word rules.
+        } else if (!remember_picked_words(context.selectedWordsWithPinyin(), picked,
+                                          [&](const auto& word) {
+                                              if (!word.front().second.empty()) {
+                                                  library->ime->model()->history().addWithCode(word);
+                                              }
+                                          })) {
+            return;
+        }
+        library->unsaved = true;
+    }
+
     std::size_t default_source() const { return source_.empty() ? 0 : source_.front(); }
     std::string selected_display() const {
         std::string result;
@@ -416,7 +428,7 @@ class LibimeEngine final : public CjkEngine {
         return result;
     }
     std::string default_text() const {
-        const auto& candidates = context_.candidates();
+        const auto& candidates = context_->candidates();
         // OpenCC may choose a contextual spelling for the unselected suffix.
         // It must never reinterpret an already displayed and selected prefix.
         return selected_display() +
@@ -426,7 +438,7 @@ class LibimeEngine final : public CjkEngine {
         const auto& sentence = candidate.sentence();
         // Lattice endpoints are relative to the unselected suffix.
         return !sentence.empty() &&
-               sentence.back()->to()->index() + context_.selectedLength() == context_.size();
+               sentence.back()->to()->index() + context_->selectedLength() == context_->size();
     }
 
     bool learned_default(const libime::SentenceResult& candidate) const {
@@ -462,7 +474,7 @@ class LibimeEngine final : public CjkEngine {
     }
     std::string shown(const std::string& text) const {
         return traditional_ && !text.empty()
-                   ? Library::to_traditional(converter_, text, context_.selectedSentence(),
+                   ? Library::to_traditional(converter_, text, context_->selectedSentence(),
                                              selected_display())
                    : text;
     }
@@ -471,7 +483,7 @@ class LibimeEngine final : public CjkEngine {
         source_.clear();
         selected_ = 0;
         typed_ = false;
-        const auto& candidates = context_.candidates();
+        const auto& candidates = context_->candidates();
         std::vector<std::pair<std::string, std::size_t>> rows;
         // Reserve room for the extra search proposals without displacing the
         // normal fifty correction choices from the expanded menu.
@@ -484,7 +496,7 @@ class LibimeEngine final : public CjkEngine {
         // learned as a whole reading. Do not infer a whole-reading preference
         // from selected prefixes, a long reading's tail or familiar components.
         const bool native_preference =
-            reranker_ && context_.selectedLength() == 0 && !front_produced_ && !candidates.empty() &&
+            reranker_ && context_->selectedLength() == 0 && !front_produced_ && !candidates.empty() &&
             complete(candidates.front()) &&
             (utf8_length(candidates.front().toString()) == 1 || learned_default(candidates.front()));
         if (reranker_ && !candidates.empty() && !native_preference) {
@@ -555,7 +567,7 @@ class LibimeEngine final : public CjkEngine {
     // The reading is full: the best conversion's first word goes ahead, to
     // the field (finished()), and the rest is typed again behind it.
     void send_front() {
-        const auto& candidates = context_.candidates();
+        const auto& candidates = context_->candidates();
         if (candidates.empty() || candidates[default_source()].sentence().empty()) {
             throw CjkMessage("ime.commit-first"); // Nothing converts: it must be corrected.
         }
@@ -570,33 +582,33 @@ class LibimeEngine final : public CjkEngine {
             !whole.starts_with(first_display) && utf8_length(whole) == utf8_length(sentence)) {
             first_display = whole.substr(0, utf8_prefix(whole, utf8_length(first->word())));
         }
-        const auto before = context_.selectedLength();
+        const auto before = context_->selectedLength();
         for (std::size_t i = 0; i < candidates.size(); ++i) {
             const auto& sentence = candidates[i].sentence();
             if (sentence.size() == 1 && sentence.front()->word() == first->word() &&
                 sentence.front()->to()->index() == first->to()->index()) {
-                context_.select(i);
+                context_->select(i);
                 break;
             }
         }
-        if (!context_.selectedLength()) {
+        if (!context_->selectedLength()) {
             throw CjkMessage("ime.commit-first");
         }
         // A corrected/fuzzy first word need not have a separate prefix row.
         // In that case only the already selected prefix can be sent; adding
         // the unselected first word here would duplicate it in the remainder.
-        if (context_.selectedLength() > before) {
+        if (context_->selectedLength() > before) {
             display += first_display;
         }
         front_ += display;
         front_produced_ = true;
-        const auto rest = context_.userInput().substr(context_.selectedLength());
-        context_.clear();
+        const auto rest = context_->userInput().substr(context_->selectedLength());
+        context_->clear();
         chosen_.clear();
         chosen_display_.clear();
         defaulted_.clear();
         picked_.clear();
-        context_.type(rest);
+        context_->type(rest);
     }
 };
 } // namespace
@@ -639,4 +651,9 @@ framekeyboard_clear_cjk_v1(const char* learning_dir) {
     if (learning_dir && *learning_dir) {
         framekeyboard::clear_libraries(std::filesystem::path(learning_dir) / "libime");
     }
+}
+
+extern "C" __attribute__((visibility("default"))) void
+framekeyboard_snapshot_cjk_learning_v1(framekeyboard::CjkEngine* engine, std::function<void()>* action) {
+    *action = static_cast<framekeyboard::LibimeEngine*>(engine)->snapshot_learning();
 }

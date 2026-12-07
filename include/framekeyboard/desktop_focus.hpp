@@ -100,9 +100,10 @@ class DesktopFocus {
     bool edit_keys_known() const;
     static constexpr std::chrono::seconds desktop_report_wait{3};
     // Never blocks: how many activations SteamOS's Desktop reported inside
-    // its one Gamescope window, when following its apps; 0 otherwise. Each
-    // changes it, a dialog of the same app included, which window() can't
-    // show (R320).
+    // its one Gamescope window, when following its apps, while the Desktop
+    // has the focus; 0 otherwise, as reports go on while another app has it.
+    // Each changes it, a dialog of the same app included, which window()
+    // can't show (R320).
     std::uint64_t desktop_activations() const;
     // Never blocks: the focused window and its app's identity, published
     // together (focus_identity); empty until known and while the connection

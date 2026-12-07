@@ -335,9 +335,7 @@ loaded while a Chinese language is added, main or additional, and are freed
 when it is removed, as Mozc's server is. Traditional Pinyin's OpenCC needs
 about 50 MB more than Simplified while it is added.
 
-Both engines learn, as on Steam's keyboard. They learn from text once it
-reaches the field, never in a password, PIN or terminal field, a terminal the
-keyboard recognizes on the desktop included, and never in a preview. libime
+Both engines wait until the whole commit reaches its original field before learning a choice. A canceled conversion or an uncertain delivery adds nothing to the learning record. Learning is disabled in previews, fields marked as password, PIN or terminal, and terminals the keyboard recognizes on the desktop. libime
 learns the words you choose and the sentences you commit, with the Pinyin
 each was picked with, and writes them once typing pauses for 3 s, the panel
 hides, Settings opens or the keyboard quits. McBopomofo learns the candidates

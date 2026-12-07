@@ -2086,11 +2086,10 @@ bool App::field_down(unsigned pointer, const Key& key, double x, double y, doubl
         return false;
     }
     finish_swipe(true);
-    if (key.action_kind != ActionKind::Key ||
-        !((key.sticky && is_modifier(key_code(key.action))) || key.action == "CapsLock")) {
-        discard_swipe();
-        swipe_space_ = false;
+    if (const auto deleted = delete_swiped_word(pointer, key, now)) {
+        return *deleted;
     }
+    const bool after_swipe = leave_swiped_word(key) == SwipeSpace::Swiped;
     // The mic, the emoji key and Cut, Copy and Paste wait while a field is typed.
     if (key.action_kind == ActionKind::Dictation || key.action_kind == ActionKind::Emoji ||
         key.action_kind == ActionKind::Shortcut) {
@@ -2100,7 +2099,7 @@ bool App::field_down(unsigned pointer, const Key& key, double x, double y, doubl
         return flick_down(pointer, key, x, y, now);
     }
     if (const auto held = keyboard_.modifiers(); key_flick_key(key, held)) {
-        return key_flick_down(pointer, key, x, y, now, held);
+        return key_flick_down(pointer, key, x, y, now, held, after_swipe);
     }
     const auto modifiers = keyboard_.modifiers();
     const auto symbol = key.action_kind == ActionKind::Key
@@ -2183,7 +2182,9 @@ bool App::field_down(unsigned pointer, const Key& key, double x, double y, doubl
             return true;
         }
         if (!typed.empty()) {
-            text_output_->text_press(pointer, typed, now);
+            // A field's keys never repeat, so the space can go with the text.
+            text_output_->text_press(pointer, (space_after_swipe(after_swipe, typed) ? " " : "") + typed,
+                                     now);
         }
     }
     return true;

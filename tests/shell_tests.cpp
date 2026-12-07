@@ -385,6 +385,110 @@ void sink_tests() {
     require(router.commit_text("back") && backend.sent.back() == "text:back",
             "off again, the backend types");
 
+    // Private cleanup may arrive before this frame publishes the event.
+    router.set_on(true);
+    router.set_context("private");
+    for (const bool published : {false, true}) {
+        for (const bool generated_key : {false, true}) {
+            OutputController private_output(router);
+            private_output.set_enabled(true);
+            require(generated_key ? private_output.taps_then_text(KEY_BACKSPACE, 2, "replacement")
+                                  : private_output.commit_text("generated"),
+                    "a generated edit enters the shell route");
+            auto sent = published ? router.take_events() : std::vector<ShellRouter::Event>{};
+            private_output.keep_direct_keys();
+            require(private_output.commit_key_text("1"), "the deliberate key stays queued");
+            if (published) {
+                require(sent.size() == 1 && router.take_events().empty(),
+                        "a published edit still owns its acknowledgment");
+                router.acknowledge("private", sent[0].seq);
+            }
+            private_output.tick(1);
+            events = router.take_events();
+            require(events.size() == 1 && events[0].kind == ShellRouter::Event::Kind::Commit &&
+                        events[0].text == "1",
+                    "unpublished generated text and Backspaces cannot follow the private hint");
+            router.acknowledge("private", events[0].seq);
+            private_output.tick(2);
+            require(private_output.completed() == 2 && !private_output.retry_available(),
+                    "the stopped edit and direct key consume separate results exactly once");
+        }
+    }
+    router.set_on(false);
+
+    // A generated space can still be local to the frame after submission
+    // to the router. Only the event copy changes, never its polling identity.
+    router.set_on(true);
+    router.set_context("spacing");
+    for (const int kind : {0, 1, 2}) {
+        for (const bool published : {false, true}) {
+            OutputController spacing(router);
+            spacing.set_enabled(true);
+            if (kind == 0) {
+                require(spacing.commit_swipe_text(" hello", true), "a prefixed word is submitted");
+            } else if (kind == 1) {
+                require(spacing.spaced_text("1", {}, 0, spacing.focus()),
+                        "an automatic space and direct digit are submitted");
+            } else {
+                require(spacing.commit_key_text(" ") && spacing.commit_key_text("1"),
+                        "an explicit space and digit are submitted");
+            }
+            auto sent = published ? router.take_events() : std::vector<ShellRouter::Event>{};
+            spacing.set_automatic_spaces(false);
+            if (!published) {
+                sent = router.take_events();
+                require(kind == 1 ? sent.empty()
+                                  : sent.size() == 1 && sent[0].text == (kind == 0 ? "hello" : " "),
+                        "only unpublished generated spaces are omitted");
+            } else {
+                require(sent.size() == 1 && sent[0].text == (kind == 0 ? " hello" : " ") &&
+                            router.take_events().empty(),
+                        "a published request retains its original acknowledgment");
+            }
+            if (!sent.empty()) {
+                router.acknowledge("spacing", sent[0].seq);
+            }
+            spacing.tick(1);
+            if (kind != 0) {
+                events = router.take_events();
+                require(events.size() == 1 && events[0].text == "1",
+                        "the deliberate digit follows once");
+                router.acknowledge("spacing", events[0].seq);
+                spacing.tick(2);
+            }
+            require(!spacing.text_pending() && !spacing.retry_available(),
+                    "the immutable original request consumes its result");
+        }
+    }
+    router.set_on(false);
+
+    // A completion's separate generated suffix-space may still be unpublished (R472).
+    router.set_on(true);
+    router.set_context("completion-spacing");
+    for (const bool published : {false, true}) {
+        OutputController spacing(router);
+        spacing.set_enabled(true);
+        require(spacing.commit_completion_text("lo ", spacing.focus(), true), "completion admitted");
+        auto suffix = router.take_events();
+        require(suffix.size() == 1 && suffix.front().text == "lo", "the suffix is the first event");
+        router.acknowledge("completion-spacing", suffix.front().seq);
+        spacing.tick(1);
+        auto space = published ? router.take_events() : std::vector<ShellRouter::Event>{};
+        spacing.set_automatic_spaces(false);
+        spacing.set_automatic_spaces(true);
+        if (!published) {
+            require(router.take_events().empty(), "the unpublished trailing space is omitted");
+        } else {
+            require(space.size() == 1 && space.front().text == " ",
+                    "published space keeps its identity");
+            router.acknowledge("completion-spacing", space.front().seq);
+        }
+        spacing.tick(2);
+        require(spacing.completed() == 2 && !spacing.text_pending() && !spacing.retry_available(),
+                "suffix and space results are each consumed once");
+    }
+    router.set_on(false);
+
     // The sink owns readiness and key IDs: the system backend's pause, reset
     // and keymap apply only to normal output.
     backend.paused = backend.reset = true;

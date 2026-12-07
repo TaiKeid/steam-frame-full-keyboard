@@ -2101,8 +2101,9 @@ void Installer::paint_pull_demo(const Rect& s, double t) {
     text("@", between_rects(corner(face), {face.x, face.y, face.width, face.height * .94}),
          small + (large - small) * pull, paint::mix(paint::shift_legend(theme_, filled), ink, pull));
 
-    // The laser: onto the key, down with the pull, and away after release.
-    laser(s, cx + 34 + 120 * away, keys_y + size * .34 + 90 * away + size * .46 * pull,
+    // The laser: onto the key, down with the pull by a key's height, as by
+    // default on the keyboard, and away after release.
+    laser(s, cx + 34 + 120 * away, keys_y + size * .34 + 90 * away + size * pull,
           std::min(1.0, 1.4 - away));
 }
 

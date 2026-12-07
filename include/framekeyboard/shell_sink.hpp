@@ -66,6 +66,12 @@ class ShellRouter : public KeySink {
     }
     bool text_pending() const override { return on_ ? in_flight_.has_value() : inner_.text_pending(); }
     void cancel_text() override;
+    void finish_delivery() override;
+    void omit_automatic_space() override;
+    void set_text_guard(std::function<bool()> guard) override {
+        inner_.set_text_guard(std::move(guard));
+    }
+    void set_private_text(bool value) override { inner_.set_private_text(value); }
     std::size_t delivered_characters() const override { return on_ ? 0 : inner_.delivered_characters(); }
     bool character_in_flight() const override {
         return on_ ? text_pending() : inner_.character_in_flight();

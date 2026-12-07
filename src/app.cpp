@@ -41,7 +41,7 @@ constexpr const char* editor_full_notice = "dictation.editor-full-typing";
 constexpr const char* dashboard_keys_status = "status.dashboard-keys";
 // Every message for output stopped because another window took focus starts
 // with the same sentence (dictation.window-moved*, dictation.send-stopped-moved*).
-// Type as I speak, when another window took focus mid-session (App::direct_window_).
+// Type as I speak, when another window took focus mid-session (App::direct_destination_).
 constexpr const char* window_status = "dictation.window-moved";
 // The same, when the stop also dropped keys or text queued after the rest
 // (OutputController::discarded), in the queue's own words.
@@ -105,8 +105,37 @@ std::string likely_language(const Profiles& profiles, const std::vector<Favorite
     }
     return selection.language; // Apply reports the validation error if none fit.
 }
-// Layout units a press must travel to become a flick, about 40% of a key's height.
+// Layout units a press must travel to become a Japanese flick, about a third
+// of a key's height. Pull for Shift goes by the key's own height instead.
 constexpr double flick_distance = 24;
+// Pull for Shift's distances, as Settings' segments name them: fixed ASCII
+// IDs, never the locale's number formatting.
+std::string key_flick_distance_id(double distance) {
+    return distance == .5 ? "0.5" : distance == 1.5 ? "1.5" : distance == 2 ? "2" : "1";
+}
+double key_flick_distance_value(const std::string& id) {
+    return id == "0.5" ? .5 : id == "1.5" ? 1.5 : id == "2" ? 2 : 1;
+}
+// Marks what the output queues meanwhile as a swiped word or its correction
+// so every part of the edit uses the same destination.
+struct SwipedOutput {
+    SwipedOutput(OutputController& output, OutputFocus target, bool caret_dependent = true)
+        : output(output) {
+        output.set_swipe_target(target, caret_dependent);
+    }
+    ~SwipedOutput() { output.set_swipe_target({}); }
+    SwipedOutput(const SwipedOutput&) = delete;
+    SwipedOutput& operator=(const SwipedOutput&) = delete;
+    OutputController& output;
+};
+struct WordOutput {
+    WordOutput(OutputController& output, std::shared_ptr<OutputController::Receipt> receipt)
+        : output(output) {
+        output.capture_receipt(std::move(receipt));
+    }
+    ~WordOutput() { output.capture_receipt({}); }
+    OutputController& output;
+};
 // A repeated tap within this time cycles the toggle kana instead of adding one.
 constexpr double flick_toggle_seconds = 1.0;
 // Live Japanese candidates wait for this long a pause in typing.
@@ -261,7 +290,8 @@ App::App(const Options& options, KeySink& sink, SettingsWriter::Write write_pref
     }
     try {
         keymap_ = std::make_unique<LanguageMap>(profiles_.languages.at(settings_.active.language));
-        cjk_ = prepare_cjk(profiles_.languages.at(settings_.active.language), chinese_learning_dir());
+        profile_cjk_ =
+            prepare_cjk(profiles_.languages.at(settings_.active.language), chinese_learning_dir());
     } catch (const std::exception& error) {
         fallback_status(tr("status.saved-language-failed", {{"error", tr(error)}}));
         settings_.active.language = "en-us";
@@ -286,9 +316,10 @@ App::App(const Options& options, KeySink& sink, SettingsWriter::Write write_pref
             defaults.languages.at(settings_.active.language);
         profiles_.themes[settings_.active.theme] = defaults.themes.at(settings_.active.theme);
         keymap_ = std::make_unique<LanguageMap>(profiles_.languages.at(settings_.active.language));
-        cjk_.reset();
+        profile_cjk_.reset();
         startup_status_ = tr("status.saved-selection-unavailable");
     }
+    select_field_composer();
     keyboard_.set_num(settings_.num_lock);
     // Asked when a key uses a held or locked right Alt, so it follows the
     // typing language as it changes: AltGr goes down with each key.
@@ -316,6 +347,9 @@ App::App(const Options& options, KeySink& sink, SettingsWriter::Write write_pref
     pending_swipe_typing_ = settings_.swipe_typing;
     pending_typing_suggestions_ = settings_.typing_suggestions;
     pending_key_flicks_ = settings_.key_flicks;
+    pending_key_flick_distance_ = settings_.key_flick_distance;
+    pending_swipe_auto_space_ = settings_.swipe_auto_space;
+    pending_swipe_backspace_word_ = settings_.swipe_backspace_word;
     pending_emoji_close_on_select_ = settings_.emoji_close_on_select;
     pending_flick_only_ = settings_.flick_only;
     pending_flick_katakana_ = settings_.flick_katakana;
@@ -392,6 +426,8 @@ App::App(const Options& options, KeySink& sink, SettingsWriter::Write write_pref
     }
 }
 App::~App() {
+    observe_japanese_learning();
+    observe_chinese_learning();
     // Engine work ends first, before the lists and callbacks it reads go
     // with App: learning still waiting runs, the converter and its Mozc
     // session go, then Mozc stops, all on the worker.
@@ -1085,6 +1121,17 @@ void App::update_settings_ui() {
         clear.busy = clearing_learning_ || clear_queued_;
         learning_fields.push_back(clear);
     }
+    // Pull for Shift's distance, in key heights. Only while the option is on.
+    std::vector<SettingField> key_flick_fields{field(
+        ControlKind::KeyFlicks, checkbox("key-flicks", tr("setting.key-flicks"), pending_key_flicks_,
+                                         true, tr("setting.key-flicks.note")))};
+    if (pending_key_flicks_) {
+        auto distance = segmented(ControlKind::ChooseKeyFlickDistance, "key-flick-distance",
+                                  tr("setting.key-flick-distance"),
+                                  key_flick_distance_id(pending_key_flick_distance_),
+                                  {{"0.5", "0.5x"}, {"1", "1.0x"}, {"1.5", "1.5x"}, {"2", "2.0x"}});
+        key_flick_fields.push_back(std::move(distance));
+    }
     auto language_fields = std::vector<SettingField>{
         field(ControlKind::ChooseLayout,
               dropdown("layout", tr("setting.layout"), pending_.layout,
@@ -1101,14 +1148,23 @@ void App::update_settings_ui() {
         languages,
         field(ControlKind::SwipeTyping,
               checkbox("swipe-typing", tr("setting.swipe-typing"), pending_swipe_typing_ && swipe, swipe,
-                       tr("setting.swipe-typing.note"))),
-        field(ControlKind::TypingSuggestions,
-              checkbox("typing-suggestions", tr("setting.typing-suggestions"),
-                       pending_typing_suggestions_ && suggest, suggest,
-                       tr("setting.typing-suggestions.note"))),
-        field(ControlKind::KeyFlicks,
-              checkbox("key-flicks", tr("setting.key-flicks"), pending_key_flicks_, true,
-                       tr("setting.key-flicks.note")))};
+                       tr("setting.swipe-typing.note")))};
+    // How swiped words meet typed text, under the switch while it is on.
+    if (pending_swipe_typing_ && swipe) {
+        language_fields.push_back(
+            field(ControlKind::SwipeAutoSpace,
+                  checkbox("swipe-auto-space", tr("setting.swipe-auto-space"), pending_swipe_auto_space_,
+                           true, tr("setting.swipe-auto-space.note"))));
+        language_fields.push_back(field(
+            ControlKind::SwipeBackspaceWord,
+            checkbox("swipe-backspace-word", tr("setting.swipe-backspace-word"),
+                     pending_swipe_backspace_word_, true, tr("setting.swipe-backspace-word.note"))));
+    }
+    language_fields.push_back(field(ControlKind::TypingSuggestions,
+                                    checkbox("typing-suggestions", tr("setting.typing-suggestions"),
+                                             pending_typing_suggestions_ && suggest, suggest,
+                                             tr("setting.typing-suggestions.note"))));
+    language_fields.insert(language_fields.end(), key_flick_fields.begin(), key_flick_fields.end());
     language_fields.insert(language_fields.end(), learning_fields.begin(), learning_fields.end());
     std::vector<SettingsCard> cards{
         {{"languages", tr("card.languages"), language_fields},
@@ -1172,6 +1228,21 @@ void App::update_settings_ui() {
         cards.back().fields.push_back(std::move(samples));
     }
 #endif
+    // Rows that belong to the switch or dropdown above them, shown or usable
+    // only through it, are marked so Settings groups them under it: all of
+    // Dictation's after its mode.
+    {
+        static const std::set<std::string> children{
+            "swipe-auto-space", "swipe-backspace-word", "key-flick-distance", "haptic-effect",
+            "haptic-volume",    "start-with-steamos",   "streaming-support",  "streaming-support-note",
+            "focus-tooltip",    "focus-tooltip-note"};
+        for (auto& card : cards) {
+            for (std::size_t i = 0; i < card.fields.size(); ++i) {
+                card.fields[i].child =
+                    children.contains(card.fields[i].id) || (card.id == "dictation" && i > 0);
+            }
+        }
+    }
     settings_ui_.set_cards(std::move(cards));
     if (languages_) {
         // Removing rows shortens the list; keep its end in place.
@@ -1786,6 +1857,8 @@ bool App::scroll(unsigned pointer, double dx, double dy) {
     return true;
 }
 bool App::move(unsigned pointer, double x, double y) {
+    observe_japanese_context();
+    observe_composition_focus();
     if (!interaction_active_) {
         return false;
     }
@@ -1900,10 +1973,15 @@ bool App::move(unsigned pointer, double x, double y) {
 }
 
 bool App::down(unsigned pointer, double x, double y, double now) {
+    observe_japanese_context();
+    observe_composition_focus(true);
     observe_table_context();
     if (dragging_ || !interaction_active_) {
         return false;
     }
+    // A press on the panel takes SteamVR's laser, whatever it presses
+    // (cancel_pointer): Shift, a gap or a button as much as a letter.
+    last_presser_ = pointer;
     hold_laser(pointer, true);
     if (hold_press(pointer, x, y, now)) {
         return true; // It goes in order once Japanese input stops waiting.
@@ -2130,8 +2208,13 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
         if (output_.retry_available() && !retry_output()) {
             return true;
         }
+        // A guarded native paste can fail before its trigger, leaving no
+        // queue retry. A deliberate Enter clears that empty failed run too.
+        if (!output_.admit(true, now)) {
+            return true;
+        }
         direct_blocked_ = false;
-        direct_window_ = output_.focused_window(); // The user chose where the rest goes.
+        direct_destination_ = output_.focus(); // The user chose where the rest goes.
         status_.clear();
         flush_direct(now);
         return true;
@@ -2178,17 +2261,13 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
         return false; // Only one pointer types while another is swiping.
     }
     finish_swipe(true);
-    // A latching Shift or Caps Lock sends nothing, so the swiped word, its
-    // alternatives and the space before the next word all stay valid.
-    const bool latch_only =
-        key->action_kind == ActionKind::Key &&
-        ((key->sticky && is_modifier(key_code(key->action))) || key->action == "CapsLock");
-    if (!latch_only) {
-        discard_swipe();
-        swipe_space_ = false;
+    if (const auto deleted = delete_swiped_word(pointer, *key, now)) {
+        return *deleted;
     }
+    const auto space_before = leave_swiped_word(*key);
+    const bool after_swipe = space_before == SwipeSpace::Swiped;
     if (key_flick_key(*key, modifiers)) {
-        return key_flick_down(pointer, *key, x, y, now, modifiers);
+        return key_flick_down(pointer, *key, x, y, now, modifiers, after_swipe);
     }
     const bool ime_local = japanese_key(*key, false, modifiers) || cjk_key(*key, false, modifiers);
     const bool text_local = !ime_local && text_key(*key, modifiers);
@@ -2287,6 +2366,10 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
     const int code = local   ? ime_press_code(*key)
                      : chord ? chord_code(*chord)
                              : native_code(*key, modifiers);
+    const auto typing_target = output_.focus(); // Before text or Backspace can change focus.
+    const WordOutput word_output(output_, sends_text || key->action == "Backspace"
+                                              ? begin_word_delivery(typing_target)
+                                              : nullptr);
     const bool accepted = keyboard_.down(pointer, *key, now, local, code, !latin_toggle(*key),
                                          chord ? std::optional(chord->modifiers) : std::nullopt);
     if (accepted) {
@@ -2306,17 +2389,31 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
                 status_.clear();
             } else if (sends_text) {
                 const auto text = keymap_->compose(symbol);
-                after_digit_ = text.size() == 1 && g_ascii_isdigit(text[0]);
-                if (preview_input()) {
-                    status_.clear();
+                // The space goes on its own, so a held key repeats only its text.
+                const bool spaced = space_after_swipe(after_swipe, text);
+                if (spaced && !room_for_space(text)) {
+                    swipe_space_ = space_before; // neither went: the next try takes the space
                 } else {
-                    text_output_->text_press(pointer, text, now);
-                }
-                track_typed(text);
-                word_pointer_ = pointer;
-                held_keys_[pointer] = now; // It repeats while held.
-                if (keymap_->composing()) {
-                    status_ = tr("status.accent-pending");
+                    after_digit_ = text.size() == 1 && g_ascii_isdigit(text[0]);
+                    if (preview_input()) {
+                        status_.clear();
+                    } else if (spaced) {
+                        text_output_->spaced_text(text, pointer, now, swipe_target_);
+                    } else {
+                        text_output_->text_press(pointer, text, now);
+                    }
+                    track_typed(spaced ? " " + text : text, typing_target);
+                    held_keys_[pointer] = HeldKey{now}; // It repeats while held.
+                    if (keymap_->composing()) {
+                        status_ = tr("status.accent-pending");
+                    }
+                    // A dead key types nothing yet: what follows it still
+                    // follows what came before.
+                    if (text.empty() && keymap_->composing()) {
+                        swipe_space_ = space_before;
+                    } else {
+                        set_swipe_space(typed_space(text), typing_target);
+                    }
                 }
             } else if (!local &&
                        !(key->action_kind == ActionKind::Key && is_modifier(key_code(key->action)))) {
@@ -2333,9 +2430,9 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
                     return held != key_code("ShiftLeft") && held != key_code("ShiftRight");
                 });
                 if (plain && key->action_kind == ActionKind::Key && key->action == "Backspace") {
-                    track_backspace();
-                    word_pointer_ = pointer;
-                    held_keys_[pointer] = now;
+                    track_backspace(typing_target);
+                    set_swipe_space(typed_space(typed_text_), typing_target);
+                    held_keys_[pointer] = HeldKey{now};
                 } else {
                     lose_word();
                 }
@@ -2354,6 +2451,8 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
     return false;
 }
 bool App::up(unsigned pointer, double x, double y) {
+    observe_japanese_context();
+    observe_composition_focus();
     hold_laser(pointer, false);
     if (!replaying_input_ && held_pointers_.contains(pointer)) {
         hold_input(HeldInput::pointer_event(HeldInput::Kind::Up, pointer, x, y));
@@ -2403,6 +2502,7 @@ bool App::up(unsigned pointer, double x, double y) {
             commit_composition(); // A reading stays where it was typed.
             finish_swipe(true);   // So does a word, and its alternatives end here.
             discard_swipe();
+            swipe_space_ = SwipeSpace::None; // the cursor moved away from it
             const auto v = geometry();
             const auto area = editor_text_area(v);
             const auto index = editor_index_at(v, drag.x - area.x, drag.y - area.y + drag.scroll);
@@ -2455,6 +2555,7 @@ bool App::up(unsigned pointer, double x, double y) {
         return true;
     }
     const bool key_released = keyboard_.up(pointer);
+    held_keys_.erase(pointer); // its repeats end with it, whatever the pointer presses next (R456)
     move(pointer, x, y);
     if (editor_repeat_ && editor_repeat_->pointer == pointer) {
         editor_repeat_.reset();
@@ -2500,6 +2601,14 @@ bool App::up(unsigned pointer, double x, double y) {
 }
 
 void App::cancel_pointer(unsigned pointer, bool clicked) {
+    if (clicked) {
+        // Invalidate pending pair links before a held Japanese event can defer
+        // its cancellation. Individual confirmed selections can still learn.
+        break_japanese_adjacency();
+        output_.cancel_caret_edits();
+        discard_word_learning();
+        reopening_.reset(); // Its reading cannot return at a new caret.
+    }
     hold_laser(pointer, false);
     if (!replaying_input_ && held_pointers_.contains(pointer)) {
         auto input = HeldInput::pointer_event(HeldInput::Kind::Cancel, pointer);
@@ -2531,11 +2640,21 @@ void App::cancel_pointer(unsigned pointer, bool clicked) {
         swipe_track_.reset();
     }
     // The laser left the keyboard: the field's cursor may move before it
-    // comes back. Unless the other hand typed since, which took SteamVR's
-    // laser on the keys: the word goes on. A click off the keyboard may move
-    // the cursor whichever hand typed, so it always ends the word.
-    if (clicked || !word_pointer_ || *word_pointer_ == pointer) {
+    // comes back. Unless the other hand pressed the panel since, any key,
+    // Shift and a gap included, which took SteamVR's laser: the word, the
+    // space the next word takes and a word the other hand swiped go on.
+    // SteamVR's cancel can come a quarter second late, after a quick tap was
+    // let go, so a press since counts as much as one held now. A click off
+    // the keyboard may move the cursor whichever hand typed, so it always
+    // ends them; so does a cancel of the hand that pressed last, as when the
+    // other hand takes the laser to click the app.
+    const bool other_hand =
+        !clicked && (other_hand_on_keys(pointer) || (last_presser_ && *last_presser_ != pointer));
+    if (!other_hand) {
         lose_word();
+        if (key_flick_) {
+            key_flick_->after_swipe = false; // the other hand's held key: no space at a new cursor
+        }
     }
     if (flick_track_ && flick_track_->pointer == pointer) {
         flick_track_.reset(); // A flick that left the panel types nothing.
@@ -2543,12 +2662,17 @@ void App::cancel_pointer(unsigned pointer, bool clicked) {
     if (key_flick_ && key_flick_->pointer == pointer) {
         key_flick_.reset(); // As a Japanese flick: nothing.
     }
+    held_keys_.erase(pointer);
     // The laser may now click elsewhere in the target, so replacing is unsafe,
     // and the next swiped word may start a new field without a space. A word
     // still being decoded is discarded when ready (Pinyin still composes).
     discard_swipe();
-    swipe_space_ = false;
-    swipe_detached_ = swipe_waiting_;
+    if (!other_hand) {
+        swipe_space_ = SwipeSpace::None;
+    }
+    if (swipe_waiting_ && !other_hand) {
+        swipe_detached_ = true;
+    }
     settings_ui_.cancel_pointer(pointer);
     candidates_.cancel_pointer(pointer);
     // The laser may click into the field next, moving the cursor: ↶, what
@@ -2601,6 +2725,10 @@ void App::finish_held_taps(std::optional<unsigned> keep, bool undo) {
     }
 }
 void App::end_input(bool discard_composition, bool cancel_delivery, const char* run_end) {
+    if (cancel_delivery) {
+        discard_word_learning();
+        discard_chinese_learning();
+    }
     if (!cancel_delivery) {
         // The target stays, so a held tap or flick types as if let go, in
         // order. ↶ is dropped: its Backspaces could outlive the reading.
@@ -2644,7 +2772,8 @@ void App::end_input(bool discard_composition, bool cancel_delivery, const char* 
     swipe_waiting_ = false;
     ++swipe_request_;
     discard_swipe();
-    swipe_space_ = false;
+    swipe_space_ = SwipeSpace::None;
+    last_presser_.reset();
     drop_held_input(discard_composition, cancel_delivery);
     if (discard_composition) {
         if (keymap_) {
@@ -2691,6 +2820,8 @@ void App::suspend_input(bool asleep) {
     after_digit_ = false; // Taken off or asleep, the field may change (R158).
 }
 bool App::tick(double now) {
+    observe_japanese_context();
+    observe_composition_focus();
     renderer.release_idle_layers(now);
     if (status_is(no_reading_status) && (!cjk_ || cjk_->empty())) {
         status_.clear(); // The toolbar's Cancel or a hide ended the reading.
@@ -2747,9 +2878,16 @@ bool App::tick(double now) {
     tick_next_words();
     tick_passing_status();
     load_word_list(now);
-    if (const auto window = output_.focused_window(); window != word_window_) {
+    const auto window = output_.focused_window();
+    if (const auto focus = output_.focus_serial(); window != word_window_ || focus != word_focus_) {
         word_window_ = window; // Another window has its own cursor.
+        word_focus_ = focus;
+        // The space the next swiped word takes stays with the window it was
+        // set in (swiped_here()), so focus that only passes through, as over
+        // the dashboard's bar, keeps it.
+        const auto space = swipe_space_;
         lose_word();
+        swipe_space_ = space;
     }
     // Text a streaming client can't take as keys goes through the clipboard,
     // made only once one has the keys.
@@ -2762,12 +2900,17 @@ bool App::tick(double now) {
     for (auto held = held_keys_.begin(); held != held_keys_.end();) {
         if (!keyboard_.pointer_pressed(held->first)) {
             held = held_keys_.erase(held);
-        } else if (now - held->second >= key_repeats_after) {
-            held = held_keys_.erase(held);
-            lose_word();
-        } else {
-            ++held;
+            continue;
         }
+        if (now - held->second.at >= key_repeats_after && !std::exchange(held->second.repeating, true)) {
+            // Just before its first repeat the word is no longer known; the
+            // space the next swiped word takes waits for the repeat itself
+            // (retire_swipe_on_repeat), as one let go before it keeps it (R453).
+            const auto space = swipe_space_;
+            lose_word();
+            swipe_space_ = space;
+        }
+        ++held;
     }
     tick_japanese(now);
     if (dictation_open_) {
@@ -2791,6 +2934,7 @@ bool App::tick(double now) {
                 editor_.type(editor_repeat_->text);
                 follow_cursor();
             }
+            forget_swiped_word(); // the caret moved, or text came after the word
             // Repeats never catch up after a stall, like the output queue's.
             editor_repeat_->next = now + .04;
             dirty = true;
@@ -2847,6 +2991,12 @@ bool App::tick(double now) {
     finish_swipe(false);
     dirty |= keyboard_.tick(now); // a held modifier locks
     dirty |= output_.tick(now);
+    observe_word_delivery();
+    observe_japanese_learning();
+    observe_chinese_learning();
+    // After the output's repeats and a word decoded this tick, both seen
+    // together (R452).
+    retire_swipe_on_repeat();
     tick_shortcut_bar(now);
     tick_shortcut_editor(now);
     if (table_context_.waiting()) {
@@ -3005,6 +3155,9 @@ void App::show_settings() {
     pending_swipe_typing_ = settings_.swipe_typing;
     pending_typing_suggestions_ = settings_.typing_suggestions;
     pending_key_flicks_ = settings_.key_flicks;
+    pending_key_flick_distance_ = settings_.key_flick_distance;
+    pending_swipe_auto_space_ = settings_.swipe_auto_space;
+    pending_swipe_backspace_word_ = settings_.swipe_backspace_word;
     pending_emoji_close_on_select_ = settings_.emoji_close_on_select;
     pending_flick_only_ = settings_.flick_only;
     pending_flick_katakana_ = settings_.flick_katakana;
@@ -3102,8 +3255,8 @@ void App::activate(Selection selection, bool keep_reading) {
     release_input(!keep_reading);
     after_digit_ = false; // Another language or layout starts fresh (R137).
     punctuation_turns_.clear();
-    if (keep_reading && cjk_) {
-        cjk = std::move(cjk_); // The same language's composer, with its reading.
+    if (keep_reading && profile_cjk_) {
+        cjk = std::move(profile_cjk_); // The same language's composer, with its reading.
     }
     japanese_latin_ = false;
     flick_digits_ = false;
@@ -3111,7 +3264,8 @@ void App::activate(Selection selection, bool keep_reading) {
         katakana_ = false;     // Each language and layout starts in hiragana,
         hangul_latin_ = false; // and in Hangul.
     }
-    cjk_ = std::move(cjk);
+    profile_cjk_ = std::move(cjk);
+    select_field_composer();
     settings_.active = std::move(selection);
     keymap_ = std::move(keymap);
     pending_ = settings_.active;
@@ -3287,7 +3441,8 @@ void App::reload() {
     // capture configures the helper. Pause listening, as Apply does: the
     // phrase being spoken and those already captured finish where they began.
     pause_capture();
-    cjk_ = std::move(cjk);
+    profile_cjk_ = std::move(cjk);
+    select_field_composer();
     profiles_ = std::move(candidate);
     // The edited profile may have no 한/영 key left to switch back with.
     hangul_latin_ = false;
@@ -3321,7 +3476,13 @@ void App::reload() {
         settings_.streaming_support = updated_settings.streaming_support;
         settings_.swipe_typing = updated_settings.swipe_typing;
         settings_.typing_suggestions = updated_settings.typing_suggestions;
+        if (!settings_.typing_suggestions) {
+            discard_word_learning();
+        }
         settings_.key_flicks = updated_settings.key_flicks;
+        settings_.key_flick_distance = updated_settings.key_flick_distance;
+        settings_.swipe_auto_space = updated_settings.swipe_auto_space;
+        settings_.swipe_backspace_word = updated_settings.swipe_backspace_word;
         settings_.swipe_switch = updated_settings.swipe_switch;
         settings_.haptic_sounds_switch = updated_settings.haptic_sounds_switch;
         settings_.key_flicks_switch = updated_settings.key_flicks_switch;
@@ -3378,6 +3539,9 @@ void App::reload() {
     pending_swipe_typing_ = settings_.swipe_typing;
     pending_typing_suggestions_ = settings_.typing_suggestions;
     pending_key_flicks_ = settings_.key_flicks;
+    pending_key_flick_distance_ = settings_.key_flick_distance;
+    pending_swipe_auto_space_ = settings_.swipe_auto_space;
+    pending_swipe_backspace_word_ = settings_.swipe_backspace_word;
     pending_emoji_close_on_select_ = settings_.emoji_close_on_select;
     pending_flick_only_ = settings_.flick_only;
     pending_flick_katakana_ = settings_.flick_katakana;
@@ -3513,6 +3677,7 @@ bool App::chinese_learned() const {
 // The loaded engines forget what they learned, keeping a reading kept
 // through Settings and needing no reload (R145); then the files go.
 void App::clear_chinese_learning() {
+    discard_chinese_learning();
     chinese_unsaved_ = false;
     const auto dir = chinese_learning_dir();
     if (dir.empty()) {
@@ -3561,6 +3726,7 @@ void App::post_japanese_task(std::function<void()> work, std::function<void()> d
     }
 }
 void App::take_japanese_answers() {
+    observe_composition_focus();
     for (auto& answer : japanese_worker_.take()) {
         switch (answer.kind) {
         case JapaneseWorker::Kind::Task:
@@ -3675,15 +3841,16 @@ void App::drop_live_requests() {
     japanese_worker_.drop_waiting();
     live_asked_.clear();
 }
-void App::learn_japanese() {
+void App::learn_japanese(JapaneseComposer* saved) {
     try {
-        composition_.learn(); // Nothing to learn, or nothing the converter learns.
+        (saved ? *saved : composition_).learn(); // Nothing to learn, or nothing the converter learns.
     } catch (const JapaneseComposer::Deferred&) {
         // learn() changes nothing before it calls the converter.
-        japanese_worker_.post(JapaneseWorker::Kind::Learn, japanese_copy(), [](JapaneseComposer& copy) {
-            copy.learn();
-            return true;
-        });
+        japanese_worker_.post(JapaneseWorker::Kind::Learn, saved ? std::move(*saved) : japanese_copy(),
+                              [](JapaneseComposer& copy) {
+                                  copy.learn();
+                                  return true;
+                              });
         settle_japanese();
     }
 }
@@ -3832,7 +3999,7 @@ bool App::owns_anthy() const {
 // is typed: never a password, PIN or terminal, whether the shell's hint or
 // the output's own detection says terminal, as suggestions check (R138).
 bool App::learning_allowed() const {
-    return !hint_private() && !hint_no_suggestions() && edit_keys() == EditKeys::Standard;
+    return !hint_no_suggestions() && edit_keys() == EditKeys::Standard;
 }
 void App::apply_learning() {
     if (owns_anthy() && configure_anthy({true, anthy_home()}) && !restarting_anthy()) {
@@ -3972,11 +4139,23 @@ void App::clear_learned(const std::vector<LearnedRow>& rows) {
         } else if (row.on && row.id == "chinese") {
             clear_chinese_learning();
         } else if (row.on) {
+            std::erase_if(word_learning_, [&](const PendingWordLearning& observation) {
+                if (observation.lexicon != row.id) {
+                    return false;
+                }
+                observation.receipt->invalid = true;
+                return true;
+            });
+            const auto active = profiles_.languages.find(settings_.active.language);
+            if (active != profiles_.languages.end() && active->second.swipe_lexicon == row.id) {
+                lose_word();
+            }
             learned_words(row.id).clear();
         }
     }
     update_typing_suggestions();
     if (japanese) {
+        discard_japanese_learning();
         next_words_.clear();
         japanese_choices_.clear();
         japanese_completions_.clear();
@@ -4033,7 +4212,46 @@ Rect App::learned_row_bounds(std::size_t row) const {
             grid.row_height - 8};
 }
 bool App::japanese() const {
-    return profiles_.languages.at(settings_.active.language).input_method.starts_with("japanese-");
+    return !hint_private() &&
+           profiles_.languages.at(settings_.active.language).input_method.starts_with("japanese-");
+}
+void App::enter_private_field() {
+    // Keep deliberate keys already in the queue, including a held tap.
+    // Abandon assistance before closing a view can finish any pending input.
+    output_.keep_direct_keys();
+    discard_word_learning();
+    forget_swiped_word();
+    lose_word();
+    swipe_waiting_ = false;
+    if (swipe_track_) {
+        keyboard_.cancel_pointer(swipe_track_->pointer);
+        swipe_track_.reset();
+    }
+    if (key_flick_) {
+        key_flick_->after_swipe = false;
+    }
+    if (flick_track_) {
+        keyboard_.cancel_pointer(flick_track_->pointer);
+        flick_track_.reset();
+    }
+    flick_toggle_.reset();
+    drop_held_input(true, true);
+    reading_repeat_.reset();
+    reopen_.reset();
+    reopening_.reset();
+    last_commit_.reset();
+    follow_up_.reset();
+    composition_.cancel();
+    if (profile_cjk_) {
+        profile_cjk_->cancel();
+    }
+    sync_candidates();
+    if (direct_active()) {
+        stop_direct({}, false);
+    }
+    close_dictation();
+    close_emoji();
+    stop_shortcut_run("the field changed");
 }
 void App::refresh_typing() {
     const bool ready = output_.pump();
@@ -4117,6 +4335,8 @@ void App::leave_pending_conversion() {
     dirty = true;
 }
 void App::commit_japanese() {
+    observe_composition_focus();
+    observe_japanese_learning();
     flick_toggle_.reset();
     reopen_.reset();
     const auto text = composition_.commit_text();
@@ -4124,46 +4344,47 @@ void App::commit_japanese() {
         return;
     }
     const auto reading = composition_.reopen_reading();
-    const auto typed = composition_.typed_reading();
-    const auto words = composition_.word_choices();
+    const auto context = japanese_context();
+    const auto destination = context.destination;
+    const SwipedOutput committed_destination(output_, destination, false);
+    const bool learning = learning_allowed();
+    const auto learning_generation = japanese_learning_generation_;
+    auto receipt = learning && !local_text() && text_output_ == &output_
+                       ? std::make_shared<OutputController::Receipt>()
+                       : nullptr;
+    if (receipt) {
+        receipt->destination = destination;
+    }
+    const WordOutput delivery(output_, receipt);
     if (preview_output()) {
         composition_.cancel();
         drop_live_requests();
         status_ = tr("status.preview-committed");
     } else if (const auto queued = output_.queued(); text_output_->commit_text(text)) {
-        composition_.set_learning(learning_allowed());
-        learn_japanese();
+        JapaneseLearning observation;
+        observation.context = context;
+        observation.generation = learning_generation;
+        observation.receipt = receipt;
+        observation.text = text;
+        if (learning) {
+            observation.typed = composition_.typed_reading();
+            observation.words = composition_.word_choices();
+        }
+        follow_commit(observation, queued);
+        composition_.set_learning(learning);
+        admit_japanese_learning(std::move(observation), &composition_);
         composition_.cancel();
         drop_live_requests();
         status_.clear();
-        follow_commit(text, queued);
-        follow_up_ = text;
-        // A reading with a usual conversion remembers what was chosen for
-        // it, from the live candidates as from 変換, and each word with one
-        // in it what it was converted to.
-        if (learning_allowed()) {
-            const bool listed = !japanese_preferred_.exact(typed, 1).empty();
-            if (listed) {
-                japanese_choices_.record(typed, text);
-            }
-            for (const auto& [word, form] : words) {
-                japanese_choices_.record(word, form);
-            }
-            if (listed || !words.empty()) {
-                choices_snapshot_.reset(); // The worker's copies read the new ones.
-                japanese_choices_.touch(monotonic_seconds());
-            }
-            // A conversion, from Mozc or Anthy, is offered back when its start
-            // is typed again; kana committed as typed is not.
-            if (!typed.empty() && text != typed) {
-                japanese_completions_.record(typed, text);
-                completions_snapshot_.reset();
-                japanese_completions_.touch(monotonic_seconds());
-            }
+        if (learning_generation == japanese_learning_generation_ &&
+            (local_text() || japanese_context_is(context))) {
+            follow_up_ = text;
+            follow_up_context_ = context;
         }
         // ↶ may bring a kana phrase back straight after (Gboard's 確定取り消し).
         if (japanese_typing() && !local_text()) {
-            reopen_ = Reopen{text, reading, output_.queued(), output_.failures(), output_.cancels()};
+            reopen_ = Reopen{
+                text, reading, output_.queued(), output_.failures(), output_.cancels(), destination};
         }
     } else {
         commit_failed();
@@ -4199,34 +4420,168 @@ const std::vector<std::string>& App::follow_ups() const {
     follow_ups_ = FollowUps{after, learning, std::move(result)};
     return follow_ups_->texts;
 }
+void App::observe_japanese_context() {
+    if (local_text() || (!last_commit_ && !follow_up_)) {
+        return;
+    }
+    const auto destination = output_.focus();
+    const auto matches = [&](const JapaneseContext& context) {
+        return context.destination == destination && context.field == host_.context;
+    };
+    if (last_commit_ && !matches(last_commit_->context)) {
+        last_commit_.reset();
+    }
+    if (follow_up_ && (!follow_up_context_ || !matches(*follow_up_context_))) {
+        follow_up_.reset();
+        follow_up_context_.reset();
+        follow_ups_.reset();
+        candidates_.cancel(); // A held offer belongs to the phrase's destination too.
+        sync_candidates();
+        dirty = true;
+    }
+}
 void App::type_follow_up(const std::string& text) {
+    observe_japanese_context();
+    observe_japanese_learning();
+    if (!follow_up_) {
+        return;
+    }
+    const auto context = japanese_context();
+    const SwipedOutput committed_destination(output_, context.destination, false);
+    const auto learning_generation = japanese_learning_generation_;
+    auto receipt = learning_allowed() && !local_text() && text_output_ == &output_
+                       ? std::make_shared<OutputController::Receipt>()
+                       : nullptr;
+    if (receipt) {
+        receipt->destination = context.destination;
+    }
+    const WordOutput delivery(output_, receipt);
     reopen_.reset();
     follow_up_.reset();
     if (preview_output()) {
         status_ = tr("status.preview-committed");
     } else if (const auto queued = output_.queued(); text_output_->commit_text(text)) {
-        follow_commit(text, queued);
+        JapaneseLearning observation;
+        observation.context = context;
+        observation.generation = learning_generation;
+        observation.receipt = receipt;
+        observation.text = text;
+        follow_commit(observation, queued);
+        admit_japanese_learning(std::move(observation));
         // A phrase offers what followed it in turn; punctuation ends the run.
-        if (!punctuation_only(text)) {
+        if (!punctuation_only(text) && learning_generation == japanese_learning_generation_ &&
+            (local_text() || japanese_context_is(context))) {
             follow_up_ = text;
+            follow_up_context_ = context;
         }
     } else {
         commit_failed();
     }
 }
-void App::follow_commit(const std::string& text, std::uint64_t queued_before) {
-    follow_ups_.reset(); // A new pair may change what follows a phrase.
-    // The editor's text isn't the field's, and punctuation follows anything.
-    if (local_text() || punctuation_only(text)) {
+void App::follow_commit(JapaneseLearning& learning, std::uint64_t queued_before) {
+    learning.adjacency_generation = japanese_adjacency_generation_;
+    follow_ups_.reset();
+    if (local_text() || punctuation_only(learning.text) ||
+        learning.generation != japanese_learning_generation_ || !japanese_context_is(learning.context) ||
+        !learning_allowed()) {
         last_commit_.reset();
         return;
     }
-    if (last_commit_ && last_commit_->queued == queued_before && learning_allowed()) {
-        next_words_.record(last_commit_->text, text);
-        next_words_.touch(monotonic_seconds());
-        learned_ = true;
+    if (last_commit_ && last_commit_->queued == queued_before &&
+        last_commit_->context == learning.context) {
+        learning.previous = last_commit_->text;
+        learning.previous_receipt = last_commit_->receipt;
     }
-    last_commit_ = LastCommit{text, output_.queued()};
+    last_commit_ = LastCommit{learning.text, output_.queued(), learning.context, learning.receipt};
+}
+void App::admit_japanese_learning(JapaneseLearning learning, JapaneseComposer* current) {
+    if (learning.generation != japanese_learning_generation_ || !learning_allowed() ||
+        (!local_text() && !japanese_context_is(learning.context)) ||
+        (learning.receipt && learning.receipt->invalid)) {
+        return;
+    }
+    const bool pending = (learning.receipt && learning.receipt->pending) ||
+                         (learning.previous_receipt && learning.previous_receipt->pending);
+    if (!pending) {
+        // This admission may also have confirmed older queued choices.
+        // Record them first so the newest choice remains the newest.
+        observe_japanese_learning();
+        if (learning.generation == japanese_learning_generation_ && learning_allowed() &&
+            (local_text() || japanese_context_is(learning.context))) {
+            record_japanese_learning(learning, current);
+        }
+        return;
+    }
+    if (current && current->learns_commit()) {
+        learning.composer = std::make_unique<JapaneseComposer>(japanese_copy());
+    }
+    // Every waiting observation owns a queued commit. Keep the bound even
+    // for unusual replacement TextOutputs that submit more than one entry.
+    if (japanese_learning_.size() < OutputController::capacity) {
+        japanese_learning_.push_back(std::move(learning));
+    }
+}
+void App::record_japanese_learning(JapaneseLearning& learning, JapaneseComposer* current) {
+    if (learning.adjacency_generation == japanese_adjacency_generation_ && !learning.previous.empty() &&
+        (!learning.previous_receipt || !learning.previous_receipt->invalid)) {
+        next_words_.record(learning.previous, learning.text);
+        next_words_.touch(monotonic_seconds());
+        follow_ups_.reset();
+        learned_ = true;
+        dirty = true;
+    }
+    const bool listed = !learning.typed.empty() && !japanese_preferred_.exact(learning.typed, 1).empty();
+    if (listed) {
+        japanese_choices_.record(learning.typed, learning.text);
+    }
+    for (const auto& [word, form] : learning.words) {
+        if (!listed || word != learning.typed || form != learning.text) {
+            japanese_choices_.record(word, form); // A whole-phrase choice counts only once.
+        }
+    }
+    if (listed || !learning.words.empty()) {
+        choices_snapshot_.reset();
+        japanese_choices_.touch(monotonic_seconds());
+    }
+    if (!learning.typed.empty() && learning.text != learning.typed) {
+        japanese_completions_.record(learning.typed, learning.text);
+        completions_snapshot_.reset();
+        japanese_completions_.touch(monotonic_seconds());
+    }
+    if (current) {
+        learn_japanese(current == &composition_ ? nullptr : current);
+    }
+}
+void App::observe_japanese_learning() {
+    if (japanese_learning_.empty()) {
+        return; // No focus query, scan, timer or worker task while idle.
+    }
+    const auto destination = output_.focus();
+    const bool allowed = learning_allowed() && !local_text();
+    std::vector<JapaneseLearning> confirmed;
+    for (auto it = japanese_learning_.begin(); it != japanese_learning_.end();) {
+        if (!allowed || it->generation != japanese_learning_generation_ ||
+            it->context.destination != destination || it->context.field != host_.context ||
+            (it->receipt && it->receipt->invalid)) {
+            it = japanese_learning_.erase(it);
+            continue;
+        }
+        if ((it->receipt && it->receipt->pending) ||
+            (it->previous_receipt && it->previous_receipt->pending)) {
+            ++it;
+            continue;
+        }
+        confirmed.push_back(std::move(*it));
+        it = japanese_learning_.erase(it);
+    }
+    // Engine work can take ready worker answers in synchronous tests. Keep
+    // no queue iterator across it, because those answers may accept new input.
+    for (auto& learning : confirmed) {
+        if (learning.generation == japanese_learning_generation_ && learning_allowed() &&
+            !local_text() && japanese_context_is(learning.context)) {
+            record_japanese_learning(learning, learning.composer.get());
+        }
+    }
 }
 void App::tick_next_words() {
     // Written a little after the last change, not at every commit.
@@ -4466,13 +4821,20 @@ void App::update_output_status() {
             return;
         }
         swipe_notice_ = false;
-        status_ = tr(*status);
-        dirty = true;
+        if (status->key.empty() && passing_status_ && status_ == passing_status_->first) {
+            return; // An empty queue must not erase a refusal before it can be read.
+        }
+        if (status->key == "output.input-not-sent" && !output_.retry_available()) {
+            show_passing_status(tr(*status));
+        } else {
+            status_ = tr(*status);
+            dirty = true;
+        }
     }
 }
 bool App::retry_output() {
     if (direct_) {
-        direct_window_ = output_.focused_window(); // The user chose where the rest goes.
+        direct_destination_ = output_.focus(); // The user chose where the rest goes.
     }
     const bool accepted = output_.retry();
     update_output_status();
@@ -4556,22 +4918,71 @@ void App::choose_cjk(int index) {
         commit_cjk();
     }
 }
+void App::observe_chinese_learning() {
+    if (chinese_learning_.empty()) {
+        return; // No focus queries, engine calls or allocations while idle.
+    }
+    const auto destination = output_.focus();
+    const bool allowed = learning_allowed() && !local_text();
+    for (auto it = chinese_learning_.begin(); it != chinese_learning_.end();) {
+        if (!allowed || it->generation != chinese_learning_generation_ ||
+            it->destination != destination || it->field != host_.context || it->receipt->invalid) {
+            it = chinese_learning_.erase(it);
+        } else if (it->receipt->pending) {
+            ++it;
+        } else {
+            // Detach before the engine call; its single-use action owns the
+            // selected conversion independently of the composer's next reading.
+            auto choice = std::move(it->choice);
+            it = chinese_learning_.erase(it);
+            chinese_unsaved_ |= choice->confirm();
+        }
+    }
+}
 void App::commit_cjk() {
+    observe_composition_focus();
+    observe_chinese_learning();
     if (!cjk_ || cjk_->empty()) {
         return;
     }
     const auto text = cjk_->text();
+    const auto destination = composition_focus_ ? *composition_focus_ : output_.focus();
+    const SwipedOutput committed_destination(output_, destination, false);
     const auto table_delivery = begin_table_delivery();
     if (text.empty()) {
         status_ = tr(no_reading_status); // It stays to be corrected, and the key is refused.
         return;
     }
+    const bool learn = !preview_output() && learning_allowed();
+    const auto field = host_.context;
+    const auto generation = chinese_learning_generation_;
+    auto receipt = learn && !local_text() && text_output_ == &output_
+                       ? std::make_shared<OutputController::Receipt>()
+                       : nullptr;
+    if (receipt) {
+        receipt->destination = destination;
+    }
+    const WordOutput delivery(output_, receipt);
     // In dictation mode the editor takes the text, even in a preview.
-    if (!text.empty() && (preview_output() || text_output_->commit_text(text))) {
-        // A preview's text goes nowhere, so nothing is learned from it.
-        const bool learn = !preview_output() && learning_allowed();
-        cjk_->committed(learn);
-        chinese_unsaved_ |= learn && cjk_->chinese();
+    if (preview_output() || text_output_->commit_text(text)) {
+        // Admission can consume an older acknowledgement. Learn that choice
+        // first so the newly confirmed pick remains the most recent one.
+        observe_chinese_learning();
+        if (learn && learning_allowed() && generation == chinese_learning_generation_ &&
+            (local_text() || (destination == output_.focus() && field == host_.context)) &&
+            (!receipt || !receipt->invalid)) {
+            if (!receipt || !receipt->pending) {
+                cjk_->committed(true); // Preserve synchronous and older-module behavior.
+                chinese_unsaved_ |= cjk_->chinese();
+            } else if (chinese_learning_.size() < OutputController::capacity) {
+                // Admission transferred text ownership. Only now may the
+                // adapter detach its selected context and start a fresh one.
+                if (auto choice = cjk_->snapshot_learning()) {
+                    chinese_learning_.push_back(
+                        {destination, field, generation, receipt, std::move(choice)});
+                }
+            }
+        }
         cjk_->cancel();
         finish_table_delivery(table_delivery, text);
         status_.clear();
@@ -4581,10 +4992,13 @@ void App::commit_cjk() {
     }
 }
 void App::send_finished_syllables() {
+    observe_composition_focus();
     const auto text = cjk_->finished();
     if (text.empty()) {
         return;
     }
+    const SwipedOutput committed_destination(
+        output_, composition_focus_ ? *composition_focus_ : output_.focus(), false);
     const auto table_delivery = begin_table_delivery();
     // Refused, it stays ahead of the open syllable, to go with the next commit.
     if (preview_output() || text_output_->commit_text(text)) {
@@ -4860,12 +5274,75 @@ void App::pick_earlier_candidate(int index) {
     // What was typed after the phrase stays composing once it is committed;
     // a refused commit keeps everything as it was.
     auto rest = composition_;
+    const auto destination = output_.focus();
     composition_.adopt(std::move(*phrase));
     commit_japanese();
-    composition_.adopt(composition_.empty() ? std::move(rest) : before);
+    if (local_text() || output_.focus() == destination) {
+        composition_.adopt(composition_.empty() ? std::move(rest) : before);
+    } else {
+        composition_.cancel(); // A remainder still belongs to the original destination.
+    }
 }
 bool App::composing_text() const {
     return !composition_.empty() || (cjk_ && !cjk_->empty());
+}
+void App::observe_composition_focus(bool beginning) {
+    if (local_text()) {
+        composition_focus_.reset(); // The editor owns its reading independently of desktop focus.
+        return;
+    }
+    const bool active = composing_text() || keymap_->composing() || japanese_wait_ || flick_track_ ||
+                        reading_repeat_ || ((japanese() || cjk_) && key_flick_) ||
+                        (cjk_ && (swipe_track_ || swipe_waiting_));
+    if (!active && !beginning) {
+        return; // Idle frames and ordinary pointer moves need no focus query.
+    }
+    const auto focus = output_.focus();
+    if (!active || !composition_focus_ || *composition_focus_ == focus) {
+        composition_focus_ = focus;
+        return;
+    }
+    composition_focus_ = focus;
+    // Only unfinished input belongs to the old destination. Text already
+    // admitted to OutputController keeps its own delivery and retry ownership.
+    keymap_->cancel_compose();
+    composition_.cancel();
+    if (cjk_) {
+        cjk_->cancel();
+    }
+    drop_held_input(true, false);
+    drop_live_requests();
+    const auto drop_pointer = [&](unsigned pointer) {
+        keyboard_.cancel_pointer(pointer);
+        held_keys_.erase(pointer);
+        hold_laser(pointer, false);
+    };
+    if (flick_track_) {
+        drop_pointer(flick_track_->pointer);
+        flick_track_.reset();
+    }
+    if ((japanese() || cjk_) && key_flick_) {
+        drop_pointer(key_flick_->pointer);
+        key_flick_.reset();
+    }
+    if (cjk_ && swipe_track_) {
+        drop_pointer(swipe_track_->pointer);
+        swipe_track_.reset();
+    }
+    if (cjk_ && swipe_waiting_) {
+        swipe_waiting_ = false;
+        ++swipe_request_;
+        status_ = tr("status.swipe-focus-moved");
+    }
+    if (reading_repeat_) {
+        drop_pointer(reading_repeat_->pointer);
+        reading_repeat_.reset();
+    }
+    flick_toggle_.reset();
+    candidates_.cancel();
+    after_digit_ = false;
+    sync_candidates();
+    dirty = true;
 }
 bool App::commit_composition() {
     if (!composing_text()) {
@@ -5224,7 +5701,13 @@ void App::apply_settings() {
     settings_.streaming_support = pending_streaming_support_ && pending_replace_native_keyboard_;
     settings_.swipe_typing = pending_swipe_typing_;
     settings_.typing_suggestions = pending_typing_suggestions_;
+    if (!settings_.typing_suggestions) {
+        discard_word_learning();
+    }
     settings_.key_flicks = pending_key_flicks_;
+    settings_.key_flick_distance = pending_key_flick_distance_;
+    settings_.swipe_auto_space = pending_swipe_auto_space_;
+    settings_.swipe_backspace_word = pending_swipe_backspace_word_;
     settings_.emoji_close_on_select = pending_emoji_close_on_select_;
     settings_.flick_only = pending_flick_only_;
     settings_.flick_katakana = pending_flick_katakana_;
@@ -5598,6 +6081,15 @@ void App::action(const ControlAction& command) {
     } else if (kind == ControlKind::KeyFlicks) {
         pending_key_flicks_ = !pending_key_flicks_;
         update_settings_ui();
+    } else if (kind == ControlKind::ChooseKeyFlickDistance) {
+        pending_key_flick_distance_ = key_flick_distance_value(command.value);
+        update_settings_ui();
+    } else if (kind == ControlKind::SwipeAutoSpace) {
+        pending_swipe_auto_space_ = !pending_swipe_auto_space_;
+        update_settings_ui();
+    } else if (kind == ControlKind::SwipeBackspaceWord) {
+        pending_swipe_backspace_word_ = !pending_swipe_backspace_word_;
+        update_settings_ui();
     } else if (kind == ControlKind::SwipeTyping && pending_can_swipe()) {
         pending_swipe_typing_ = !pending_swipe_typing_;
         update_settings_ui();
@@ -5775,6 +6267,10 @@ bool App::japanese_typing() const {
                           (flick_mode() == FlickMode::Latin && has_mode_key() && !composition_.empty()));
 }
 App::FlickMode App::flick_mode() const {
+    // The flick layout has a direct-key page for fields without conversion.
+    if (hint_private() && !profiles_.layouts.at(settings_.active.layout).latin_layout.empty()) {
+        return FlickMode::Latin;
+    }
     // The kana grid, unless the mode key moved to English or digits.
     if (!japanese() || !japanese_latin_) {
         return FlickMode::Kana;
@@ -5835,9 +6331,13 @@ bool App::flick_down(unsigned pointer, const Key& key, double x, double y, doubl
         !language.flick.contains(key.action)) {
         return false;
     }
+    if (hint_private() && (key.action == flick_mode_slot || key.action == flick_undo_slot ||
+                           key.action == flick_script_slot)) {
+        return false;
+    }
     // A kana grid shown in Latin mode (without an English page) composes
     // again when pressed; the mode key keeps the mode it changes.
-    if (key.action != flick_mode_slot && flick_mode() != FlickMode::Digits) {
+    if (!hint_private() && key.action != flick_mode_slot && flick_mode() != FlickMode::Digits) {
         japanese_latin_ = false;
     }
     // A local press shows the key and owns the pointer; nothing is sent.
@@ -5906,6 +6406,14 @@ void App::finish_flick() {
     const auto& key = flick_keys().at(track.slot);
     bool cycles = false;
     const auto text = flick_text(track, &cycles);
+    if (hint_private()) {
+        // A custom flick grid can lack a direct-key page. Send its selected glyph once.
+        if (!text.empty() && !preview_output() &&
+            !(output_.admit(true) && text_output_->commit_key_text(flick_kana(text)))) {
+            text_refused();
+        }
+        return;
+    }
     try {
         if (track.slot == flick_script_slot) {
             // A switch: a press, whichever way it moves, turns the kana typed
@@ -5981,6 +6489,25 @@ bool one_backspace_each(const std::string& text) {
     return std::all_of(attributes.begin(), attributes.end(),
                        [](const PangoLogAttr& attribute) { return attribute.is_cursor_position; });
 }
+bool one_backspace_at_tail(const std::string& text) {
+    if (text.empty()) {
+        return true;
+    }
+    const auto end = text.c_str() + text.size();
+    const auto last = g_utf8_find_prev_char(text.c_str(), end);
+    const auto previous = g_utf8_find_prev_char(text.c_str(), last);
+    // Ordinary ASCII typing needs neither segmentation nor an allocation.
+    // A preceding Unicode character can be a grapheme prepend, so check it.
+    if (static_cast<unsigned char>(*last) >= 0x20 && static_cast<unsigned char>(*last) < 0x7f &&
+        (!previous || static_cast<unsigned char>(*previous) < 0x80)) {
+        return true;
+    }
+    const auto count = static_cast<std::size_t>(g_utf8_strlen(text.c_str(), -1));
+    std::vector<PangoLogAttr> attributes(count + 1);
+    pango_get_log_attrs(text.c_str(), static_cast<int>(text.size()), -1, pango_language_get_default(),
+                        attributes.data(), static_cast<int>(attributes.size()));
+    return attributes[count - 1].is_cursor_position && attributes[count].is_cursor_position;
+}
 constexpr const char* reopen_typing_status = "status.reopen-typing"; // a key, compared as shown
 } // namespace
 bool App::undo_held(unsigned pointer) const {
@@ -6029,7 +6556,8 @@ void App::reopen_phrase() {
     // 確定取り消し: the phrase just committed leaves the field and is a
     // reading again. Only straight after the commit, while the field and
     // its cursor can only be where it left them.
-    if (!reopen_ || local_text() || preview_output() || !output_.enabled() || target_missing()) {
+    if (!reopen_ || local_text() || preview_output() || !output_.enabled() || target_missing() ||
+        output_.focus() != reopen_->destination) {
         reopen_.reset();
         return;
     }
@@ -6065,7 +6593,9 @@ void App::reopen_phrase() {
     // letting go of the mic later would commit the reading coming back.
     emoji_key_pointer_.reset();
     dictation_key_pointer_.reset();
-    reopening_ = Reopening{phrase.reading, output_.completed() + count, output_.failures()};
+    reopening_ = Reopening{phrase.reading, output_.completed() + count, output_.failures(),
+                           output_.cancels(), phrase.destination};
+    const SwipedOutput destination(output_, phrase.destination);
     for (std::size_t i = 0; i < count; ++i) {
         output_.tap({KEY_BACKSPACE}); // One entry each.
     }
@@ -6097,7 +6627,8 @@ void App::finish_reopen() {
     if (!reopening_) {
         return;
     }
-    if (output_.failures() != reopening_->failures) {
+    if (output_.failures() != reopening_->failures || output_.cancels() != reopening_->cancels ||
+        output_.focus() != reopening_->destination) {
         reopening_.reset();
     } else if (output_.completed() >= reopening_->completed) {
         composition_.kana(reopening_->reading);
@@ -6169,9 +6700,9 @@ bool App::pending_can_suggest() const {
                        });
 }
 bool App::suggesting() const {
-    return settings_.typing_suggestions && suggestions_supported(settings_.active.language) &&
-           !dictation_open_ && !field_ && !emoji_open_ && !settings_open_ && !hint_private() &&
-           !hint_no_suggestions() && edit_keys() == EditKeys::Standard &&
+    return !hint_no_suggestions() && settings_.typing_suggestions &&
+           suggestions_supported(settings_.active.language) && !dictation_open_ && !field_ &&
+           !emoji_open_ && !settings_open_ && edit_keys() == EditKeys::Standard &&
            (sink_on() || output_.edit_keys_known());
 }
 void App::load_word_list(double now) {
@@ -6241,7 +6772,110 @@ LearnedWords& App::learned_words(const std::string& lexicon) {
     }
     return found->second;
 }
-void App::track_typed(const std::string& text) {
+void App::adopt_word_focus(OutputFocus destination) {
+    if (!local_text() && destination != OutputFocus{word_window_, word_focus_}) {
+        lose_word();
+        word_window_ = destination.window;
+        word_focus_ = destination.serial;
+    }
+}
+namespace {
+bool receipt_invalid(const std::shared_ptr<OutputController::Receipt>& receipt) {
+    for (auto part = receipt; part; part = part->prefix) {
+        if (part->invalid) {
+            return true;
+        }
+    }
+    return false;
+}
+bool receipt_waiting(const std::shared_ptr<OutputController::Receipt>& receipt) {
+    for (auto part = receipt; part; part = part->prefix) {
+        if (part->pending) {
+            return true;
+        }
+    }
+    return false;
+}
+void trim_receipt(const std::shared_ptr<OutputController::Receipt>& receipt) {
+    if (!receipt || !receipt->prefix) {
+        return;
+    }
+    trim_receipt(receipt->prefix);
+    receipt->invalid |= receipt->prefix->invalid;
+    if (!receipt->prefix->pending && !receipt->prefix->prefix) {
+        receipt->prefix.reset();
+    }
+}
+} // namespace
+std::shared_ptr<OutputController::Receipt> App::begin_word_delivery(OutputFocus destination) {
+    observe_word_delivery();
+    adopt_word_focus(destination);
+    if (local_text() || preview_output() || !suggesting() || !learning_allowed()) {
+        word_unconfirmed_ = true;
+        word_delivery_.reset();
+        word_prefix_delivery_.reset();
+        return {};
+    }
+    if (output_.repeat_precedes_edit(typed_repeat_order_)) {
+        lose_word();
+    }
+    if (!word_delivery_) {
+        word_delivery_ = std::make_shared<OutputController::Receipt>();
+        word_delivery_->destination = destination;
+        if (word_prefix_delivery_ && receipt_waiting(word_prefix_delivery_)) {
+            word_delivery_->prefix = word_prefix_delivery_;
+        }
+        word_prefix_delivery_.reset();
+    }
+    return word_delivery_;
+}
+void App::record_word(const std::string& lexicon, const std::string& word) {
+    auto& learned = learned_words(lexicon);
+    learned.record(word);
+    learned.touch(monotonic_seconds());
+}
+void App::observe_word_delivery() {
+    // No idle worker or polling source: only the existing output tick and a
+    // new deliberate edit observe these bounded receipts.
+    if (word_learning_.empty() &&
+        (!word_delivery_ || (!word_delivery_->invalid && !word_delivery_->prefix)) &&
+        (!word_prefix_delivery_ ||
+         (!word_prefix_delivery_->invalid && !word_prefix_delivery_->prefix))) {
+        return;
+    }
+    trim_receipt(word_delivery_);
+    trim_receipt(word_prefix_delivery_);
+    const bool allowed = word_learning_.empty() || (settings_.typing_suggestions && learning_allowed());
+    std::erase_if(word_learning_, [&](const PendingWordLearning& observation) {
+        const auto& receipt = observation.receipt;
+        trim_receipt(receipt);
+        if (!allowed || output_.focus() != receipt->destination || receipt_invalid(receipt)) {
+            return true;
+        }
+        if (receipt_waiting(receipt)) {
+            return false;
+        }
+        record_word(observation.lexicon, observation.word);
+        return true;
+    });
+    if ((word_delivery_ && receipt_invalid(word_delivery_)) ||
+        (word_prefix_delivery_ && receipt_invalid(word_prefix_delivery_))) {
+        lose_word(); // A later delimiter cannot certify a discarded prefix.
+    }
+}
+void App::track_typed(const std::string& text, OutputFocus destination) {
+    if (word_delivery_ && receipt_invalid(word_delivery_)) {
+        observe_word_delivery();
+        return;
+    }
+    adopt_word_focus(destination);
+    if (hint_private()) {
+        return;
+    }
+    if (!local_text() && output_.repeat_precedes_edit(typed_repeat_order_)) {
+        lose_word();
+    }
+    typed_repeat_order_ = output_.repeats_queued();
     typed_since_tick_ = true;
     for (const char* p = text.c_str(); *p; p = g_utf8_next_char(p)) {
         const auto character = g_utf8_get_char(p);
@@ -6254,6 +6888,7 @@ void App::track_typed(const std::string& text) {
                 learn_word(word, end);
             }
             end_word(true);
+            word_unconfirmed_ = false;
         } else if (character < 0x80 &&
                    punctuation.find(static_cast<char>(character)) != std::string_view::npos) {
             // Punctuation ends a word too, but a password can end so, with
@@ -6278,12 +6913,26 @@ void App::track_typed(const std::string& text) {
     }
     update_typing_suggestions();
 }
-void App::track_backspace() {
+void App::track_backspace(OutputFocus destination) {
+    adopt_word_focus(destination);
+    if (hint_private()) {
+        return;
+    }
+    if (!local_text() && output_.repeat_precedes_edit(typed_repeat_order_)) {
+        lose_word();
+    }
+    typed_repeat_order_ = output_.repeats_queued();
     typed_since_tick_ = true;
     pending_word_.reset(); // Its punctuation may be what goes.
     // Past what the keys typed, the text is the field's own: typing goes on
     // at a word's start, as after an arrow.
     if (!typed_text_.empty()) {
+        if (!local_text() && !one_backspace_at_tail(typed_text_)) {
+            // Fields may erase a grapheme or a code point. Without knowing
+            // which, the remaining prefix cannot safely suggest or learn.
+            lose_word();
+            return;
+        }
         typed_text_.erase(static_cast<std::size_t>(
             g_utf8_find_prev_char(typed_text_.c_str(), typed_text_.c_str() + typed_text_.size()) -
             typed_text_.c_str()));
@@ -6338,28 +6987,68 @@ void App::learn_word(const std::string& word, std::size_t end) {
     if (word.empty() || !suggesting() || !learning_allowed() || language == profiles_.languages.end()) {
         return;
     }
+    if (word_unconfirmed_) {
+        // Its visible suggestions may still be useful once the target becomes
+        // known, but a receipt for only the new suffix cannot prove the prefix.
+        word_prefix_delivery_ = std::move(word_delivery_);
+        return;
+    }
     // Each word typed counts once: one stepped back into with Backspace and
     // finished again where it ended, or a pick and then its space, did.
     if (counted_ && counted_->first == end && counted_->second == word) {
         return;
     }
     counted_ = {end, word};
-    auto& learned = learned_words(language->second.swipe_lexicon);
-    learned.record(word);
-    learned.touch(monotonic_seconds());
+    if (!word_delivery_ || receipt_invalid(word_delivery_)) {
+        return;
+    }
+    if (receipt_waiting(word_delivery_)) {
+        // Every waiting word owns at least one pending output entry. The
+        // queue bounds the ledger; refuse extra observations conservatively.
+        if (word_learning_.size() < OutputController::capacity) {
+            word_learning_.push_back({language->second.swipe_lexicon, word, word_delivery_});
+        }
+    } else {
+        record_word(language->second.swipe_lexicon, word);
+    }
+    // Freeze this word's receipt. A failure in a later word cannot revoke
+    // an earlier acknowledged word. A shared entry such as " hello" remains
+    // a dependency until its result establishes both the space and letters.
+    word_prefix_delivery_ = std::move(word_delivery_);
 }
 void App::lose_word() {
-    word_pointer_.reset();
+    word_unconfirmed_ = false;
+    word_delivery_.reset();
+    word_prefix_delivery_.reset();
     pending_word_.reset();
     counted_.reset();
     typed_text_.clear();
+    typed_repeat_order_ = output_.repeats_queued();
+    // The cursor may have moved: a typed character is no longer known to be
+    // before it. A swiped word keeps its own rules.
+    if (swipe_space_ == SwipeSpace::Typed) {
+        swipe_space_ = SwipeSpace::None;
+    }
     update_typing_suggestions();
+}
+void App::discard_word_learning() {
+    for (auto& observation : word_learning_) {
+        observation.receipt->invalid = true;
+    }
+    word_learning_.clear();
+    if (word_delivery_) {
+        word_delivery_->invalid = true;
+    }
+    if (word_prefix_delivery_) {
+        word_prefix_delivery_->invalid = true;
+    }
 }
 void App::update_typing_suggestions() {
     std::vector<std::string> suggestions;
     const auto language = profiles_.languages.find(settings_.active.language);
     const auto word = current_word();
-    if (word_list_ && !word.empty() && swipe_candidates_.empty() && suggesting() &&
+    if ((local_text() || output_.focus() == OutputFocus{word_window_, word_focus_}) && word_list_ &&
+        !word.empty() && swipe_candidates_.empty() && suggesting() &&
         language != profiles_.languages.end()) {
         suggestions = complete_word(*word_list_, learned_words(language->second.swipe_lexicon), word,
                                     typing_suggestion_count);
@@ -6370,7 +7059,13 @@ void App::update_typing_suggestions() {
     }
 }
 void App::choose_typing_suggestion(int index) {
+    retire_swipe_on_repeat();
     if (index < 0 || index >= static_cast<int>(typing_suggestions_.size()) || !suggesting()) {
+        return;
+    }
+    const OutputFocus destination{word_window_, word_focus_};
+    if (!local_text() && output_.focus() != destination) {
+        lose_word();
         return;
     }
     const auto word = typing_suggestions_[static_cast<std::size_t>(index)];
@@ -6383,15 +7078,36 @@ void App::choose_typing_suggestion(int index) {
     // typed is deleted, so a wrong guess about the field changes nothing.
     const auto rest = word.substr(typed.size());
     const auto text = rest + (hint_no_autospace() ? "" : " ");
-    if (!preview_output() && !(output_.admit(true) && text_output_->commit_text(text))) {
-        text_refused();
-        return;
+    if (!preview_output()) {
+        const auto failures = output_.failures();
+        if (!output_.admit(true)) {
+            text_refused();
+            return;
+        }
+        // Admission may drain earlier text and observe a different destination.
+        if (!local_text() && (output_.focus() != destination || output_.failures() != failures)) {
+            lose_word();
+            return;
+        }
+        const WordOutput word_output(output_, begin_word_delivery(destination));
+        if (current_word() != typed) {
+            return; // Admission discarded the prefix on which this pick depended.
+        }
+        if (!text_output_->commit_completion_text(text, destination, !hint_no_autospace())) {
+            text_refused();
+            return;
+        }
     }
     status_.clear();
     // A pick counts as a use even without the space.
     typed_text_ += rest;
     end_word(true);
     typed_text_ += text.substr(rest.size());
+    if (text.ends_with(' ')) {
+        word_unconfirmed_ = false;
+    }
+    // It types its own space; where it types none, the field wants none.
+    swipe_space_ = SwipeSpace::None;
     update_typing_suggestions();
 }
 bool App::swipe_known(const std::string& language) const {
@@ -6576,6 +7292,9 @@ bool App::swipe_up(unsigned pointer, double x, double y) {
         swipe_caps_ =
             keyboard_.caps() || keyboard_.locked(KEY_LEFTSHIFT) || keyboard_.locked(KEY_RIGHTSHIFT);
         swipe_->decode(++swipe_request_, std::move(track.points));
+        swipe_pointer_ = pointer;
+        // Where it was swiped: the word goes only there (apply_swipe).
+        swipe_decode_target_ = output_.focus();
         swipe_waiting_ = true;
         swipe_detached_ = false;
     }
@@ -6648,7 +7367,7 @@ bool App::key_flick_composes(const Key& key, const std::set<int>& modifiers) {
            !punctuation_key(key, modifiers);
 }
 bool App::key_flick_down(unsigned pointer, const Key& key, double x, double y, double now,
-                         const std::set<int>& modifiers) {
+                         const std::set<int>& modifiers, bool after_swipe) {
     if ((!backend_ready_ && !local_text()) || keyboard_.pointer_pressed(pointer) || key_flick_) {
         return false;
     }
@@ -6674,11 +7393,23 @@ bool App::key_flick_down(unsigned pointer, const Key& key, double x, double y, d
     track.modifiers = modifiers;
     track.symbol = keymap_->symbol(key, modifiers, keyboard_.caps(), keyboard_.num());
     track.shifts = shifts;
+    track.after_swipe = after_swipe;
     // A local press shows the key and owns the pointer; nothing is typed until release.
     if (!keyboard_.down(pointer, key, now, true, 0)) {
         return false;
     }
-    track.y = renderer.layout_point(geometry(), x, y).second;
+    const auto view = geometry();
+    track.y = renderer.layout_point(view, x, y).second;
+    // In the key's own heights, so a taller key, as on the flick page, takes
+    // a longer pull; both are layout units. A laser past the case's foot
+    // leaves the keyboard and cancels the press, so a pull that would end
+    // there ends a little above it instead, as from the bottom letter row at
+    // 2.0x; never shorter than Japanese flicks' distance.
+    const auto bounds = panel_case_bounds(view);
+    const double foot = renderer.layout_point(view, x, bounds.y + bounds.height).second;
+    constexpr double foot_margin = 8;
+    track.distance = std::max(flick_distance, std::min(key.bounds.height * settings_.key_flick_distance,
+                                                       foot - foot_margin - track.y));
     key_flick_ = std::move(track);
     dirty = true;
     return true;
@@ -6689,7 +7420,7 @@ bool App::key_flick_move(double x, double y) {
         return false;
     }
     const double pull = std::clamp(
-        (renderer.layout_point(geometry(), x, y).second - track.y) / flick_distance, 0.0, 1.0);
+        (renderer.layout_point(geometry(), x, y).second - track.y) / track.distance, 0.0, 1.0);
     if (pull != track.pull) {
         track.pull = pull;
         dirty = true;
@@ -6748,20 +7479,39 @@ void App::finish_key_flick() {
             const auto symbol =
                 track.flicked ? keymap_->symbol(*key, shift, false, keyboard_.num()) : track.symbol;
             const auto text = keymap_->compose(symbol);
+            // The space goes on its own, as from a press: a character
+            // Gamescope types through a temporary keymap stays one character.
+            const bool spaced = space_after_swipe(track.after_swipe, text);
+            if (spaced && !room_for_space(text)) {
+                swipe_space_ = SwipeSpace::Swiped; // neither went: the next try takes the space
+                return;
+            }
             after_digit_ = text.size() == 1 && g_ascii_isdigit(text[0]);
+            const auto typing_target = output_.focus();
+            const WordOutput word_output(output_, begin_word_delivery(typing_target));
             if (preview_input() && !field_typing()) {
                 status_.clear();
             } else if (!text.empty() && text_output_ == &output_) {
                 // As a press types it, so text the field refuses waits for
                 // Enter's retry; let go at once, it never repeats.
-                output_.text_press(track.pointer, text, monotonic_seconds());
+                if (spaced) {
+                    output_.spaced_text(text, track.pointer, monotonic_seconds(), swipe_target_);
+                } else {
+                    output_.text_press(track.pointer, text, monotonic_seconds());
+                }
                 output_.release(track.pointer);
                 update_output_status();
-            } else if (!text.empty() && !text_output_->commit_text(text)) {
+            } else if (!text.empty() &&
+                       !(spaced ? text_output_->spaced_text(text, {}, monotonic_seconds(), swipe_target_)
+                                : text_output_->commit_key_text(text))) {
                 text_refused();
             }
-            track_typed(text);
-            word_pointer_ = track.pointer;
+            track_typed(spaced ? " " + text : text, typing_target);
+            if (!text.empty() || !keymap_->composing()) {
+                set_swipe_space(typed_space(text), typing_target);
+            } else if (track.after_swipe) {
+                swipe_space_ = SwipeSpace::Swiped; // a dead key: the next letter starts the word
+            }
             if (keymap_->composing()) {
                 status_ = tr("status.accent-pending");
             }
@@ -6803,13 +7553,30 @@ void App::type_swipe_tap(const SwipeTrack& track) {
         }
     }
     if (!composed) {
+        // A letter tapped right after a swiped word starts the next word,
+        // with Swipe auto-space; without it, it lengthens the swiped one.
         const auto text = keymap_->compose(track.symbol);
-        if (!text.empty() && !preview_output() && !text_output_->commit_text(text)) {
-            text_refused();
+        // The space goes on its own: a letter Gamescope types through a
+        // temporary keymap stays one character, as without the space.
+        const bool spaced = space_after_swipe(swipe_space_ == SwipeSpace::Swiped, text);
+        if (spaced && !room_for_space(text)) {
+            // Neither goes; the swiped word's space stays for the next try.
+        } else {
+            const auto typing_target = output_.focus();
+            const WordOutput word_output(output_, begin_word_delivery(typing_target));
+            if (!text.empty() && !preview_output() &&
+                !(spaced ? text_output_->spaced_text(text, {}, monotonic_seconds(), swipe_target_)
+                         : text_output_->commit_key_text(text))) {
+                // Nothing went: the keys typed nothing, and the swiped word's
+                // space, if any, stays for what goes next.
+                text_refused();
+            } else {
+                track_typed(spaced ? " " + text : text, typing_target);
+                if (!text.empty() || !keymap_->composing()) {
+                    set_swipe_space(typed_space(text), typing_target);
+                }
+            }
         }
-        track_typed(text);
-        word_pointer_ = track.pointer;
-        swipe_space_ = false;
     }
     if (dictation_open_) {
         editor_goal_x_.reset();
@@ -6864,6 +7631,16 @@ void App::apply_swipe(const SwipeService::Result& result) {
         status_ = tr("status.swipe-no-match");
         return;
     }
+    if (!local_text() && hint_private()) {
+        return; // The field turned password or PIN while it decoded: none of it goes (R451).
+    }
+    if (!local_text() && output_.focus() != swipe_decode_target_) {
+        // Another window, or SteamOS Desktop window, took the keys while it
+        // decoded: the word belongs to the one it was swiped for. Pinyin too: a
+        // longer reading can send its finished syllables at once.
+        status_ = tr("status.swipe-focus-moved");
+        return;
+    }
     if (cjk_) {
         // The decoded Pinyin joins the composition; its own candidate row then
         // offers the characters. Separators only matter after a syllable. A
@@ -6885,6 +7662,7 @@ void App::apply_swipe(const SwipeService::Result& result) {
             status_ = tr(error);
             return;
         }
+        const SwipedOutput swiped(output_, swipe_decode_target_);
         send_finished_syllables(); // A long reading's front.
         status_.clear();
         reading_replaces_selection(was_open);
@@ -6942,13 +7720,28 @@ void App::apply_swipe(const SwipeService::Result& result) {
     // A selection goes, so the word follows what comes before it.
     const auto start = editor_.selection().first;
     // In a shortcut editor field, after a character other than a space.
-    const bool spaced = field_typing()
-                            ? field_->cursor > 0 && !g_ascii_isspace(field_->text[field_->cursor - 1])
-                        : dictation_open_ ? start > 0 && !g_ascii_isspace(editor_.text()[start - 1])
-                                          : swipe_space_ && !hint_no_autospace();
+    const bool spaced =
+        field_typing()    ? field_->cursor > 0 && !g_ascii_isspace(field_->text[field_->cursor - 1])
+        : dictation_open_ ? start > 0 && !g_ascii_isspace(editor_.text()[start - 1])
+                          : (swipe_space_ == SwipeSpace::Swiped ||
+                             (swipe_space_ == SwipeSpace::Typed && settings_.swipe_auto_space)) &&
+                                swiped_here() && !hint_no_autospace();
     const auto text = (spaced ? " " : "") + swipe_candidates_.front();
-    if (!preview_output() &&
-        !((local_text() || output_.admit(true)) && text_output_->commit_text(text))) {
+    if (!preview_output() && !local_text() && !output_.admit(true)) {
+        text_refused();
+        swipe_candidates_.clear();
+        return;
+    }
+    // Admission may have drained the preceding entry and changed focus.
+    if (!local_text() && output_.focus() != swipe_decode_target_) {
+        status_ = tr("status.swipe-focus-moved");
+        swipe_candidates_.clear();
+        return;
+    }
+    const auto failures = output_.failures();
+    const SwipedOutput swiped(output_, swipe_decode_target_);
+    const WordOutput word_output(output_, begin_word_delivery(swipe_decode_target_));
+    if (!preview_output() && !text_output_->commit_swipe_text(text, spaced)) {
         text_refused();
         swipe_candidates_.clear();
         return;
@@ -6959,11 +7752,17 @@ void App::apply_swipe(const SwipeService::Result& result) {
         follow_cursor();
     }
     swipe_committed_ = swipe_candidates_.front();
-    swipe_failures_ = output_.failures();
-    swipe_space_ = true;
+    swipe_failures_ = failures;
+    // The word's window, for its alternatives and deletion, whatever its
+    // space (R455). Fields that take no automatic space, as a terminal,
+    // keep none for the next word, so nothing keeps the laser watched for it
+    // (R446).
+    swipe_target_ = swipe_decode_target_;
+    swipe_repeat_order_ = output_.repeats_queued();
+    swipe_space_ = local_text() || !hint_no_autospace() ? SwipeSpace::Swiped : SwipeSpace::None;
     // The swiped word is typed text too: letters tapped after it lengthen
     // it, and its space ends the word before it.
-    track_typed(text);
+    track_typed(text, swipe_decode_target_);
     if (hint_no_suggestions()) {
         swipe_candidates_.clear(); // a terminal or password field gets no alternatives
     }
@@ -6984,11 +7783,23 @@ void App::choose_swipe(int index) {
     // discover that one failed, and it then clears the failure for new input.
     const bool admitted = preview_input() || local_text() || output_.admit(true);
     forget_failed_swipe();
+    if (!swiped_here() || hint_private()) {
+        // Another window has the keys, the word isn't before its cursor, or
+        // the field takes no swipes now, as a password field.
+        discard_swipe();
+        return;
+    }
     if (index < 0 || index >= static_cast<int>(swipe_candidates_.size()) || index == swipe_selected_) {
         return;
     }
     // A copy: refusing below clears the alternatives.
     const std::string word = swipe_candidates_[static_cast<std::size_t>(index)];
+    if (!local_text() && !one_backspace_each(swipe_committed_)) {
+        // Receivers disagree on combining marks: a code-point count can erase
+        // text before the word. Keep it intact rather than guess a replacement.
+        discard_swipe();
+        return;
+    }
     if (!preview_output()) {
         if (!admitted) {
             update_output_status(); // Busy or full; the alternatives stay valid.
@@ -7001,6 +7812,8 @@ void App::choose_swipe(int index) {
         // Replace exactly the characters this keyboard just sent.
         const auto count = static_cast<std::size_t>(g_utf8_strlen(swipe_committed_.c_str(), -1));
         const auto failures = output_.failures();
+        const SwipedOutput swiped(output_, swipe_target_);
+        const WordOutput word_output(output_, begin_word_delivery(swipe_target_));
         if (text_output_->replaces_text()) {
             // Gamescope types text through a temporary keymap. Separate libei
             // Backspace keys could interleave with it and type wrong characters,
@@ -7026,8 +7839,8 @@ void App::choose_swipe(int index) {
         }
         // One sequence: separate presses would each be admitted on their own,
         // and one that found an earlier failure would clear it and still go out.
-        if (!text_output_->taps_then_text(KEY_BACKSPACE, count, word) ||
-            output_.failures() != failures) {
+        const bool queued = text_output_->taps_then_text(KEY_BACKSPACE, count, word);
+        if (!queued || output_.failures() != failures) {
             refuse();
             return;
         }
@@ -7050,6 +7863,179 @@ void App::discard_swipe() {
     }
     swipe_candidates_.clear();
     swipe_committed_.clear();
+}
+void App::set_swipe_space(SwipeSpace space, OutputFocus target) {
+    swipe_space_ = space;
+    if (space != SwipeSpace::None) {
+        swipe_target_ = target; // Spacing belongs to the destination that received the preceding key.
+        swipe_repeat_order_ = output_.repeats_queued();
+    }
+}
+void App::retire_swipe_on_repeat() {
+    // A repeat waiting ahead of the word can be acknowledged after decode.
+    // Only one ordered after the word can have moved the cursor past it.
+    if (!local_text() && (!swipe_candidates_.empty() || swipe_space_ != SwipeSpace::None) &&
+        output_.last_repeat_sent() > swipe_repeat_order_) {
+        forget_swiped_word();
+    }
+    if (!local_text() && !typed_text_.empty() && output_.last_repeat_sent() > typed_repeat_order_) {
+        // A continuation can have dismissed the alternatives already. The
+        // learning buffer still needs its own order relative to repeats.
+        lose_word();
+    }
+}
+void App::forget_swiped_word() {
+    discard_swipe();
+    swipe_space_ = SwipeSpace::None;
+}
+bool App::room_for_space(const std::string& text) {
+    if (field_typing()) {
+        // A shortcut editor field's label: whole, or not at all.
+        auto next = field_->text;
+        next.insert(std::min(field_->cursor, next.size()), " " + text);
+        return fits_label(next);
+    }
+    if (text_output_ == &editor_output_) {
+        if (editor_output_.fits(" " + text, 0)) {
+            return true;
+        }
+        text_refused(); // the editor is full
+        return false;
+    }
+    if (preview_input() || text_output_ != &output_ || output_.can_queue(2)) {
+        return true;
+    }
+    show_passing_status(tr("output.queue-full"));
+    return false;
+}
+App::SwipeSpace App::leave_swiped_word(const Key& key) {
+    const auto before = swipe_space_;
+    // A latching Shift or Caps Lock sends nothing, so the swiped word, its
+    // alternatives and the space before the next word all stay valid.
+    if (key.action_kind != ActionKind::Key ||
+        !((key.sticky && is_modifier(key_code(key.action))) || key.action == "CapsLock")) {
+        discard_swipe();
+        swipe_space_ = SwipeSpace::None;
+    }
+    return before;
+}
+bool App::space_after_swipe(bool after_swipe, const std::string& text) const {
+    // Fields for addresses and terminals take no automatic space; the local
+    // editors are text.
+    if (!after_swipe || !settings_.swipe_auto_space || text.empty() || !swiped_here() ||
+        (!local_text() && hint_no_autospace())) {
+        return false;
+    }
+    const auto first = g_utf8_get_char(text.c_str());
+    const auto type = g_unichar_type(first);
+    return g_unichar_isalnum(first) || type == G_UNICODE_OPEN_PUNCTUATION ||
+           type == G_UNICODE_INITIAL_PUNCTUATION || type == G_UNICODE_CURRENCY_SYMBOL ||
+           std::u32string_view(U"¿¡&@#").find(first) != std::u32string_view::npos;
+}
+App::SwipeSpace App::typed_space(const std::string& text) const {
+    // Only while a swiped word could follow with its space: otherwise the
+    // state would keep the laser watched for nothing (holds_typing_state).
+    // Nor in fields that take no automatic space, as a terminal.
+    return settings_.swipe_auto_space && swipe_enabled() && (local_text() || !hint_no_autospace())
+               ? space_after(text)
+               : SwipeSpace::None;
+}
+App::SwipeSpace App::space_after(const std::string& text) {
+    if (text.empty()) {
+        return SwipeSpace::None;
+    }
+    const auto last = g_utf8_get_char(g_utf8_find_prev_char(text.c_str(), text.c_str() + text.size()));
+    const auto type = g_unichar_type(last);
+    // Arabic writes its own comma, semicolon and question mark.
+    const bool ends = g_unichar_isalnum(last) || type == G_UNICODE_CLOSE_PUNCTUATION ||
+                      type == G_UNICODE_FINAL_PUNCTUATION ||
+                      std::u32string_view(U".,;:!?%…،؛؟").find(last) != std::u32string_view::npos;
+    return ends ? SwipeSpace::Typed : SwipeSpace::None;
+}
+std::optional<bool> App::delete_swiped_word(unsigned pointer, const Key& key, double now) {
+    // Only straight after the word: its alternatives go as soon as anything
+    // else is typed, the cursor may have moved, or a delivery failed. Ctrl
+    // or Alt with Backspace is the target's own word deletion.
+    const auto modifiers = keyboard_.modifiers();
+    if (!settings_.swipe_backspace_word || key.action_kind != ActionKind::Key ||
+        key.action != "Backspace" || swipe_candidates_.empty() || swipe_committed_.empty() ||
+        !swiped_here() || hint_private() || keyboard_.pointer_pressed(pointer) ||
+        // Without a target, Backspace says so as usual.
+        (!local_text() && (!backend_ready_ || target_missing())) ||
+        std::any_of(modifiers.begin(), modifiers.end(), [](int held) {
+            return held != key_code("ShiftLeft") && held != key_code("ShiftRight");
+        })) {
+        return std::nullopt;
+    }
+    // Settle earlier deliveries first, as choose_swipe does: one that failed
+    // may have left the word out, and then Backspace takes one character.
+    const bool admitted = preview_input() || local_text() || output_.admit(true, now);
+    forget_failed_swipe();
+    if (!swiped_here()) {
+        // The press began as a word deletion in the old window. Its ordinary
+        // single-key fallback would be just as misplaced in the new one.
+        forget_swiped_word();
+        return false;
+    }
+    if (swipe_candidates_.empty()) {
+        return std::nullopt;
+    }
+    if (!local_text() && !one_backspace_each(swipe_committed_)) {
+        discard_swipe();
+        return std::nullopt; // The user's ordinary Backspace deletes one unit in their field.
+    }
+    const auto count = static_cast<std::size_t>(g_utf8_strlen(swipe_committed_.c_str(), -1));
+    const bool to_target = !preview_output() && text_output_ == &output_;
+    if (to_target && count > OutputController::capacity) {
+        return std::nullopt; // Its taps could never fit the queue at once: one character goes.
+    }
+    if (!admitted || (to_target && !output_.can_queue(count))) {
+        // Busy or full: nothing goes, and the word and its alternatives stay.
+        if (admitted) {
+            show_passing_status(tr("output.queue-full"));
+        }
+        update_output_status();
+        return false;
+    }
+    // A local press: it shows and releases as any key, but never repeats.
+    if (!keyboard_.down(pointer, key, now, true, 0)) {
+        return false;
+    }
+    if (!preview_output()) {
+        // The target takes Backspace taps, as from the key itself; the local
+        // editors delete in one edit. One sequence, so it goes whole or not at all.
+        const auto failures = output_.failures();
+        const SwipedOutput swiped(output_, swipe_target_);
+        const WordOutput word_output(output_, begin_word_delivery(swipe_target_));
+        const bool deleted = text_output_ != &output_ && text_output_->replaces_text()
+                                 ? text_output_->replace_text(count, {})
+                                 : text_output_->taps_then_text(KEY_BACKSPACE, count, {});
+        if (!deleted || output_.failures() != failures) {
+            text_refused();
+            discard_swipe();
+            update_output_status();
+            return true;
+        }
+    }
+    // What the keys typed loses the word; the space before it stays, so the
+    // next swiped word needs none.
+    if (typed_text_.ends_with(swipe_committed_)) {
+        typed_text_.erase(typed_text_.size() - swipe_committed_.size());
+        pending_word_.reset();
+        update_typing_suggestions();
+    } else {
+        lose_word();
+    }
+    discard_swipe();
+    swipe_space_ = typed_space(typed_text_); // the deletion stayed in the word's window
+    status_.clear();
+    if (dictation_open_) {
+        editor_goal_x_.reset();
+        follow_cursor();
+    }
+    update_output_status();
+    dirty = true;
+    return true;
 }
 bool App::replacement_ready() const {
     // Readiness follows the connections, not the profile. A profile that cannot
@@ -7553,7 +8539,7 @@ void App::open_dictation() {
     // any other key; the editor starts from a keyboard with nothing held.
     finish_swipe(true);
     discard_swipe();
-    swipe_space_ = false;
+    swipe_space_ = SwipeSpace::None;
     release_input();
     after_digit_ = false; // The editor is another field (R161).
     dictation_open_ = true;
@@ -7795,11 +8781,15 @@ bool App::dictation_down(unsigned pointer, const Key& key, double x, double y, d
         return false;
     }
     finish_swipe(true);
-    if (key.action_kind != ActionKind::Key ||
-        !((key.sticky && is_modifier(key_code(key.action))) || key.action == "CapsLock")) {
-        discard_swipe();
-        swipe_space_ = false;
+    if (can_type) {
+        if (const auto deleted = delete_swiped_word(pointer, key, now)) {
+            if (*deleted) {
+                clear_editor_error();
+            }
+            return *deleted;
+        }
     }
+    const bool after_swipe = leave_swiped_word(key) == SwipeSpace::Swiped;
     if (sending_) {
         // The editor is locked while it sends; Esc stops sending.
         if (key.action_kind != ActionKind::Key || key.action != "Escape" ||
@@ -7851,7 +8841,7 @@ bool App::dictation_down(unsigned pointer, const Key& key, double x, double y, d
     }
     if (const auto held = keyboard_.modifiers(); editable && key_flick_key(key, held)) {
         clear_editor_error();
-        return key_flick_down(pointer, key, x, y, now, held);
+        return key_flick_down(pointer, key, x, y, now, held, after_swipe);
     }
     // Capture the symbol before a latched Shift is consumed by down().
     const auto modifiers = keyboard_.modifiers();
@@ -7940,11 +8930,23 @@ bool App::dictation_down(unsigned pointer, const Key& key, double x, double y, d
         dictation_message(tr(error), true);
         return true;
     }
-    if (!text.empty() && text_output_->text_press(pointer, text, now)) {
+    // The space goes on its own, so a held key repeats only its text; with
+    // room for both, or neither goes.
+    const bool spaced = space_after_swipe(after_swipe, text);
+    if (spaced && !room_for_space(text)) {
+        swipe_space_ = SwipeSpace::Swiped; // the next try takes the space
+        return true;
+    }
+    if (!text.empty() && (spaced ? text_output_->spaced_text(text, pointer, now, swipe_target_)
+                                 : text_output_->text_press(pointer, text, now))) {
         after_digit_ = text.size() == 1 && g_ascii_isdigit(text[0]);
         editor_goal_x_.reset();
         follow_cursor();
         editor_repeat_ = EditorRepeat{pointer, EditorCommand::None, text, now + .5};
+    } else if (text.empty() && keymap_->composing() && after_swipe) {
+        // A dead key types nothing yet: its letter still follows the swiped
+        // word, as on the keyboard (press_key).
+        swipe_space_ = SwipeSpace::Swiped;
     }
     return true;
 }
@@ -7984,7 +8986,7 @@ void App::dictation_key_up(const Key& key) {
             start_capture();
         }
     } else if (key.action == "send") {
-        send_window_ = output_.focused_window();
+        send_destination_ = output_.focus();
         if (capturing_ || phrases_pending()) {
             // Phrases still being spoken or recognized go in first.
             pause_capture();
@@ -8050,7 +9052,7 @@ bool App::start_capture() {
         direct_context_.clear();
         direct_typed_ = false;
         direct_request_ = native_request_;
-        direct_window_ = 0; // Chosen when its first text goes out (flush_direct).
+        direct_destination_.reset(); // Chosen when its first text goes out (flush_direct).
         direct_failures_ = output_.failures();
         direct_wait_reason_.clear();
         direct_type_only_ = false;
@@ -8194,12 +9196,12 @@ void App::block_direct_for_window() {
     dirty = true;
 }
 
-void App::stop_direct(std::string_view key) {
+void App::stop_direct(std::string_view key, bool cancel_output) {
     // Logged by key: the message is in the interface language.
     std::cout << "Type as I speak stopped: " << (key.empty() ? "panel hidden" : key) << '\n'
               << std::flush;
     cancel_capture();
-    if (output_.text_pending() || output_.retry_available()) {
+    if (cancel_output && (output_.text_pending() || output_.retry_available())) {
         output_.cancel(); // the session's queued or failed text, not yet typed
     }
     direct_waiting_.clear();
@@ -8405,7 +9407,7 @@ void App::flush_direct(double now) {
     // While output is off nothing goes out, so a focus change then is no
     // stop: Steam's page has the keys, and the window picked next decides.
     if (output_.enabled() && !direct_blocked_ && !direct_waiting_.empty() &&
-        !output_.retry_available() && window_moved(direct_window_)) {
+        !output_.retry_available() && direct_destination_ && destination_moved(*direct_destination_)) {
         block_direct_for_window();
     }
     if (direct_paste_) {
@@ -8413,8 +9415,12 @@ void App::flush_direct(double now) {
     } else if (paste && !direct_waiting_.empty() && !direct_blocked_ && !reading && output_.enabled() &&
                !keyboard_.active() && !output_.text_pending() && !output_.retry_available()) {
         // Written, never read: the keyboard owns the clipboard with this text.
-        discard_swipe(); // The phrase lands after the word they would replace.
+        discard_swipe();                 // The phrase lands after the word they would replace.
+        swipe_space_ = SwipeSpace::None; // what comes next follows the phrase
         lose_word();
+        if (!direct_destination_ || *direct_destination_ == OutputFocus{}) {
+            direct_destination_ = output_.focus();
+        }
         direct_paste_ = DirectPaste{std::move(direct_waiting_.front())};
         direct_waiting_.pop_front();
         after_digit_ = !direct_paste_->text.empty() && g_ascii_isdigit(direct_paste_->text.back());
@@ -8427,6 +9433,11 @@ void App::flush_direct(double now) {
     // key, finishes first or is typed itself ahead of the rest.
     while (!paste && !direct_paste_ && !direct_waiting_.empty() && !direct_blocked_ && !reading &&
            output_.can_queue(1) && output_.admit(true, now)) {
+        // Admission can drain older output and observe a changed focus.
+        if (direct_destination_ && destination_moved(*direct_destination_)) {
+            block_direct_for_window();
+            break;
+        }
         auto& front = direct_waiting_.front();
         const auto commit = text_commits(front).front();
         if (!direct_gap_) {
@@ -8435,10 +9446,12 @@ void App::flush_direct(double now) {
             direct_gap_ = true;
         }
         discard_swipe();
+        swipe_space_ = SwipeSpace::None; // what comes next follows the phrase
         lose_word();
-        if (!direct_window_) {
-            direct_window_ = output_.focused_window(); // the session's first text
+        if (!direct_destination_ || *direct_destination_ == OutputFocus{}) {
+            direct_destination_ = output_.focus(); // the session's first text
         }
+        const SwipedOutput destination(output_, *direct_destination_, false);
         if (!output_.commit_text(commit)) {
             std::cout << "Type as I speak: the target refused a phrase.\n" << std::flush;
             direct_blocked_ = true;
@@ -8500,6 +9513,14 @@ void App::tick_direct_paste(double now) {
         status_ = tr(message);
         dirty = true;
     };
+    // Until the chord starts, retain the phrase for a deliberate Enter retry.
+    // This check also precedes fallback typing after clipboard ownership fails.
+    if (p.stage < 3 && direct_destination_ && destination_moved(*direct_destination_)) {
+        direct_waiting_.push_front(std::move(p.text));
+        direct_paste_.reset();
+        block_direct_for_window();
+        return;
+    }
     switch (p.stage) {
     case 1:
         if (const auto owned = paste_ready(p.write)) {
@@ -8518,22 +9539,15 @@ void App::tick_direct_paste(double now) {
         if (now - p.at < .15) {
             return;
         }
-        if (window_moved(direct_window_)) {
-            // Nothing pasted yet: the phrase waits in front for Enter.
-            direct_waiting_.push_front(std::move(p.text));
-            direct_paste_.reset();
-            block_direct_for_window();
-            return;
-        }
-        if (!direct_window_) {
-            direct_window_ = output_.focused_window(); // the session's first text
-        }
         const auto paste = paste_keys();
         if (paste.empty()) {
             return type_instead("the app has no paste key");
         }
         p.served = clipboard()->served();
         p.failures = output_.failures();
+        p.chord = std::make_shared<OutputController::Receipt>();
+        const WordOutput chord(output_, p.chord);
+        const SwipedOutput destination(output_, *direct_destination_, false);
         if (!output_.tap(paste)) {
             if (now - p.at > 2) {
                 type_instead("the paste key could not be pressed");
@@ -8541,12 +9555,28 @@ void App::tick_direct_paste(double now) {
             return;
         }
         discard_swipe(); // A word that landed since the phrase was written.
+        swipe_space_ = SwipeSpace::None;
         p.stage = 3;
         p.at = now;
         return;
     }
     case 3:
         if (output_.failures() != p.failures) {
+            if (p.chord && !p.chord->native_triggered) {
+                // V was never attempted. Retain the proven-unsent phrase even
+                // if focus returned before this failure was collected.
+                direct_waiting_.push_front(std::move(p.text));
+                direct_paste_.reset();
+                if (direct_destination_ && destination_moved(*direct_destination_)) {
+                    block_direct_for_window();
+                } else {
+                    direct_blocked_ = true;
+                    pause_capture();
+                    status_ = tr("dictation.phrase-refused");
+                    dirty = true;
+                }
+                return;
+            }
             return give_up("Ctrl+V failed", "dictation.paste-uncertain");
         }
         if (clipboard()->served() != p.served) {
@@ -8580,7 +9610,7 @@ void App::tick_direct(double now) {
             direct_failures_ = output_.failures();
             std::cout << "Type as I speak: output failure; listening paused.\n" << std::flush;
             pause_capture();
-            if (window_moved(direct_window_)) {
+            if (direct_destination_ && destination_moved(*direct_destination_)) {
                 // The queue stopped the phrase for it; Enter retries the rest.
                 // A key or phrase queued behind it is gone, and the card says so.
                 output_.take_status();
@@ -8700,7 +9730,8 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         // The phrase and its joining spaces go in at the cursor in one piece,
         // so joining and Undo work as usual; the view reveals it word by word.
         const auto start = editor_.selection().first;
-        discard_swipe(); // Its alternatives count back from a cursor that moves.
+        discard_swipe();                 // Its alternatives count back from a cursor that moves.
+        swipe_space_ = SwipeSpace::None; // what comes next follows the phrase
         if (editor_.insert_phrase(hint_case(event.text), spaced)) {
             reveal_ = Reveal{start, editor_.cursor(), start, now, spaced};
             editor_goal_x_.reset();
@@ -9153,7 +10184,7 @@ void App::start_send() {
         send.total += counted(piece);
     }
     // A Send that waited for phrases checks this before its first piece.
-    send.window = send_window_;
+    send.destination = send_destination_;
     std::cout << "Send started: " << send.total << " characters in " << send.pieces.size()
               << " pieces.\n"
               << std::flush;
@@ -9191,7 +10222,7 @@ bool App::tick_send(double now) {
             return true;
         }
         // Another window took focus: the rest was for the one before.
-        if (window_moved(s.window)) {
+        if (destination_moved(s.destination)) {
             stop_send(false, true);
             return true;
         }
@@ -9200,6 +10231,7 @@ bool App::tick_send(double now) {
         }
         s.completed = output_.completed();
         s.failures = output_.failures();
+        const SwipedOutput destination(output_, s.destination, false);
         bool accepted = false;
         switch (piece.kind) {
         case SendPiece::Kind::Text:
@@ -9226,7 +10258,7 @@ bool App::tick_send(double now) {
     }
     // The queue stops a piece itself when another window takes focus.
     if (output_.failures() != s.failures) {
-        stop_send(true, window_moved(s.window));
+        stop_send(true, destination_moved(s.destination));
         return true;
     }
     if (output_.completed() != s.completed) {
@@ -9241,7 +10273,7 @@ bool App::tick_send(double now) {
         5 + (output_.stream_focused() ? .25 * static_cast<double>(g_utf8_strlen(piece.text.c_str(), -1))
                                       : 0);
     if (!output_.text_pending() || now - s.since > limit) {
-        stop_send(true, window_moved(s.window));
+        stop_send(true, destination_moved(s.destination));
         return true;
     }
     return false;
@@ -9294,6 +10326,10 @@ bool App::tick_paste(double now) {
         send_status_ = status_;
         return true;
     };
+    if (s.paste_stage < 3 && (!output_.enabled() || destination_moved(s.destination))) {
+        stop_send(false, destination_moved(s.destination));
+        return true;
+    }
     switch (s.paste_stage) {
     case 0:
         // As for typing: nothing held, earlier output delivered.
@@ -9325,7 +10361,7 @@ bool App::tick_paste(double now) {
         if (now - s.paste_at < .15) {
             return false;
         }
-        if (window_moved(s.window)) {
+        if (destination_moved(s.destination)) {
             return give_up(window_paste_status);
         }
         const auto paste = paste_keys();
@@ -9335,6 +10371,7 @@ bool App::tick_paste(double now) {
         s.paste_served = clipboard()->served();
         s.completed = output_.completed();
         s.failures = output_.failures();
+        const SwipedOutput destination(output_, s.destination, false);
         if (!output_.tap(paste)) {
             return now - s.paste_at > 2 ? give_up("dictation.send-paste-failed") : false;
         }

@@ -203,6 +203,19 @@ void flick_input() {
     Sink sink;
     App app(options, sink);
     app.apply({"ja-flick-12", "ja-flick", "graphite"});
+    app.set_context("field");
+    flick(app, "ka", .1);
+    App::HostHints hints;
+    hints.purpose = "password";
+    app.set_context("field", hints);
+    click_key(app, "KeyA");
+    require(sink.text == std::vector<std::string>{"a"} && app.view().preedit.empty() &&
+                !app.view().candidates,
+            "a private field uses the flick layout's direct-key page");
+    app.set_context("field", {});
+    require(app.view().preedit.empty() && app.view().layout->id == "ja-flick-12",
+            "the kana page resumes without its old reading");
+    sink.text.clear();
     auto preedit = [&] { return app.view().preedit; };
     auto clear = [&] {
         // The kana page has no Esc: Backspace leaves conversion, then empties the reading.
@@ -4504,7 +4517,18 @@ void learning_settings() {
         converter->picked = &picked;
         return converter;
     };
-    Sink sink;
+    struct DelayedReceiver : Sink {
+        bool delayed{}, waiting{};
+        bool text_pending() const override { return waiting; }
+        bool commit_text(const std::string& text) override {
+            if (delayed) {
+                waiting = true;
+                return false;
+            }
+            waiting = false;
+            return Sink::commit_text(text);
+        }
+    } sink;
     App app(options, sink);
     app.apply({"en-us-full", "en-us", "graphite"});
     app.show_settings();
@@ -4581,6 +4605,12 @@ void learning_settings() {
         require(anthy_learned() && anthy_configured(),
                 "a preview leaves the running keyboard's learning where it is");
     }
+    flick(app, "ka", 10);
+    click_key(app, "Space");
+    sink.delayed = true;
+    const auto learned_before_clear = learned.size();
+    click_key(app, "Enter");
+    require(learned.size() == learned_before_clear, "pending conversion has not learned yet");
     app.show_settings();
     require(find("clear-learning").enabled, "something learned can be cleared");
     find("clear-learning"); // Scrolled into view.
@@ -4608,6 +4638,10 @@ void learning_settings() {
     require(!fs::exists(record) && fs::exists(stock) && !find("clear-learning").enabled &&
                 !find("clear-learning").busy && app.view().status == "Learned words cleared.",
             "clearing deletes Full Keyboard's record, not the stock keyboard's, then says so");
+    sink.delayed = false;
+    app.tick(scrolled += .1);
+    require(learned.size() == learned_before_clear && !find("clear-learning").enabled,
+            "a late acknowledgement cannot repopulate cleared Japanese learning");
     require(!import_stock_learning(options.config_dir / "japanese-learning-imported") &&
                 !fs::exists(record),
             "the stock keyboard's record was imported at the first start only, and isn't again");
@@ -4952,7 +4986,126 @@ void resting_laser_keeps_the_phrase() {
     app.cancel_pointer(7, true);
     sink.keys.clear();
     flick(app, "undo", now += .5);
-    require(app.view().preedit.empty() && sink.keys.empty(), "after a pull off the keys ↶ takes nothing back");
+    require(app.view().preedit.empty() && sink.keys.empty(),
+            "after a pull off the keys ↶ takes nothing back");
+}
+void reopen_keeps_destination() {
+    for (bool desktop : {false, true}) {
+        for (int move_at : {0, 1, 2, 3}) {
+            struct Receiver : Sink {
+                std::uint32_t window{42};
+                std::uint64_t serial{7};
+                int deletions{}, change_after{};
+                bool desktop{};
+                std::uint32_t focused_window() const override { return window; }
+                std::uint64_t focus_serial() const override { return serial; }
+                void change_focus() {
+                    if (desktop) {
+                        ++serial;
+                    } else {
+                        ++window;
+                    }
+                }
+                Delivery deliver_key(int code, int value) override {
+                    if (code == 14 && value == 1) {
+                        ++deletions;
+                        if (deletions == change_after) {
+                            change_focus();
+                        }
+                    }
+                    return Sink::deliver_key(code, value);
+                }
+            } sink;
+            sink.desktop = desktop;
+            char directory[] = "/tmp/framekeyboard-reopen-focus-XXXXXX";
+            require(mkdtemp(directory), "temporary reopen focus profile");
+            struct Cleanup {
+                fs::path path;
+                ~Cleanup() { fs::remove_all(path); }
+            } cleanup{directory};
+            Options options;
+            options.wait_for_japanese = true;
+            options.config_dir = directory;
+            options.mode = Mode::Vr;
+            options.input = InputBackend::Ei;
+            options.start_enabled = true;
+            options.target_language = "en-us";
+            App app(options, sink);
+            app.apply({"ja-flick-12", "ja-flick", "graphite"});
+            flick(app, "ka", 1);
+            flick(app, "a", 1.1);
+            click_key(app, "Enter");
+            require(sink.text.back() == "かあ", "original phrase delivered");
+            if (move_at == 0) {
+                sink.change_focus();
+                app.tick(1.2);
+            } else if (move_at < 3) {
+                sink.change_after = move_at;
+            }
+            flick(app, "undo", 2);
+            for (int i = 0; i < 3; ++i) {
+                app.tick(2.1 + i * .1);
+            }
+            require(sink.deletions == (move_at == 3 ? 2 : move_at),
+                    "no deletion continues in another destination");
+            require(app.view().preedit == (move_at == 3 ? "かあ" : ""),
+                    "only the original destination receives a restored reading");
+        }
+    }
+}
+void reopen_click_cancels_deletion() {
+    for (bool clicked : {false, true}) {
+        struct Receiver : Sink {
+            bool blocked{true}, awaiting{};
+            int deletions{};
+            Delivery deliver_key(int code, int value) override {
+                if (code == 14 && value == 1) {
+                    if (awaiting) {
+                        if (blocked) {
+                            return Delivery::Waiting;
+                        }
+                        awaiting = false;
+                        return Delivery::Success;
+                    }
+                    ++deletions;
+                    if (blocked) {
+                        awaiting = true;
+                        return Delivery::Waiting;
+                    }
+                }
+                return Sink::deliver_key(code, value);
+            }
+        } sink;
+        char directory[] = "/tmp/framekeyboard-reopen-click-XXXXXX";
+        require(mkdtemp(directory), "temporary reopen click profile");
+        struct Cleanup {
+            fs::path path;
+            ~Cleanup() { fs::remove_all(path); }
+        } cleanup{directory};
+        Options options;
+        options.wait_for_japanese = true;
+        options.config_dir = directory;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        options.target_language = "en-us";
+        App app(options, sink);
+        app.apply({"ja-flick-12", "ja-flick", "graphite"});
+        flick(app, "ka", 1);
+        flick(app, "a", 1.1);
+        click_key(app, "Enter");
+        flick(app, "undo", 2);
+        require(sink.deletions == 1 && app.holds_typing_state(),
+                "the submitted Japanese deletion keeps VR watching for a caret-moving click");
+        if (clicked) {
+            app.cancel_pointer(0, true);
+        }
+        sink.blocked = false;
+        app.tick(2.1);
+        app.tick(2.2);
+        require(sink.deletions == (clicked ? 1 : 2) && app.view().preedit == (clicked ? "" : "かあ"),
+                "a caret click ends unsent Japanese deletions and reading restoration");
+    }
 }
 void slow_reopen() {
     struct SlowSink : Sink {
@@ -5350,6 +5503,443 @@ struct RecordedText : TextOutput {
     bool replace_text(std::size_t, const std::string&) override { return false; }
     bool taps_then_text(int, std::size_t, const std::string&) override { return false; }
 };
+void japanese_learning_delivery() {
+    for (int accepted : {0, 1, 2}) {
+        char directory[] = "/tmp/framekeyboard-pair-delivery-XXXXXX";
+        require(mkdtemp(directory), "temporary pair delivery profile");
+        struct Cleanup {
+            fs::path path;
+            ~Cleanup() { fs::remove_all(path); }
+        } cleanup{directory};
+        struct Receiver : Sink {
+            bool delayed{}, waiting{}, reject{};
+            unsigned credits{};
+            std::uint32_t focused_window() const override { return 7; }
+            bool text_pending() const override { return waiting; }
+            bool commit_text(const std::string& value) override {
+                if (delayed && !credits && !reject) {
+                    waiting = true;
+                    return false;
+                }
+                waiting = false;
+                if (delayed && !credits && std::exchange(reject, false)) {
+                    return false;
+                }
+                if (credits) {
+                    --credits;
+                }
+                return Sink::commit_text(value);
+            }
+        } sink;
+        Options options;
+        options.wait_for_japanese = true;
+        options.config_dir = directory;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        {
+            App app(options, sink);
+            app.apply({"ja-flick-12", "ja-flick", "graphite"});
+            app.set_context("field");
+            flick(app, "a", 1);
+            click_key(app, "Enter");
+            sink.delayed = true;
+            flick(app, "ka", 2);
+            click_key(app, "Enter");
+            flick(app, "sa", 3);
+            click_key(app, "Enter");
+            require(sink.text == std::vector<std::string>{"あ"}, "two admitted phrases still wait");
+            sink.credits = accepted;
+            sink.reject = accepted < 2;
+            app.tick(monotonic_seconds());
+            for (int i = 0; i < 3; ++i) {
+                app.tick(monotonic_seconds());
+            }
+        }
+        NextWords saved(fs::path(directory) / "japanese-next-words.tsv");
+        require(saved.after("あ", 3) ==
+                        (accepted >= 1 ? std::vector<std::string>{"か"} : std::vector<std::string>{}) &&
+                    saved.after("か", 3) ==
+                        (accepted == 2 ? std::vector<std::string>{"さ"} : std::vector<std::string>{}),
+                "each pair requires both receipts, including the middle phrase");
+    }
+    for (int outcome : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9}) {
+        char directory[] = "/tmp/framekeyboard-conversion-delivery-XXXXXX";
+        require(mkdtemp(directory), "temporary conversion delivery profile");
+        struct Cleanup {
+            fs::path path;
+            ~Cleanup() { fs::remove_all(path); }
+        } cleanup{directory};
+        fs::create_directories(fs::path(directory) / "data/japanese");
+        std::ofstream(fs::path(directory) / "data/japanese/preferred.tsv") << "か\t架\t1\n";
+        std::vector<std::vector<std::string>> learned;
+        std::vector<std::pair<std::string, std::string>> picked;
+        struct Receiver : Sink {
+            bool delayed{true}, waiting{}, refuse{};
+            std::uint32_t window{7};
+            std::uint64_t serial{1};
+            std::uint32_t focused_window() const override { return window; }
+            std::uint64_t focus_serial() const override { return serial; }
+            bool text_pending() const override { return waiting; }
+            bool commit_text(const std::string& value) override {
+                if (delayed) {
+                    waiting = true;
+                    return false;
+                }
+                waiting = false;
+                if (std::exchange(refuse, false)) {
+                    return false;
+                }
+                return Sink::commit_text(value);
+            }
+        } sink;
+        Options options;
+        options.wait_for_japanese = true;
+        options.config_dir = directory;
+        options.data_dir = fs::path(directory) / "data";
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        options.japanese_converter = [&] {
+            auto converter = std::make_unique<LearningConverter>();
+            converter->learned = &learned;
+            converter->picked = &picked;
+            return converter;
+        };
+        {
+            App app(options, sink);
+            app.apply({"ja-flick-12", "ja-flick", "graphite"});
+            app.set_context("field");
+            flick(app, "ka", 1);
+            click_key(app, "Space");
+            if (outcome == 5) {
+                sink.delayed = false;
+                sink.refuse = true; // A refusal before submission has an unambiguous retry.
+            }
+            click_key(app, "Enter");
+            require(learned.empty() && sink.text.empty(), "admission never trains the converter");
+            if (outcome == 9) {
+                flick(app, "ka", 2);
+                click_key(app, "Space");
+                app.tick(monotonic_seconds()); // Present the second list while A still waits.
+                sink.delayed = false;
+                require(click_candidate(app, "〈か〉", 3), "a newer conversion choice is presented");
+            }
+            if (outcome == 2) {
+                ++sink.window;
+            }
+            if (outcome == 3) {
+                App::HostHints hints;
+                hints.purpose = "password";
+                app.set_context("field", hints);
+                app.set_context("field"); // Even a private visit between ticks invalidates learning.
+            }
+            if (outcome == 6) {
+                app.cancel();
+            }
+            if (outcome == 7) {
+                ++sink.serial;
+            }
+            if (outcome == 8) {
+                app.set_context("another-field");
+            }
+            sink.delayed = false;
+            sink.refuse = outcome == 1 || outcome == 4;
+            app.tick(monotonic_seconds());
+            if (outcome == 4 || outcome == 5) {
+                click_key(app,
+                          "Enter"); // Explicit retry retains the receipt, including its uncertainty.
+                app.tick(monotonic_seconds());
+            }
+            for (int i = 0; i < 3; ++i) {
+                app.tick(monotonic_seconds());
+            }
+        }
+        const bool confirmed = outcome == 0 || outcome == 5 || outcome == 9;
+        NextWords choices(fs::path(directory) / "japanese-choices.tsv");
+        NextWords completions(fs::path(directory) / "japanese-completions.tsv");
+        require(learned.size() == (outcome == 9 ? 2u
+                                   : confirmed  ? 1u
+                                                : 0u) &&
+                    choices.latest("か").empty() != confirmed &&
+                    completions.latest("か").empty() != confirmed,
+                "engine learning, choices and completions require confirmed same-context delivery, "
+                "outcome " +
+                    std::to_string(outcome) + ", engine " + std::to_string(learned.size()) +
+                    ", choice " + choices.latest("か") + ", completion " + completions.latest("か"));
+        if (outcome == 9) {
+            require(choices.latest("か") == "〈か〉" && completions.latest("か") == "〈か〉" &&
+                        learned.back() == std::vector<std::string>{"〈か〉"},
+                    "an admission that confirms both commits preserves their learning order");
+        }
+        if (confirmed) {
+            std::ifstream input(fs::path(directory) / "japanese-choices.tsv");
+            std::string line;
+            std::getline(input, line);
+            require(line.find("\t1\t") != std::string::npos,
+                    "retry and repeated ticks never duplicate learning");
+        }
+    }
+}
+void japanese_caret_break_learning() {
+    for (bool click : {false, true}) {
+        char directory[] = "/tmp/framekeyboard-pair-caret-XXXXXX";
+        require(mkdtemp(directory), "temporary caret learning profile");
+        struct Cleanup {
+            fs::path path;
+            ~Cleanup() { fs::remove_all(path); }
+        } cleanup{directory};
+        fs::create_directories(fs::path(directory) / "data/japanese");
+        std::ofstream(fs::path(directory) / "data/japanese/preferred.tsv") << "か\t架\t1\nさ\t差\t1\n";
+        struct Receiver : Sink {
+            bool first{true}, waiting{}, acknowledge{}, other_caret{};
+            std::string before_click, after_click;
+            std::uint32_t focused_window() const override { return 7; }
+            bool text_pending() const override { return waiting; }
+            bool commit_text(const std::string& text) override {
+                if (waiting) {
+                    if (!acknowledge) {
+                        return false;
+                    }
+                    waiting = false;
+                    return true;
+                }
+                (other_caret ? after_click : before_click) += text;
+                if (std::exchange(first, false)) {
+                    waiting = true; // Already written, but the acknowledgement still waits.
+                    return false;
+                }
+                return true;
+            }
+        } sink;
+        std::vector<std::vector<std::string>> learned;
+        std::vector<std::pair<std::string, std::string>> picked;
+        Options options;
+        options.wait_for_japanese = true;
+        options.config_dir = directory;
+        options.data_dir = fs::path(directory) / "data";
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        options.japanese_converter = [&] {
+            auto converter = std::make_unique<LearningConverter>();
+            converter->learned = &learned;
+            converter->picked = &picked;
+            return converter;
+        };
+        {
+            App app(options, sink);
+            app.apply({"ja-flick-12", "ja-flick", "graphite"});
+            app.set_context("same-window");
+            flick(app, "ka", 1);
+            click_key(app, "Space");
+            click_key(app, "Enter");
+            flick(app, "sa", 2);
+            click_key(app, "Space");
+            click_key(app, "Enter");
+            require(sink.before_click == "架" && sink.waiting && learned.empty(),
+                    "one conversion is written without acknowledgement and the next waits");
+            if (click) {
+                app.cancel_pointer(0, true);
+                sink.other_caret = true;
+            }
+            sink.acknowledge = true;
+            for (int i = 0; i < 3; ++i) {
+                app.tick(monotonic_seconds());
+            }
+            require(sink.before_click == (click ? "架" : "架差") &&
+                        sink.after_click == (click ? "差" : ""),
+                    "the private receiver distinguishes the two insertion points");
+        }
+        NextWords pairs(fs::path(directory) / "japanese-next-words.tsv");
+        NextWords choices(fs::path(directory) / "japanese-choices.tsv");
+        NextWords completions(fs::path(directory) / "japanese-completions.tsv");
+        require(pairs.after("架", 3) ==
+                    (click ? std::vector<std::string>{} : std::vector<std::string>{"差"}),
+                "a caret break invalidates pending adjacency while the same-caret pair learns");
+        require(learned.size() == 2 && choices.latest("か") == "架" && choices.latest("さ") == "差" &&
+                    completions.latest("か") == "架" && completions.latest("さ") == "差",
+                "a caret break preserves confirmed individual conversion learning");
+    }
+}
+void japanese_phrase_context() {
+    for (int change : {0, 1, 2, 3}) {
+        for (bool tick_first : {false, true}) {
+            char directory[] = "/tmp/framekeyboard-phrase-focus-XXXXXX";
+            require(mkdtemp(directory), "temporary phrase focus profile");
+            struct Cleanup {
+                fs::path path;
+                ~Cleanup() { fs::remove_all(path); }
+            } cleanup{directory};
+            struct Receiver : Sink {
+                OutputFocus focus{7, 1};
+                bool move_on_commit{};
+                std::uint32_t focused_window() const override { return focus.window; }
+                std::uint64_t focus_serial() const override { return focus.serial; }
+                bool commit_text(const std::string& text) override {
+                    const bool result = Sink::commit_text(text);
+                    if (std::exchange(move_on_commit, false)) {
+                        ++focus.serial;
+                    }
+                    return result;
+                }
+            } sink;
+            Options options;
+            options.wait_for_japanese = true;
+            options.config_dir = directory;
+            options.mode = Mode::Vr;
+            options.input = InputBackend::Ei;
+            options.start_enabled = true;
+            {
+                App app(options, sink);
+                app.apply({"ja-flick-12", "ja-flick", "graphite"});
+                app.set_context("same-shell-field");
+                flick(app, "a", 1);
+                sink.move_on_commit = change == 3;
+                click_key(app, "Enter");
+                app.tick(1);
+                if (change == 3) {
+                    require(!app.view().candidates, "a focus-changing commit offers nothing in B");
+                }
+                if (change == 1 || change == 2) {
+                    const auto chip = app.view().candidates->chips.front().bounds;
+                    app.down(8, chip.x + 2, chip.y + 2, 1.1);
+                    if (change == 1) {
+                        ++sink.focus.window;
+                    } else {
+                        ++sink.focus.serial;
+                    }
+                    if (tick_first) {
+                        app.tick(1.2);
+                    }
+                    app.up(8, chip.x + 2, chip.y + 2);
+                    require(sink.text == std::vector<std::string>{"あ"} && !app.view().candidates,
+                            "an old held follow-up cannot type after focus changes");
+                }
+                flick(app, "ka", 2);
+                click_key(app, "Enter");
+            }
+            NextWords saved(fs::path(directory) / "japanese-next-words.tsv");
+            require(saved.after("あ", 3) ==
+                        (change == 0 ? std::vector<std::string>{"か"} : std::vector<std::string>{}),
+                    "only same-destination phrases teach an adjacent pair");
+        }
+    }
+}
+void composition_focus_handoff() {
+    for (bool desktop : {false, true}) {
+        for (bool editor : {false, true}) {
+            char directory[] = "/tmp/framekeyboard-composition-focus-XXXXXX";
+            require(mkdtemp(directory), "temporary focus profile");
+            struct Cleanup {
+                fs::path path;
+                ~Cleanup() { fs::remove_all(path); }
+            } cleanup{directory};
+            struct Receiver : Sink {
+                OutputFocus focus{7, 1};
+                std::uint32_t focused_window() const override { return focus.window; }
+                std::uint64_t focus_serial() const override { return focus.serial; }
+            } sink;
+            Options options;
+            options.wait_for_japanese = true;
+            options.config_dir = directory;
+            options.mode = Mode::Vr;
+            options.input = InputBackend::Ei;
+            options.start_enabled = true;
+            if (editor) {
+                Settings settings;
+                settings.dictation = "server";
+                settings.dictation_server = "speech.local:8031";
+                save_settings(directory, settings);
+            }
+            App app(options, sink);
+            app.apply({"ja-flick-12", "ja-flick", "graphite"});
+            if (editor) {
+                app.show_dictation();
+                app.cancel(); // The preview sample is not part of this reading.
+            }
+            flick(app, "a", 1);
+            if (desktop) {
+                ++sink.focus.serial;
+            } else {
+                ++sink.focus.window;
+            }
+            flick(app, "ka", 2); // Before tick, a new gesture must not join the old reading.
+            const auto view = app.view();
+            const auto preedit = editor ? view.dictation->text.substr(view.dictation->preedit_begin,
+                                                                      view.dictation->preedit_end -
+                                                                          view.dictation->preedit_begin)
+                                        : view.preedit;
+            require(preedit == (editor ? "あか" : "か"),
+                    "local editors keep composition; a new destination starts its own");
+            // A held flick belongs to the destination where it began.
+            const auto [x, y] = key_centre(app, "Flick-na");
+            app.down(4, x, y, 3);
+            ++sink.focus.serial;
+            app.up(4, x, y);
+            if (!editor) {
+                require(app.view().preedit.empty(), "an old held flick cannot type in B");
+            }
+        }
+        char directory[] = "/tmp/framekeyboard-worker-focus-XXXXXX";
+        require(mkdtemp(directory), "temporary worker focus profile");
+        struct Cleanup {
+            fs::path path;
+            ~Cleanup() { fs::remove_all(path); }
+        } cleanup{directory};
+        struct Receiver : Sink {
+            OutputFocus focus{7, 1};
+            std::uint32_t focused_window() const override { return focus.window; }
+            std::uint64_t focus_serial() const override { return focus.serial; }
+        } sink;
+        GatedConverter::Gate gate;
+        gate.held = true;
+        Options options;
+        options.config_dir = directory;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        options.japanese_converter = [&] { return std::make_unique<GatedConverter>(&gate); };
+        App app(options, sink);
+        struct Release {
+            GatedConverter::Gate& gate;
+            ~Release() {
+                std::lock_guard lock(gate.lock);
+                gate.held = false;
+                gate.changed.notify_all();
+            }
+        } release{gate};
+        app.apply({"en-us-full", "ja-romaji", "graphite"});
+        click_key(app, "KeyK");
+        click_key(app, "KeyA");
+        app.tick(1);
+        app.tick(2);
+        {
+            std::unique_lock lock(gate.lock);
+            require(gate.changed.wait_for(lock, std::chrono::seconds(5), [&] { return gate.waiting; }),
+                    "an old-target live conversion is running");
+        }
+        click_key(app, "Space");
+        click_key(app, "Enter");
+        if (desktop) {
+            ++sink.focus.serial;
+        } else {
+            ++sink.focus.window;
+        }
+        app.tick(3);
+        {
+            std::lock_guard lock(gate.lock);
+            gate.held = false;
+            gate.changed.notify_all();
+        }
+        for (int i = 0; i < 30; ++i) {
+            app.tick(3.1 + i * .01);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        require(app.view().preedit.empty() && !app.view().candidates && sink.text.empty(),
+                "late live answers and held Enter cannot restore or commit an old reading");
+    }
+}
 void text_output_capture() {
     char directory[] = "/tmp/framekeyboard-japanese-output-XXXXXX";
     require(mkdtemp(directory), "temporary text output profile");
@@ -5491,11 +6081,17 @@ int main() {
         configure_anthy({false, anthy_home});
         reading_cursor();
         slow_reopen();
+        reopen_keeps_destination();
+        reopen_click_cancels_deletion();
         reopen_counts();
         resting_laser_keeps_the_phrase();
         flick_pages_keep_toolbar();
         romaji_legends();
         flick_input();
+        japanese_learning_delivery();
+        japanese_caret_break_learning();
+        japanese_phrase_context();
+        composition_focus_handoff();
         text_output_capture();
         {
             // Marks also apply to katakana, and leave kana without variants alone.

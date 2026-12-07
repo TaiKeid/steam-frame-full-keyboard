@@ -7,6 +7,20 @@
 #include <vector>
 
 namespace framekeyboard {
+// One detached conversion choice. Owns the module and engine data needed for
+// learning, but holds no lock while the receiver decides. Confirmation is
+// single-use; destroying an unconfirmed snapshot learns nothing.
+class CjkLearning {
+  public:
+    ~CjkLearning();
+    bool confirm() noexcept;
+
+  private:
+    friend class CjkComposer;
+    struct State;
+    explicit CjkLearning(std::unique_ptr<State> state);
+    std::unique_ptr<State> state_;
+};
 // Local Pinyin, Zhuyin, Cangjie, Quick and Hangul composition. The app owns delivery and only clears
 // this state after a successful text commit.
 //
@@ -47,6 +61,8 @@ class CjkComposer {
     // from it. What is learned is written by save_learning(), or when the
     // last engine using it goes.
     void committed(bool learn);
+    // After admission, before cancel(): optional for older engine modules.
+    std::unique_ptr<CjkLearning> snapshot_learning();
     // Writes what every loaded engine learned and has not saved yet.
     static void save_learning();
     // Every loaded engine forgets what it learned into this folder, in

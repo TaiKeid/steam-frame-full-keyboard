@@ -32,6 +32,10 @@ struct SettingField {
     // A dropdown that opens a popup of its own (its action) instead of a
     // menu, with a pop-out icon where the chevron is: Theme's picker.
     bool pops{};
+    // Belongs to the nearest row above that isn't one: shown or usable only
+    // through it. Its label sits further in, beside a guide line that runs
+    // down the group (PanelView::settings_guides).
+    bool child{};
 };
 struct SettingsCard {
     std::string id, title;

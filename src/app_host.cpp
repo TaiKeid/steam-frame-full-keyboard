@@ -62,10 +62,13 @@ std::pair<std::string, std::string> App::check_hints(const HostHints& hints) con
 }
 
 void App::set_context(std::optional<std::string> context, const HostHints& hints) {
+    const bool was_private = hint_private();
     if (context != host_.context || hints.purpose != host_.hints.purpose) {
         clear_table_context(); // Clear future context; already-presented choices stay fixed.
     }
     if (context != host_.context) {
+        discard_japanese_learning();
+        discard_chinese_learning();
         // Nothing addressed to the old field may reach the new one: Type as
         // I speak phrases, swipe results and corrections, held keys and
         // modifiers, open composition (discarded, not committed), and queued
@@ -81,7 +84,7 @@ void App::set_context(std::optional<std::string> context, const HostHints& hints
         send_wait_since_.reset();
         swipe_track_.reset();
         discard_swipe();
-        swipe_space_ = false;
+        swipe_space_ = SwipeSpace::None;
         cancel(true);
         output_.cancel();
         // A new field's first quote opens (R144), after no digit (R158).
@@ -89,14 +92,49 @@ void App::set_context(std::optional<std::string> context, const HostHints& hints
         after_digit_ = false;
         // The old context's hints end with it.
         end_language_hint();
-        if (host_.num_before) {
-            keyboard_.set_num(*host_.num_before);
-            host_.num_before.reset();
-        }
-        host_.numpad_shown = false;
+        end_numeric_hint();
     }
+    const bool purpose_changed = context == host_.context && hints.purpose != host_.hints.purpose;
     host_.context = std::move(context);
     host_.hints = host_.context ? hints : HostHints{};
+    output_.set_private_text(hint_private());
+    if (was_private && !hint_private()) {
+        // A gesture still held in the private field cannot start a public word on release.
+        if (key_flick_) {
+            cancel_pointer(key_flick_->pointer);
+        }
+        if (flick_track_) {
+            cancel_pointer(flick_track_->pointer);
+        }
+    }
+    if (hint_no_suggestions()) {
+        discard_japanese_learning();
+        discard_chinese_learning();
+    }
+    if (was_private != hint_private()) {
+        keymap_->cancel_compose();
+        punctuation_turns_.clear();
+        after_digit_ = false;
+    }
+    select_field_composer();
+    if (hint_private() && !was_private) {
+        enter_private_field();
+    } else if (purpose_changed && hint_no_suggestions()) {
+        discard_word_learning();
+        // A terminal also stops offering corrections and automatic spaces.
+        forget_swiped_word();
+        if (key_flick_) {
+            key_flick_->after_swipe = false;
+        }
+    } else if (purpose_changed && hint_no_autospace()) {
+        // An email or URL field: a swiped word's alternatives still work, but
+        // no space goes in, so none is kept to watch for (R458).
+        swipe_space_ = SwipeSpace::None;
+        if (key_flick_) {
+            key_flick_->after_swipe = false;
+        }
+    }
+    output_.set_automatic_spaces(!hint_no_autospace());
     output_.set_terminal_hint(hint_terminal()); // for the Desktop's Unicode paste
     if (host_.context) {
         status_.clear(); // a new field starts without the last one's notices
@@ -107,10 +145,9 @@ void App::set_context(std::optional<std::string> context, const HostHints& hints
     if (host_.context) {
         if (host_.hints.purpose == "number" || host_.hints.purpose == "pin") {
             host_.numpad_shown = true;
-            if (!host_.num_before) {
-                host_.num_before = keyboard_.num();
-            }
             keyboard_.set_num(true);
+        } else {
+            end_numeric_hint();
         }
         if (!host_.hints.language.empty() && host_.hints.language != settings_.active.language) {
             Selection selection = settings_.active;
@@ -142,6 +179,15 @@ void App::set_context(std::optional<std::string> context, const HostHints& hints
                            host_.context ? json_object_new_string(host_.context->c_str()) : nullptr);
     host_event("target", std::move(fields));
     dirty = true;
+}
+
+void App::end_numeric_hint() {
+    if (host_.numpad_shown) {
+        // Hints change only runtime state. Explicit Num Lock choices still
+        // update settings_, so the latest user preference owns restoration.
+        keyboard_.set_num(settings_.num_lock);
+        host_.numpad_shown = false;
+    }
 }
 
 bool App::language_hint_in_place() const {
@@ -423,6 +469,9 @@ std::pair<std::string, std::string> App::host_settings_set(json_object* values, 
             settings_.swipe_typing = pending_swipe_typing_ = on;
         } else if (key == "typing_suggestions") {
             settings_.typing_suggestions = pending_typing_suggestions_ = on;
+            if (!on) {
+                discard_word_learning();
+            }
         } else if (key == "swipe_switch") {
             settings_.swipe_switch = on;
         } else if (key == "haptic_sounds_switch") {
@@ -472,6 +521,9 @@ std::pair<std::string, std::string> App::host_settings_set(json_object* values, 
     }
     if (before.swipe_typing != settings_.swipe_typing || before.swipe_switch != settings_.swipe_switch) {
         prepare_swipe();
+    }
+    if (before.typing_suggestions != settings_.typing_suggestions) {
+        lose_word();
     }
     if (dictation_open_ && !dictation_available()) {
         close_dictation();

@@ -153,12 +153,22 @@ struct Settings {
     bool streaming_support{};
     // Active only when the current language also supports swipe.
     bool swipe_typing{};
+    // Swiping and typing join with a space as on a phone (docs/configuration.md,
+    // Swipe typing): a swiped word after a typed one, a typed one after a
+    // swiped one. On unless turned off; off, only swiped words are spaced.
+    bool swipe_auto_space{true};
+    // Backspace right after a swiped word deletes the word whole; on unless
+    // turned off.
+    bool swipe_backspace_word{true};
     // Completions of the word being typed in the toolbar, where swipe is
     // offered (docs/configuration.md, Typing suggestions); on unless turned off.
     bool typing_suggestions{true};
     // Pull for Shift: a key pulled down types its Shift character; letters
     // pull to capitals only while swipe isn't active.
     bool key_flicks{};
+    // How far a key is pulled for its Shift character, in the key's own
+    // heights: .5, 1, 1.5 or 2.
+    double key_flick_distance{1};
     // The toolbar's own switches, saved apart from the Settings options above
     // and below: each works only while its option allows it.
     bool swipe_switch{true};
@@ -225,6 +235,7 @@ bool valid_background_surface(const std::string& surface);
 bool valid_haptic_sounds(const std::string& sounds);
 bool valid_haptic_effect(const std::string& effect);
 bool valid_haptic_volume(int volume);
+bool valid_key_flick_distance(double distance);
 // The on-device models (docs/dictation.md, On-device recognition): whether a
 // name is one, the file it is used from, and its download size in MB.
 bool valid_device_model(const std::string& model);

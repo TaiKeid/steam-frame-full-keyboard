@@ -485,23 +485,38 @@ class McBopomofoEngine final : public CjkEngine {
     }
     // The picks of the text that reached the field teach the model.
     void committed(bool learn) override {
-        if (!learn || learning_->folder.empty()) {
-            return;
+        if (learn && !learning_->folder.empty()) {
+            const auto picks = learning_picks();
+            if (!picks.empty()) {
+                learning_->remember(syllables_, picks);
+            }
         }
-        // The display and learning share override ownership. Editing or
-        // replacing a phrase must remove its learning intent at the same time.
+    }
+    std::function<void()> snapshot_learning() {
+        if (learning_->folder.empty()) {
+            return {};
+        }
+        auto picks = learning_picks();
+        if (picks.empty()) {
+            return {};
+        }
+        return [learning = learning_, syllables = syllables_, picks = std::move(picks)] {
+            learning->remember(syllables, picks);
+        };
+    }
+
+  private:
+    std::vector<Pick> learning_picks() const {
+        // Display and learning share override ownership. Only surviving
+        // explicit picks, with their original syllables, may teach the model.
         std::vector<Pick> picks;
         for (const auto& fixed : fixed_) {
             if (fixed.picked) {
                 picks.push_back({fixed.at, fixed.reading, fixed.value});
             }
         }
-        if (!picks.empty()) {
-            learning_->remember(syllables_, picks);
-        }
+        return picks;
     }
-
-  private:
     // A phrase over the active syllable: its reading and value.
     struct Choice {
         std::string value, reading;
@@ -821,4 +836,9 @@ framekeyboard_clear_cjk_v1(const char* learning_dir) {
             learning->forget(folder);
         }
     }
+}
+
+extern "C" __attribute__((visibility("default"))) void
+framekeyboard_snapshot_cjk_learning_v1(framekeyboard::CjkEngine* engine, std::function<void()>* action) {
+    *action = static_cast<framekeyboard::McBopomofoEngine*>(engine)->snapshot_learning();
 }

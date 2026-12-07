@@ -74,6 +74,8 @@ Measure idle CPU, process memory, redraw time and pointer-to-feedback latency on
 
 Typed text and clipboard contents must not appear in logs. Recovery must not paste or replay queued characters into a newly focused application.
 
+- In a dedicated shell receiver, start a reading and mark the field as a password or PIN. Confirm that the reading and candidates clear, direct keys still type, and swipe, dictation and learning stay off. With KDE Desktop Unicode set to Paste, use the mock clipboard to check that a private non-ASCII key makes no clipboard write.
+
 ## Emoji picker
 
 See [emoji picker](emoji.md#acceptance) for the full list. In the headset:
@@ -89,6 +91,8 @@ See [emoji picker](emoji.md#acceptance) for the full list. In the headset:
 - Set Haptic sounds to each mode and confirm effect and volume clicks preview it, keys pop, the toolbar button mutes without changing the setting, and pops stop while the microphone listens.
 - Uncheck Key vibration in the Typing card, apply, and confirm hovering keys, releasing them and a Pull for Shift flick no longer pulse and a press leaves only the controller's own trigger click, while key sounds still pop and dictation's listening cues still tick; re-check it and confirm the pulses return.
 - Turn on Pull for Shift. Pulling a key down types its Shift character, which slides into the key's middle while pulled; Space, Backspace, Enter and the arrows still act on press. The toolbar button pauses Pull for Shift and hides its characters, and keeps its state across a restart.
+- With Pull for Shift on, Pull distance shows under it at 1.0x. A key pulled down by about its own height fills and types its Shift character; pulled half as far it types the key itself. Choose 0.5x and 2.0x, apply, and confirm the pull needed follows, from the number row as from the bottom letter row; the choice keeps across a restart. Turn Pull for Shift off and the row goes.
+- With Swipe typing on, Auto-space and Delete word on Backspace show under it, both on. In a text field: type `hi`, swipe a word, type `s`, swipe a word, type `.`: the field reads `hi word s word.` with no space before the period. Swipe a word, press Backspace: the whole word goes and its space stays; swipe again and only one space separates the words. Hold Backspace after a swipe: only the word goes. Pick an alternative, then Backspace: the alternative goes. Turn both off and apply: `hi` then a swipe gives `hiword`, a letter after a swipe lengthens the word, and Backspace deletes one character. Repeat the Backspace check in dictation mode's editor.
 - With Extended key collision on, a tap in the gap between two keys types the nearer one; with it off, it types nothing. The flick layout's kana and digit pages keep their gaps.
 - Corner resizers: aiming either laser just outside either bottom corner fades in a bracket there that follows the case's rounded corner; aiming away fades it out, and the pin hides both. Dragging either corner scales the keyboard about its center, release keeps the size, and keys at the corner still type while the resizer shows. Repeat over apps with the dashboard closed and at the smallest and largest sizes.
 - Turn Num Lock on, close/reopen, and confirm its legends and mapping. Turn it off and repeat.
@@ -121,6 +125,7 @@ See [emoji picker](emoji.md#acceptance) for the full list. In the headset:
 
 ## Resident native replacement
 
+- With **Replace native keyboard** on, focus a Steam password field using dummy input. Confirm the stock keyboard opens and accepts controller typing. Repeat with a Steam text field that becomes a password field while Full Keyboard is open, then return to an ordinary field and check that Full Keyboard takes over again.
 - Invoke the native keyboard button, then repeatedly click/type on our panel. Native keys, collision and move line must remain absent; neither panel may loop open/closed. X must dismiss ours and keep both panels dismissed. The native button must then reopen ours, and another press must dismiss it. Repeat with automatic Steam field focus and field Enter/close handling. External requests lacking an exact restorable owner must remain native.
 - Enable replacement and Apply. Hold keys with both pointers, then X. All owned input releases, our panel hides, the process remains and native does not reappear for that dismissed session.
 - Invoke a native keyboard request again. The same resident process shows our panel and completes a new readiness handshake. Repeat after closing/reopening the dashboard.

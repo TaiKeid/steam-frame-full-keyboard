@@ -2597,10 +2597,10 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
     // the window behind; the watched hand then no longer points. Checked at
     // 4 Hz, like the resizers' dashboard pointer: no tap follows that fast.
     double gap_pointer_checked = -1;
-    auto cancel_device = [&](vr::TrackedDeviceIndex_t device) {
+    auto cancel_device = [&](vr::TrackedDeviceIndex_t device, bool clicked = false) {
         for (auto it = pointer_devices.begin(); it != pointer_devices.end();) {
             if (it->second == device) {
-                app.cancel_pointer(it->first);
+                app.cancel_pointer(it->first, clicked);
                 feedback.cancel_pointer(it->first);
                 it = pointer_devices.erase(it);
             } else {
@@ -2791,7 +2791,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                     app.summon();
                 },
             .dismiss_request = [&] { replacement.dismiss_request(); },
-            .cancel_device = [&](std::uint32_t device) { cancel_device(device); },
+            .cancel_device = [&](std::uint32_t device, bool clicked) { cancel_device(device, clicked); },
             // A system resume was a sleep; a worn-state change, the headset coming off.
             .sleep_input = [&] { app.suspend_input(headset_input.resumed()); },
         });
@@ -4345,10 +4345,13 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
             }
             for (auto it = gap_watches.begin(); it != gap_watches.end();) {
                 auto& [watch, trigger] = it->second;
+                // Its own trigger moving may click the app; the other hand
+                // taking the laser or nothing left to keep is a plain leave.
+                const bool pulled = !trigger.rests(watch.angle());
                 if (away || (pointing && *pointing != it->first) || !app.holds_typing_state() ||
-                    !trigger.rests(watch.angle())) {
+                    pulled) {
                     if (!away) {
-                        lifecycle.pointer_left(it->first, false);
+                        lifecycle.pointer_left(it->first, false, pulled);
                     }
                     it = gap_watches.erase(it);
                 } else {
@@ -4515,6 +4518,9 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                             sample.trigger, now - scene_released[hand] < GapTrigger::release_grace);
                     }
                     const bool rests = scene_gap[hand] && scene_gap[hand]->rests(sample.trigger);
+                    // A watched trigger that moved: a pull that may click the
+                    // app. One that can't be read leaves as before.
+                    const bool pulled = scene_gap[hand] && !rests;
                     if (!rests) {
                         scene_gap[hand].reset();
                     }
@@ -4529,8 +4535,9 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                         if (sample.device < hovered_devices.size()) {
                             hovered_devices[sample.device] = false;
                         }
-                        lifecycle.pointer_left(
-                            sample.device, drag.active() || keeps_held_key(sample.device, now, true));
+                        lifecycle.pointer_left(sample.device,
+                                               drag.active() || keeps_held_key(sample.device, now, true),
+                                               pulled);
                     }
                 }
                 if (sample.released) {
@@ -4561,7 +4568,8 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                 scene_idle[hand].reset();
                 scene_gap[other].reset();
                 scene_inside[other] = false;
-                lifecycle.pointer_left(samples[other].device, drag.active());
+                // This hand's trigger moved off the keys: it may click the app.
+                lifecycle.pointer_left(samples[other].device, drag.active(), true);
             }
             // The stick scrolls the emoji grid, the dictation editor, the
             // shortcut bar, its menu or the shortcut editor under its hand's

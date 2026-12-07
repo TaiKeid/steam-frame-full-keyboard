@@ -36,6 +36,9 @@ class EiSink : public KeySink {
     bool character_in_flight() const override;
     bool output_blocked() const override { return (text_ && text_->busy()) || entering(); }
     void cancel_text() override;
+    void finish_delivery() override;
+    void set_text_guard(std::function<bool()> guard) override { text_guard_ = std::move(guard); }
+    void set_private_text(bool value) override;
     int shortcut_code(xkb_keysym_t symbol, int fallback) override;
     std::optional<bool> num_lock_state() override { return num_lock_; }
     // The desktop focus watcher's window, an atomic read; it starts with the text path.
@@ -93,9 +96,10 @@ class EiSink : public KeySink {
         std::vector<std::size_t> character_ends; // key index after each character
         std::size_t next{};
         double next_at{};
-        bool failed{};
+        bool failed{}, uncertain{};
         std::optional<std::uint64_t> write; // the clipboard write a paste waits for
         std::size_t paste_at{};             // key index of Ctrl+V's first event
+        std::size_t paste_trigger{};        // key index after the paste key's down
         std::uint64_t served{};
         double deadline{};
         std::optional<double> clipboard_since; // When Ctrl+V first waited for the clipboard.
@@ -109,6 +113,10 @@ class EiSink : public KeySink {
         std::optional<double> read_at;
         // No one read the paste: its text may still be typed.
         bool unread{};
+        bool stopped{}; // Result stays owned, but no more entry keys may go out.
+        bool private_text{};
+        bool no_fallback{}; // A private hint forbids restarting an unread public paste elsewhere.
+        std::pair<std::uint32_t, std::uint64_t> focus;
     };
     static std::size_t entered(const Entry& entry);
     bool desktop_target();
@@ -116,7 +124,7 @@ class EiSink : public KeySink {
     // Reads Gamescope's focus: the nested Desktop's, or a streaming client's.
     void follow_focus();
     Clipboard* entry_clipboard(const Entry& entry) const {
-        return entry.stream ? stream_paste_ : desktop_paste_;
+        return entry.private_text ? nullptr : entry.stream ? stream_paste_ : desktop_paste_;
     }
     bool needs_entry(const std::string& text);
     bool enter(const std::string& text, std::size_t deletions);
@@ -124,12 +132,13 @@ class EiSink : public KeySink {
     void follow_stream_reads(Entry& entry, const Clipboard* clipboard);
     void release_entry_keys();
     bool entering() const {
-        return entry_ && !entry_->failed && !entry_->unread &&
+        return entry_ && !entry_->failed && !entry_->unread && !entry_->stopped &&
                (entry_->next < entry_->keys.size() || (entry_->write && !entry_->taken));
     }
     void read_keymap();
     bool on_keymap(const std::string& text) const;
     void service_text();
+    bool text_continuation_allowed() const;
     bool connect();
     void connection_lost();
     std::unique_ptr<xkb_context, decltype(&xkb_context_unref)> xkb_{nullptr, xkb_context_unref};
@@ -143,6 +152,9 @@ class EiSink : public KeySink {
     std::optional<Entry> entry_;
     std::size_t entry_delivered_{};
     bool last_entry_{}, desktop_now_{}, stream_now_{};
+    std::pair<std::uint32_t, std::uint64_t> text_focus_;
+    std::function<bool()> text_guard_;
+    bool private_text_{};
     // Started by the first question about the focused app: Cut, Copy and
     // Paste ask it every frame, so it watches from the start.
     mutable std::unique_ptr<DesktopFocus> desktop_;

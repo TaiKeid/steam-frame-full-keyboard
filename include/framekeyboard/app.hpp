@@ -189,13 +189,23 @@ class App {
     // This also enables the existing off-key/caret watch for Chinese, without
     // a new timer. Pointing away at rest keeps adjacency until an observed edit.
     bool holds_typing_state() const {
-        return table_context_.active() || swipe_waiting_ || !swipe_candidates_.empty() || swipe_space_ ||
-               ((!typing_suggestions_.empty() || word_open()) && suggesting()) || reopen_ || follow_up_ ||
-               (last_commit_ && last_commit_->queued == output_.queued());
+        return table_context_.active() || output_.caret_edits_pending() || reopening_ ||
+               swipe_waiting_ || !swipe_candidates_.empty() || swipe_space_ != SwipeSpace::None ||
+               ((!typing_suggestions_.empty() || word_open()) && suggesting()) || reopen_ ||
+               follow_up_ || (last_commit_ && last_commit_->queued == output_.queued());
     }
     // clicked: the pointer pulled its trigger off the keyboard, so it may
     // have moved the field's cursor: the word ends whichever hand typed it.
     void cancel_pointer(unsigned pointer, bool clicked = false);
+    // Another hand than `pointer` holds a key, a swipe or a flick on the
+    // keys. Pressing took SteamVR's laser from this one, which is then
+    // canceled, but the field's cursor has not moved.
+    bool other_hand_on_keys(unsigned pointer) const {
+        return keyboard_.other_pointer_pressed(pointer) ||
+               (swipe_track_ && swipe_track_->pointer != pointer) ||
+               (key_flick_ && key_flick_->pointer != pointer) ||
+               (flick_track_ && flick_track_->pointer != pointer);
+    }
     // The pointer holds a repeating key, such as Backspace, in the keyboard,
     // the dictation editor or the address popup. It stays held after the
     // laser leaves the panel, until the trigger's release
@@ -562,6 +572,7 @@ class App {
     // Restores the selection a context's language hint replaced, unless the
     // user chose another meanwhile.
     void end_language_hint();
+    void end_numeric_hint();
     // The hinted layout and language are still the active ones.
     bool language_hint_in_place() const;
     // What a save writes: a hint still in place is the field's, not the
@@ -575,8 +586,7 @@ class App {
         HostHints hints;
         // A hinted language replaced this selection until the context ends.
         std::optional<Selection> before_language;
-        Selection hinted;               // the layout and language the hint chose
-        std::optional<bool> num_before; // Num Lock before a number hint
+        Selection hinted; // the layout and language the hint chose
         bool numpad_shown{};
         HostChrome chrome;
         bool lock_move{}, lock_resize{}, forwarded{};
@@ -612,6 +622,7 @@ class App {
     // Saves the pending Settings and closes them, as Apply does.
     void apply_settings();
     void refresh_typing();
+    void enter_private_field();
     bool japanese_key(const Key& key, bool execute, const std::set<int>& mods);
     void commit_japanese();
     void convert_japanese();
@@ -624,7 +635,7 @@ class App {
     // A copy of the composer for the worker, with what it reads of App's
     // own: the learning permission now, and a snapshot of the choices.
     JapaneseComposer japanese_copy();
-    void learn_japanese();
+    void learn_japanese(JapaneseComposer* saved = nullptr);
     void drop_live_requests();
     // Whether every request to the worker has its answer taken, so the
     // composer's record of what was last converted is the worker's.
@@ -748,8 +759,9 @@ class App {
     LearnedWords& learned_words(const std::string& lexicon);
     // Follows the word being typed: text this keyboard typed, typed or
     // swiped, a Backspace, and anything that ends it or makes it unknown.
-    void track_typed(const std::string& text);
-    void track_backspace();
+    void track_typed(const std::string& text, OutputFocus destination);
+    void adopt_word_focus(OutputFocus destination);
+    void track_backspace(OutputFocus destination);
     // The word before the cursor, as the keys typed it; empty after a space.
     std::string current_word() const;
     // Whether one is being typed: what the keys typed ends in a letter.
@@ -770,6 +782,10 @@ class App {
     // Learns `word`, which ended at `end` in typed_text_, unless it already
     // counted there.
     void learn_word(const std::string& word, std::size_t end);
+    std::shared_ptr<OutputController::Receipt> begin_word_delivery(OutputFocus destination);
+    void observe_word_delivery();
+    void discard_word_learning();
+    void record_word(const std::string& lexicon, const std::string& word);
     // The cursor may have moved: typing goes on at a word's start.
     void lose_word();
     void update_typing_suggestions();
@@ -802,13 +818,15 @@ class App {
     // Whether a press of this key can start a swipe.
     bool swipes(const Key& key, const std::set<int>& modifiers) const;
     // Pull for Shift (Settings): a key that types a character types it on
-    // release instead, never repeating, and pulled down by flick_distance
-    // its Shift character. Space, the numpad
+    // release instead, never repeating, and pulled down by its own height
+    // times key_flick_distance its Shift character. Space, the numpad
     // and keys that edit or move keep acting on press.
     struct KeyFlickTrack {
         unsigned pointer{};
         std::string key;
         double y{};               // Press point in layout coordinates.
+        double distance{};        // The pull that makes a flick, in layout units.
+        bool after_swipe{};       // Pressed right after a swiped word (space_after_swipe).
         std::set<int> modifiers;  // At the press, for the tap.
         xkb_keysym_t symbol{};    // The tap's, before down() consumes a latched Shift.
         bool shifts{}, flicked{}; // A Shift character to flick to; pulled down far enough.
@@ -818,6 +836,38 @@ class App {
         bool admit_on_release{};
     };
     std::optional<KeyFlickTrack> key_flick_;
+    // What a swiped word typed next follows, which decides its space
+    // (swipe_space_): nothing it joins with one, a typed character that ends
+    // a word (with Swipe auto-space), or a swiped word.
+    enum class SwipeSpace { None, Typed, Swiped };
+    // A key other than a latching Shift or Caps Lock ends the swiped word:
+    // its alternatives go, and so does the space the next swiped word would
+    // take. Returns what that space was, for the text this key types.
+    SwipeSpace leave_swiped_word(const Key& key);
+    // With Swipe auto-space, text typed right after a swiped word takes a
+    // space first when it starts a word: a letter, a digit, an opening bracket
+    // or quote, a currency sign, or one of ¿ ¡ & @ #. Not ., ! or ?.
+    bool space_after_swipe(bool after_swipe, const std::string& text) const;
+    // The space and the text after it are two entries in the target's queue,
+    // or two edits of dictation's editor: whether both fit, saying so when not.
+    bool room_for_space(const std::string& text);
+    // The swiped word's alternatives, its deletion and either space go: the
+    // cursor is no longer known to be after it.
+    void forget_swiped_word();
+    // forget_swiped_word() once a held key has repeated past the word.
+    void retire_swipe_on_repeat();
+    // Sets swipe_space_, and for a space the window it belongs to.
+    void set_swipe_space(SwipeSpace space, OutputFocus target);
+    // What a swiped word typed right after `text` follows: Typed when it ends
+    // in a letter, a digit, sentence punctuation, a closing bracket or quote,
+    // or %; otherwise nothing, as after a space or an opening bracket.
+    static SwipeSpace space_after(const std::string& text);
+    // space_after(text) while swiping and Auto-space are on; None otherwise.
+    SwipeSpace typed_space(const std::string& text) const;
+    // Backspace right after a swiped word, nothing typed since, deletes the
+    // word whole, the space before it staying (Delete swiped words whole).
+    // nullopt where Backspace acts as usual; otherwise whether it went down.
+    std::optional<bool> delete_swiped_word(unsigned pointer, const Key& key, double now);
     bool key_flick_key(const Key& key, const std::set<int>& modifiers);
     // A JIS kana key typing its kana: not in Latin mode, where it types its
     // letter or symbol as on any keyboard.
@@ -828,7 +878,7 @@ class App {
     // The key's Shift character as its legend shows it, for the flick.
     std::string key_flick_legend(const Key& key) const;
     bool key_flick_down(unsigned pointer, const Key& key, double x, double y, double now,
-                        const std::set<int>& modifiers);
+                        const std::set<int>& modifiers, bool after_swipe);
     // True when the pull crosses into a flick, for VR's haptic tick.
     bool key_flick_move(double x, double y);
     void finish_key_flick();
@@ -1025,6 +1075,9 @@ class App {
     bool pending_swipe_typing_{};
     bool pending_typing_suggestions_{true};
     bool pending_key_flicks_{};
+    double pending_key_flick_distance_{1};
+    bool pending_swipe_auto_space_{true};
+    bool pending_swipe_backspace_word_{true};
     bool pending_emoji_close_on_select_{};
     bool pending_flick_only_{};
     bool pending_flick_katakana_{};
@@ -1059,6 +1112,20 @@ class App {
     // language is in use, and goes when the language is removed.
     void sync_chinese();
     std::map<std::string, std::unique_ptr<CjkComposer>> chinese_engines_; // By input method.
+    struct ChineseLearning {
+        OutputFocus destination;
+        std::optional<std::string> field;
+        std::uint64_t generation{};
+        std::shared_ptr<OutputController::Receipt> receipt;
+        std::unique_ptr<CjkLearning> choice;
+    };
+    std::deque<ChineseLearning> chinese_learning_;
+    std::uint64_t chinese_learning_generation_{};
+    void discard_chinese_learning() {
+        ++chinese_learning_generation_;
+        chinese_learning_.clear();
+    }
+    void observe_chinese_learning();
     // Where the Chinese engines keep what they learn; empty for an image
     // export, which learns nothing.
     fs::path chinese_learning_dir() const;
@@ -1274,6 +1341,9 @@ class App {
     TextOutput* text_output_;
     KeyboardState keyboard_;
     JapaneseComposer composition_;
+    std::optional<OutputFocus> composition_focus_;
+    // Observe before accepting input or worker answers, not just once per frame.
+    void observe_composition_focus(bool beginning = false);
     JapaneseWords japanese_words_; // What the composer completes readings to.
     JapaneseWords japanese_kaomoji_;
     // The usual conversions of common phrases (japanese/preferred.tsv), and
@@ -1283,15 +1353,18 @@ class App {
     // Every conversion committed, by its typed reading: live candidates offer
     // it back while its start is typed again (JapaneseComposer::set_learned).
     NextWords japanese_completions_;
-    std::unique_ptr<CjkComposer> cjk_;
+    std::unique_ptr<CjkComposer> profile_cjk_;
+    // Private fields use the layout's direct keys. Keep the profile's engine loaded.
+    CjkComposer* cjk_{};
+    void select_field_composer() { cjk_ = hint_private() ? nullptr : profile_cjk_.get(); }
     DeliveredContext table_context_;
-    std::uint32_t table_context_window_{};
+    OutputFocus table_context_focus_;
     bool table_context_allowed() const;
     void clear_table_context();
     void observe_table_context();
     struct TableDelivery {
         DeliveredContext::Ticket receipt;
-        std::uint32_t window{};
+        OutputFocus destination;
         std::optional<std::string> field;
         const CjkComposer* composer{};
     };
@@ -1321,6 +1394,7 @@ class App {
         // The output's counts right after the commit: any change means
         // something was sent since, or the phrase may have been dropped.
         std::uint64_t queued{}, failures{}, cancels{};
+        OutputFocus destination;
     };
     std::optional<Reopen> reopen_;
     // The phrase a Japanese commit typed, while the strip offers what may
@@ -1328,7 +1402,18 @@ class App {
     // Prediction). A press anywhere but the candidates, a key after the
     // commit, a trigger pulled off the keys or the keyboard hiding ends it; a choice
     // types at once.
+    struct JapaneseContext {
+        OutputFocus destination;
+        std::optional<std::string> field;
+        bool operator==(const JapaneseContext&) const = default;
+    };
+    JapaneseContext japanese_context() const { return {output_.focus(), host_.context}; }
+    bool japanese_context_is(const JapaneseContext& context) const {
+        return context.destination == output_.focus() && context.field == host_.context;
+    }
+    void observe_japanese_context();
     std::optional<std::string> follow_up_;
+    std::optional<JapaneseContext> follow_up_context_;
     // Kept for follow_up_ until the next commit learns a pair.
     const std::vector<std::string>& follow_ups() const;
     struct FollowUps {
@@ -1346,16 +1431,41 @@ class App {
     struct LastCommit {
         std::string text;
         std::uint64_t queued{};
+        JapaneseContext context;
+        std::shared_ptr<OutputController::Receipt> receipt;
     };
     std::optional<LastCommit> last_commit_;
-    // After a commit reached the field: learns that it followed the last.
-    void follow_commit(const std::string& text, std::uint64_t queued_before);
+    struct JapaneseLearning {
+        JapaneseContext context;
+        std::uint64_t generation{}, adjacency_generation{};
+        std::shared_ptr<OutputController::Receipt> receipt, previous_receipt;
+        std::string text, previous, typed;
+        std::vector<std::pair<std::string, std::string>> words;
+        // Only an asynchronous, learnable conversion needs a composer snapshot.
+        std::unique_ptr<JapaneseComposer> composer;
+    };
+    std::deque<JapaneseLearning> japanese_learning_;
+    std::uint64_t japanese_learning_generation_{}, japanese_adjacency_generation_{};
+    void break_japanese_adjacency() {
+        ++japanese_adjacency_generation_;
+        last_commit_.reset();
+    }
+    void discard_japanese_learning() {
+        ++japanese_learning_generation_;
+        japanese_learning_.clear();
+        last_commit_.reset();
+    }
+    void follow_commit(JapaneseLearning& learning, std::uint64_t queued_before);
+    void admit_japanese_learning(JapaneseLearning learning, JapaneseComposer* current = nullptr);
+    void record_japanese_learning(JapaneseLearning& learning, JapaneseComposer* current);
+    void observe_japanese_learning();
     void tick_next_words();
     // ↶'s Backspaces on their way: the reading comes back once the queue has
     // delivered this many entries in all, with no failure since.
     struct Reopening {
         std::string reading;
-        std::uint64_t completed{}, failures{};
+        std::uint64_t completed{}, failures{}, cancels{};
+        OutputFocus destination;
         // The last tick that saw an entry delivered, and the count then; -1
         // before the first tick.
         double since{-1};
@@ -1466,17 +1576,36 @@ class App {
     // The laser left after releasing the pending swipe: the target's cursor
     // may have moved, so its word is discarded.
     bool swipe_detached_{};
+    std::optional<unsigned> swipe_pointer_; // The hand whose swipe is decoding.
+    OutputFocus swipe_decode_target_{};     // Where the gesture finished.
+    // The hand that pressed the panel last: SteamVR gives it the laser and
+    // cancels the other, whose state then stays (cancel_pointer).
+    std::optional<unsigned> last_presser_;
     // What the keys typed since the cursor last may have moved, taken to
     // start at a word's start, so Backspace steps back into earlier words;
     // the word being typed ends it. Its completions show when no swipe
     // alternatives do.
     std::string typed_text_;
+    std::uint64_t typed_repeat_order_{}; // Repeats ordered before this tracked text.
     // A word punctuation ended, waiting for a space; and the last word that
     // counted. Both with where they end in typed_text_.
     std::optional<std::pair<std::size_t, std::string>> pending_word_, counted_;
-    std::map<unsigned, double> held_keys_; // Typing keys still held, by pointer: their press.
-    std::optional<unsigned> word_pointer_; // The pointer that typed into the word last.
-    std::uint32_t word_window_{};          // Where the word is typed.
+    std::shared_ptr<OutputController::Receipt> word_delivery_, word_prefix_delivery_;
+    bool word_unconfirmed_{}; // A prefix entered while learning could not observe its delivery.
+    struct PendingWordLearning {
+        std::string lexicon, word;
+        std::shared_ptr<OutputController::Receipt> receipt;
+    };
+    std::deque<PendingWordLearning> word_learning_;
+    // Typing keys still held, by pointer: their press, and whether they
+    // repeat now, typing or deleting through the output's own repeats.
+    struct HeldKey {
+        double at{};
+        bool repeating{};
+    };
+    std::map<unsigned, HeldKey> held_keys_;
+    std::uint32_t word_window_{};          // Where the word is typed,
+    std::uint64_t word_focus_{};           // and SteamOS Desktop's activation then.
     bool stream_paste_routed_{};           // The sink has the clipboard for a streaming client.
     std::vector<std::string> typing_suggestions_;
     WordListLoader word_list_loader_;
@@ -1493,7 +1622,20 @@ class App {
     std::string swipe_committed_;
     std::uint64_t swipe_failures_{}; // Output failures when swipe_committed_ was sent.
     bool swipe_notice_{};            // status_ explains removed alternatives.
-    bool swipe_space_{};             // The previous output was a swiped word.
+    SwipeSpace swipe_space_{};
+    // The window the last swiped word, or the character before the next
+    // word's space, went to, and SteamOS Desktop's
+    // activation then: its windows share one Gamescope window. Its
+    // alternatives, its deletion and the space after it count only while
+    // that window has the keys: one that took them without a click has its
+    // own cursor and text. Focus that only passes through, as over the
+    // dashboard's bar, changes nothing.
+    OutputFocus swipe_target_{};
+    std::uint64_t swipe_repeat_order_{}; // Repeats ordered before this word or space.
+    bool swiped_here() const {
+        return local_text() ||
+               (output_.focus() == swipe_target_ && !output_.repeat_precedes_edit(swipe_repeat_order_));
+    }
     std::atomic<double> slow_work_deadline_{};
     bool emoji_open_{};
     std::optional<unsigned> emoji_key_pointer_; // Holds the emoji key; release toggles the picker.
@@ -1544,14 +1686,15 @@ class App {
             while (delete_before-- > 0) {
                 editor_.backspace();
             }
-            return editor_.type(text);
+            return text.empty() || editor_.type(text); // nothing to type: a deletion
         }
         bool taps_then_text(int, std::size_t, const std::string&) override { return false; }
 
-      private:
         // Whole or not at all, where the editor by itself takes what has room:
         // a word's alternatives and a reading count on all of it being there.
         bool fits(const std::string& text, std::size_t freed) const;
+
+      private:
         DictationEditor& editor_;
     };
     struct EditorRepeat {
@@ -1606,8 +1749,8 @@ class App {
         int paste_stage{};
         std::uint64_t paste_write{}, paste_served{};
         double paste_at{};
-        // Gamescope's focused window when Send was pressed: every piece is for it.
-        std::uint32_t window{};
+        // The destination when Send was pressed: every piece is for it.
+        OutputFocus destination;
     };
     bool tick_paste(double now);
     // Erases a delivered piece from the editor and moves on; after the last,
@@ -1625,14 +1768,14 @@ class App {
     // may have arrived, so the editor marks it. `moved`: another window took focus.
     void stop_send(bool attempted, bool moved = false);
     std::optional<Sending> sending_;
-    std::uint32_t send_window_{}; // Focused when Send was pressed, for a Send that waits.
+    OutputFocus send_destination_; // Chosen when Send was pressed, for a Send that waits.
     // The status a stopped Send set; while it shows, it shows on the card
     // above the case (PanelView::status_card), whichever check stopped it.
     std::string send_status_;
-    // Whether Gamescope's focus left `window`, the one output was accepted
-    // for; never for 0, a target that names no window (KeySink::focused_window).
-    bool window_moved(std::uint32_t window) const {
-        return window && output_.focused_window() != window;
+    // An unnamed destination has no window to protect; named Desktop windows
+    // also retain their activation, including while the output queue is empty.
+    bool destination_moved(OutputFocus destination) const {
+        return (destination.window || destination.serial) && output_.focus() != destination;
     }
     // Live dictation (docs/dictation.md, Capturing). The helper starts on the
     // first capture, Test or download, and exits once dictation is off and
@@ -1672,7 +1815,7 @@ class App {
     static constexpr long max_direct_waiting = 1000;
     // Stops capture and drops every phrase not yet typed, with the status
     // `key` names, if any.
-    void stop_direct(std::string_view key);
+    void stop_direct(std::string_view key, bool cancel_output = true);
     void direct_phrase(const std::string& text);
     // Live words (docs/dictation.md, Type as I speak): the phrase being
     // spoken, its last partial guesses and the words typed from them. A word
@@ -1708,6 +1851,7 @@ class App {
         int stage{1};
         std::uint64_t write{}, served{}, failures{};
         double at{};
+        std::shared_ptr<OutputController::Receipt> chord{};
     };
     std::optional<DirectPaste> direct_paste_;
     bool direct_type_only_{}; // the clipboard failed this session; phrases are typed
@@ -1725,10 +1869,10 @@ class App {
     // The last reason waiting phrases could not go out, logged once per change.
     std::string direct_wait_reason_;
     std::uint64_t direct_request_{}, native_request_{};
-    // The window the session types into: focused when its first text went
-    // out, or when Enter continued after another window took focus. 0 until
-    // then, so a mic tap before the window is chosen stops nothing.
-    std::uint32_t direct_window_{};
+    // The session destination, chosen before its first text or clipboard write,
+    // or by Enter after focus moved. Empty until then so a mic tap before
+    // the window is chosen stops nothing.
+    std::optional<OutputFocus> direct_destination_;
     // Another window took focus before the front phrase went out: it waits
     // for Enter, as a refused phrase does.
     void block_direct_for_window();
@@ -1949,7 +2093,7 @@ class App {
     std::optional<BarPress> bar_press_;
     bool bar_menu_{};
     // Shortcuts and macros is on, and no shell runs the keyboard.
-    bool shortcuts_enabled() const { return settings_.shortcuts && !hosted(); }
+    bool shortcuts_enabled() const { return settings_.shortcuts && !hosted() && !hint_private(); }
     // The bar or the empty bar shows: not in Settings or dictation mode.
     bool bar_shown() const;
     // The bar showing, or null for the empty bar and for none.
