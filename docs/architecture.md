@@ -422,6 +422,15 @@ profile loaded. Latin mode bypasses phonetic input, punctuation conversion,
 Pinyin swipe recognition and phonetic key legends. Password and PIN fields
 continue to bypass the composer.
 
+Quick English shares the English (US) swipe word list, case rules and
+learning file. The language selection stays in place. The swipe keyboard
+takes its geometry from the visible layout, including the Japanese flick
+keyboard's English page. An open Japanese reading keeps its candidates.
+Switching scripts clears alternatives, partial words and pending spacing.
+A switch during Chinese or English swipe decoding waits for delivery in
+the original mode. The swipe worker prepares the next word list while
+ordinary taps continue to work.
+
 `src/chinese_phrases.inc` contains 276 manually specified everyday and game
 chat readings. Each has two integer frequency weights. Each weight is
 the bit length of the number of non-overlapping occurrences within every

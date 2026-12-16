@@ -4971,9 +4971,490 @@ void chinese_learning_confirmation_order() {
     }
 }
 
+void held_english_gesture_focus(App& app, TextSink& sink) {
+    const auto [x, y] = key_point(app, "KeyH");
+    const auto [ex, ey] = key_point(app, "KeyE");
+    for (bool serial : {false, true}) {
+        for (bool tick : {false, true}) {
+            for (bool drag : {false, true}) {
+                require(app.down(0, x, y, monotonic_seconds()), "held English letter");
+                if (drag) {
+                    app.move(0, ex, ey);
+                }
+                if (serial) {
+                    ++sink.serial;
+                } else {
+                    ++sink.window;
+                }
+                if (tick) {
+                    app.tick(monotonic_seconds());
+                    require(!app.pointer_pressed(0), "focus change releases the gesture");
+                }
+                app.up(0, drag ? ex : x, drag ? ey : y);
+                app.tick(monotonic_seconds());
+                require(!app.pointer_pressed(0) && sink.text.empty() &&
+                            !has_control(app.view(), "swipe-candidate-0"),
+                        "a stale English tap or swipe cannot reach a new activation");
+            }
+        }
+    }
+}
+// Hold an English decode across a second gesture without relying on the
+// host's inference speed. The private sink is the only delivery target.
+struct EnglishGestures {
+    TemporaryDirectory directory;
+    TextSink sink;
+    std::shared_ptr<std::vector<int>> path = std::make_shared<std::vector<int>>();
+    std::shared_ptr<std::atomic<bool>> hold = std::make_shared<std::atomic<bool>>(false);
+    std::unique_ptr<App> app;
+    explicit EnglishGestures(const std::string& id) {
+        fs::create_directories(directory.path / "swipe/lexicons");
+        std::ofstream(directory.path / "swipe/lexicons/en-us.tsv")
+            << "hello\t200\nhelo\t100\nworld\t300\nworllld\t100\n";
+        Settings s;
+        const bool flick = id == "ja-flick";
+        s.active = {flick                   ? "ja-flick-12"
+                    : id.starts_with("ja-") ? "ja-jis-full"
+                                            : "en-us-full",
+                    id, "graphite"};
+        s.favorites.push_back({"de", "German", {"international-full", "de-de", "graphite"}});
+        s.swipe_typing = true;
+        save_settings(directory.path, s);
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = options.background_chinese = true;
+        options.swipe_encoder = [path = path, hold = hold] {
+            auto encoder = std::make_unique<FakeEncoder>();
+            encoder->path = path;
+            encoder->hold = hold;
+            encoder->calls = std::make_shared<int>(0);
+            return encoder;
+        };
+        sink.window = 7;
+        app = std::make_unique<App>(options, sink);
+        app->set_context("test");
+        app->tick(monotonic_seconds());
+        if (id.starts_with("ja-")) {
+            tap(*app, flick ? "mode" : "KanaMode");
+        } else if (id.starts_with("zh-")) {
+            click(*app, "ime-toggle");
+        }
+        settle(*app, [&] { return app->swipe_ready(); });
+        require(app->swipe_ready(), "English swipe ready");
+        *path = path_of(keyboard_for(app->view().layout->id, id), U"helo");
+    }
+    ~EnglishGestures() { *hold = false; }
+    void start() {
+        *hold = true;
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+    }
+};
+void switching_after_swipe() {
+    for (const std::string id : {"en-us", "ja-kana", "ja-romaji", "ja-flick"}) {
+        EnglishGestures f(id);
+        f.start();
+        click(*f.app, "language-cycle");
+        require(f.app->selection().language == id && f.sink.text.empty(),
+                "cycle waits for released swipe");
+        *f.hold = false;
+        settle(*f.app, [&] { return f.app->selection().language == "de-de"; });
+        require(f.app->selection().language == "de-de" && received(f.sink, 0) == "hello" &&
+                    !has_control(f.app->view(), "swipe-candidate-0"),
+                "English delivery precedes cycling");
+        tap(*f.app, "KeyX");
+        require(received(f.sink, 0) == "hellox", "cycling forgets the old word's space");
+    }
+    for (int gesture : {0, 1, 2}) {
+        EnglishGestures f("ja-flick");
+        f.start();
+        auto [x, y] = key_point(*f.app, "mode");
+        f.app->down(0, x, y, monotonic_seconds());
+        if (gesture == 1) {
+            x -= 120;
+            f.app->move(0, x, y);
+        }
+        f.app->up(0, x, y);
+        require(f.app->view().flick_latin, "no page change during decoding");
+        if (gesture == 2) {
+            ++f.sink.serial;
+            f.app->tick(monotonic_seconds());
+        }
+        *f.hold = false;
+        if (gesture == 2) {
+            tap(*f.app, "KeyX");
+            require(received(f.sink, 0) == "x" && f.app->view().flick_latin,
+                    "new target drops both the word and its queued switch");
+        } else {
+            settle(*f.app, [&] { return !f.app->view().flick_latin; });
+            auto v = f.app->view();
+            require(!v.flick_latin && v.flick_digits == (gesture == 0) &&
+                        received(f.sink, 0) == "hello" && !has_control(v, "swipe-candidate-0"),
+                    "single mode tap or left flick survives decoding");
+        }
+    }
+}
+void old_flick_page_gestures() {
+    for (const std::string key : {"ArrowRight", "Enter", "Backspace", "KeyQ", "ShiftLeft"}) {
+        for (bool mode_first : {false, true}) {
+            EnglishGestures f("ja-flick");
+            auto& app = *f.app;
+            const auto [mx, my] = key_point(app, "mode");
+            const auto [x, y] = key_point(app, key);
+            f.start();
+            app.down(1, mx, my, monotonic_seconds());
+            app.down(0, x, y, monotonic_seconds());
+            if (mode_first) {
+                app.up(1, mx, my);
+            }
+            app.up(0, x, y);
+            if (!mode_first) {
+                app.up(1, mx, my);
+            }
+            *f.hold = false;
+            settle(app, [&] { return app.view().flick_digits; });
+            app.tick(monotonic_seconds() + .70);
+            app.tick(monotonic_seconds() + .78);
+            require(app.view().flick_digits && !app.pointer_pressed(0) && !app.pointer_pressed(1) &&
+                        f.sink.events.empty() && received(f.sink, 0) == "hello",
+                    "overlapping a queued mode switch never strands a held key: " + key);
+        }
+    }
+    for (const std::string key : {"ArrowRight", "ArrowDown", "Enter", "KeyQ"}) {
+        for (bool left : {false, true}) {
+            EnglishGestures f("ja-flick");
+            auto& app = *f.app;
+            auto center = [&](std::string_view action) {
+                auto v = app.view();
+                for (const auto& k : v.layout->keys) {
+                    if (k.action == action) {
+                        const auto r = panel_rect(v, k.bounds);
+                        return std::pair{r.x + r.width / 2, r.y + r.height / 2};
+                    }
+                }
+                throw std::runtime_error("missing flick page key");
+            };
+            auto [mx, my] = center("mode");
+            auto [x, y] = center(key);
+            f.start();
+            app.down(1, mx, my, monotonic_seconds());
+            if (left) {
+                mx -= 140;
+                app.move(1, mx, my);
+            }
+            app.up(1, mx, my);
+            require(app.view().flick_latin, "old page is still visible");
+            app.down(0, x, y, monotonic_seconds());
+            if (key != "KeyQ") {
+                app.up(0, x, y);
+            }
+            *f.hold = false;
+            settle(app, [&] { return !app.view().flick_latin; });
+            if (key == "KeyQ") {
+                app.up(0, x, y);
+            }
+            auto v = app.view();
+            require(!v.flick_latin && v.flick_digits != left && !app.pointer_pressed(0) &&
+                        !app.pointer_pressed(1) && v.preedit.empty() && f.sink.events.empty() &&
+                        received(f.sink, 0) == "hello",
+                    "old page gestures cannot be remapped or stay held");
+            tap(app, "mode");
+            require(app.view().flick_latin == left, "a fresh mode key still works on the new page");
+        }
+    }
+}
+void canceled_swipe_edits() {
+    enum class End { Click, HeldClick, Suspend, Hide, Focus, Handoff };
+    for (const std::string id : {"ja-flick", "zh-cn-pinyin", "zh-tw-zhuyin"}) {
+        if (id.starts_with("zh-") && !CjkComposer::supported(profiles().languages.at(id).input_method)) {
+            continue;
+        }
+        for (const std::string key : {"Backspace", "Enter", "KeyX"}) {
+            for (const auto end :
+                 {End::Click, End::HeldClick, End::Suspend, End::Hide, End::Focus, End::Handoff}) {
+                EnglishGestures f(id);
+                auto& app = *f.app;
+                const auto [x, y] = key_point(app, key);
+                f.start();
+                app.down(0, x, y, monotonic_seconds());
+                if (end == End::HeldClick) {
+                    app.cancel_pointer(0, true);
+                } else {
+                    app.up(0, x, y);
+                }
+                switch (end) {
+                case End::Click:
+                    app.cancel_pointer(1, true);
+                    break;
+                case End::HeldClick:
+                    break;
+                case End::Suspend:
+                    app.suspend_input();
+                    break;
+                case End::Hide:
+                    app.set_interaction_active(false);
+                    app.set_interaction_active(true);
+                    break;
+                case End::Focus:
+                    ++f.sink.serial;
+                    break;
+                case End::Handoff:
+                    app.cancel_pointer(1, false);
+                    break;
+                }
+                *f.hold = false;
+                app.tick(monotonic_seconds());
+                if (end == End::Handoff) {
+                    settle(app, [&] {
+                        return key == "KeyX" ? received(f.sink, 0).ends_with("x")
+                                             : !f.sink.events.empty();
+                    });
+                    require(received(f.sink, 0).starts_with("hello"), "handoff retains the word");
+                    if (key == "KeyX") {
+                        require(received(f.sink, 0) == "hello x",
+                                "handoff preserves the following letter");
+                    } else {
+                        const auto code = key == "Enter" ? KEY_ENTER : KEY_BACKSPACE;
+                        require(std::count(f.sink.events.begin(), f.sink.events.end(),
+                                           std::pair{code, 1}) == (key == "Enter" ? 1 : 5),
+                                "handoff preserves the original edit");
+                    }
+                } else {
+                    // A new, deliberate tap must be the only output, even if
+                    // the stale decoder finishes after this tap.
+                    tap(app, "KeyQ");
+                    settle(app, [&] { return !f.sink.text.empty(); });
+                    require(received(f.sink, 0) == "q" && f.sink.events.empty(),
+                            id + " canceled swipe leaves no edit behind: " + key);
+                }
+                require(!app.pointer_pressed(0), "no stale pointer after a deferred edit");
+            }
+        }
+    }
+}
+void stale_word_choices() {
+    const auto press = [](App& app, const std::string& id) {
+        const auto r = control(app.view(), id).bounds;
+        const double x = r.x + r.width / 2, y = r.y + r.height / 2;
+        app.down(1, x, y, monotonic_seconds());
+        return [&, x, y] {
+            app.up(1, x, y);
+            app.tick(monotonic_seconds());
+        };
+    };
+    for (const bool same : {false, true}) {
+        EnglishGestures f("en-us");
+        f.sink.ordered_replace = true;
+        App& app = *f.app;
+        swipe(app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 1);
+        settle(app, [&] { return has_control(app.view(), "swipe-candidate-1"); });
+        auto release = press(app, "swipe-candidate-1");
+        if (same) {
+            swipe(app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+        } else {
+            *f.path = path_of(keyboard_for("en-us-full", "en-us"), U"world");
+            swipe(app, {"KeyW", "KeyO", "KeyR", "KeyL", "KeyD"}, 2);
+        }
+        settle(app, [&] { return has_control(app.view(), "swipe-candidate-1"); });
+        require(received(f.sink, 0) == (same ? "hello hello" : "hello world"), "second swipe arrived");
+        const auto n = f.sink.text.size();
+        release();
+        require(f.sink.text.size() == n && f.sink.replaced.empty(),
+                "old alternative cannot replace later swipe");
+        click(app, "swipe-candidate-1");
+        require(f.sink.replaced == std::vector<std::size_t>{5}, "fresh alternative still replaces");
+    }
+    for (const std::string id : {"en-us", "zh-cn-pinyin", "zh-tw-pinyin", "zh-tw-zhuyin"}) {
+        if (id != "en-us" && !CjkComposer::supported(profiles().languages.at(id).input_method)) {
+            continue;
+        }
+        EnglishGestures f(id);
+        App& app = *f.app;
+        type(app, "he");
+        settle(app, [&] { return !typing_suggestions(app).empty(); });
+        auto unchanged = press(app, "typing-suggestion-0");
+        type(app, "l");
+        unchanged();
+        require(received(f.sink, 0) == "hel", "an unchanged label still belongs to its original prefix");
+        auto release = press(app, "typing-suggestion-0");
+        if (id != "en-us") {
+            click(app, "ime-toggle");
+            click(app, "ime-toggle");
+        }
+        type(app, " wo");
+        settle(app, [&] { return !typing_suggestions(app).empty(); });
+        require(control(app.view(), "typing-suggestion-0").label == "world",
+                "the shared slot changed words");
+        release();
+        require(received(f.sink, 0) == "hel wo", "stale completion adds no text");
+        click(app, "typing-suggestion-0");
+        require(received(f.sink, 0) == "hel world ", "fresh completion works once");
+    }
+}
+void quick_english_flow() {
+    canceled_swipe_edits();
+    old_flick_page_gestures();
+    stale_word_choices();
+    switching_after_swipe();
+    {
+        TemporaryDirectory directory;
+        Settings settings;
+        settings.swipe_typing = true;
+        TextSink sink;
+        sink.window = 7;
+        auto app = swipe_app(directory.path, sink, settings);
+        held_english_gesture_focus(*app, sink);
+        tap(*app, "KeyH");
+        require(received(sink, 0) == "h", "a fresh English tap still works");
+    }
+    for (const std::string language :
+         {"zh-cn-pinyin", "zh-tw-pinyin", "zh-tw-zhuyin", "ko-kr", "ja-kana", "ja-romaji", "ja-flick"}) {
+        const bool chinese = language.starts_with("zh-");
+        const bool pinyin = language.ends_with("-pinyin");
+        const bool korean = language == "ko-kr";
+        const bool flick = language == "ja-flick";
+        if ((chinese || korean) &&
+            !CjkComposer::supported(profiles().languages.at(language).input_method)) {
+            continue;
+        }
+        TemporaryDirectory directory;
+        fs::create_directories(directory.path / "swipe/lexicons");
+        std::ofstream(directory.path / "swipe/lexicons/en-us.tsv") << "hello\t200\nhelo\t100\n";
+        std::ofstream(directory.path / "swipe/lexicons/zh-pinyin.tsv") << "nihao\t200\n";
+        Settings settings;
+        settings.active = {chinese || korean ? "en-us-full"
+                           : flick           ? "ja-flick-12"
+                                             : "ja-jis-full",
+                           language, "graphite"};
+        settings.swipe_typing = settings.typing_suggestions = true;
+        save_settings(directory.path, settings);
+        auto path = std::make_shared<std::vector<int>>();
+        auto decoding = std::make_shared<std::atomic<bool>>(false);
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = options.background_chinese = true;
+        options.swipe_encoder = [path, decoding] {
+            auto encoder = std::make_unique<FakeEncoder>();
+            encoder->path = path;
+            encoder->hold = decoding;
+            encoder->calls = std::make_shared<int>(0);
+            return encoder;
+        };
+        TextSink sink;
+        sink.window = 7;
+        {
+            App app(options, sink);
+            app.set_context("private-receiver");
+            app.tick(monotonic_seconds());
+            require(app.selection().language == language, language + " profile loads");
+            auto toggle = [&] {
+                if (chinese) {
+                    click(app, "ime-toggle");
+                } else {
+                    tap(app, korean ? "AltRight" : flick ? "mode" : "KanaMode");
+                }
+            };
+            toggle();
+            settle(app, [&] { return app.swipe_ready(); });
+            auto button = control(app.view(), "swipe-toggle");
+            require(button.enabled && !button.dimmed && button.icon == Icon::Swipe &&
+                        app.swipe_ready() && app.selection().language == language,
+                    language + " quick English has swipe without an English favorite");
+            const auto keyboard = keyboard_for(app.view().layout->id, language);
+            *path = path_of(keyboard, U"helo");
+            held_english_gesture_focus(app, sink);
+            type(app, "hel");
+            settle(app, [&] { return !typing_suggestions(app).empty(); });
+            require(!typing_suggestions(app).empty() && typing_suggestions(app).front() == "hello",
+                    language + " uses English completions");
+            click(app, "typing-suggestion-0");
+            require(received(sink, 0) == "hello ", language + " completion commits once");
+            swipe(app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+            settle(app, [&] { return has_control(app.view(), "swipe-candidate-1"); });
+            require(received(sink, 0) == "hello hello" && app.view().preedit.empty() &&
+                        has_control(app.view(), "swipe-candidate-1"),
+                    language + " swipe delivers an English word and alternatives");
+            type(app, "x");
+            require(received(sink, 0) == "hello hello x", language + " auto-spaces English");
+            if (chinese) {
+                *decoding = true;
+                swipe(app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 3);
+                click(app, "ime-toggle");
+                const bool kept = app.view().chinese_latin;
+                *decoding = false;
+                settle(app, [&] { return !app.view().chinese_latin; });
+                require(kept && !app.view().chinese_latin && received(sink, 0) == "hello hello x hello",
+                        language + " a switch waits for pending English delivery");
+            } else {
+                toggle();
+            }
+            if (flick) {
+                toggle(); // English -> digits -> kana.
+            }
+            require(!has_control(app.view(), "swipe-candidate-0") && typing_suggestions(app).empty(),
+                    language + " leaving English clears alternatives and completions");
+            if (pinyin) {
+                settle(app, [&] { return app.swipe_ready(); });
+                *path = path_of(keyboard, U"nihao");
+                swipe(app, {"KeyN", "KeyI", "KeyH", "KeyA", "KeyO"}, 3);
+                settle(app, [&] { return app.view().candidates.has_value(); });
+                require(app.view().candidates && app.view().preedit == "ni hao" &&
+                            received(sink, 0) == "hello hello x hello",
+                        language + " restores Pinyin conversion");
+                tap(app, "Escape");
+            } else {
+                require(!app.swipe_ready(), language + " native mode keeps swipe off");
+            }
+            toggle();
+            settle(app, [&] { return app.swipe_ready(); });
+            App::HostHints hints;
+            hints.purpose = "password";
+            app.set_context("private-field", hints);
+            require(!app.swipe_ready() && typing_suggestions(app).empty(),
+                    language + " password fields bypass assistance");
+            const auto before = sink.text.size();
+            type(app, "hel");
+            app.tick(monotonic_seconds());
+            require(received(sink, before) == "hel" && typing_suggestions(app).empty() &&
+                        app.view().preedit.empty(),
+                    language + " private taps are literal");
+        }
+        std::ifstream learned(directory.path / "words/en-us.tsv");
+        std::string line;
+        require(std::getline(learned, line) && line.starts_with("hello\t") &&
+                    !fs::exists(directory.path / "words/zh-pinyin.tsv"),
+                language + " learns the accepted word in the English dictionary");
+        if (language == "zh-tw-zhuyin") {
+            settings.swipe_typing = false;
+            save_settings(directory.path, settings);
+            App app(options, sink);
+            app.set_context("suggestions-only");
+            click(app, "ime-toggle");
+            type(app, "hel");
+            settle(app, [&] { return !typing_suggestions(app).empty(); });
+            require(!app.swipe_ready() && !typing_suggestions(app).empty(),
+                    "English completions work independently of swipe");
+            click(app, "ime-toggle");
+            require(typing_suggestions(app).empty(), "leaving English retires outstanding completions");
+            app.show_settings();
+            scroll_to(app, "swipe-typing");
+            require(control(app.view(), "swipe-typing").enabled, "Zhuyin alone permits English swipe");
+            scroll_to(app, "typing-suggestions");
+            require(control(app.view(), "typing-suggestions").enabled,
+                    "Zhuyin alone permits English suggestions");
+        }
+    }
+}
 int main(int argc, char** argv) {
     try {
         const std::string mode = argc > 1 ? argv[1] : "--core";
+        if (mode == "--quick-english") {
+            quick_english_flow();
+            return 0;
+        }
         if (mode == "--held-space-hint") {
             held_flick_drops_hint_space();
             return 0;

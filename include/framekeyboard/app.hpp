@@ -719,6 +719,7 @@ class App {
     double replay_sample_time_{};
     std::optional<DictationPress> replay_dictation_;
     double swipe_sample_time() const;
+    // Also gates a mode or language switch behind a released swipe.
     bool chinese_wait_{};
     // Direct candidate presses own a separate wait from background ranking.
     // A bar button can outlive the press that authorized its conversion.
@@ -737,6 +738,7 @@ class App {
     // Holds what came while input waits; a held action replayed that has
     // to wait again goes back to the front.
     void hold_input(HeldInput input);
+    void cancel_swipe_followups();
     bool edits_pending_reading(const Key& key, const std::set<int>& modifiers) const;
     // Whether a press on a key has to wait for earlier input.
     bool hold_press(unsigned pointer, double x, double y, double now);
@@ -786,6 +788,11 @@ class App {
     bool external_jis() const;
     bool text_key(const Key& key, const std::set<int>& mods) const;
     // Swipe typing. Decoding runs on SwipeService's worker; App alone sends text.
+    // Script switches change the dictionary and text route, not the saved profile.
+    bool has_quick_english(const Selection& selection) const;
+    bool quick_english() const;
+    const std::string& word_language() const;
+    void script_changed();
     bool swipe_supported(const std::string& language) const;
     // The same answer without reading the disk on every frame.
     bool swipe_known(const std::string& language) const;
@@ -835,6 +842,7 @@ class App {
     // The cursor may have moved: typing goes on at a word's start.
     void lose_word();
     void update_typing_suggestions();
+    void retire_word_presses(ControlKind kind);
     void choose_typing_suggestion(int index);
     // A swipe alternative chosen in the swiped word's place.
     void swap_swiped(const std::string& word);
@@ -857,7 +865,10 @@ class App {
     mutable std::map<std::string, bool> swipe_support_, suggestion_support_;
     // Whether the main language or an additional one can swipe.
     bool swipe_in_cycle_{};
-    bool swipe_enabled() const { return swipe_ && swipe_keyboard_ && !hint_private() && !cjk_latin_; }
+    bool swipe_enabled() const {
+        return swipe_ && swipe_keyboard_ && !hint_private() &&
+               !(japanese_latin_ && !composition_.empty());
+    }
     void prepare_swipe();
     // Whether a press on a swipe letter starts a swipe now.
     bool swipe_starts(const std::set<int>& modifiers) const;

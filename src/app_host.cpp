@@ -820,8 +820,7 @@ JsonPtr App::host_state() const {
     json_object_object_add(object.get(), "selection", selection);
     json_object_object_add(object.get(), "theme", json_object_get(host_theme().get()));
     json_object_object_add(object.get(), "settings", json_object_get(host_settings().get()));
-    json_object_object_add(object.get(), "swipe",
-                           json_object_new_boolean(swipe_ && swipe_keyboard_ && !hint_private()));
+    json_object_object_add(object.get(), "swipe", json_object_new_boolean(swipe_enabled()));
     json_object_object_add(object.get(), "dictation", json_object_get(host_dictation().get()));
     json_object_object_add(object.get(), "sink", json_object_new_boolean(sink_on()));
     if (!options_.last_update.empty()) {

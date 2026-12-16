@@ -605,6 +605,7 @@ if(BUILD_TESTING)
     # Real encoder and bundled English list; skipped when the engine is not built.
     add_test(NAME swipe-model COMMAND swipe-tests --model)
     add_test(NAME swipe-chinese COMMAND swipe-tests --chinese)
+    add_test(NAME swipe-quick-english COMMAND swipe-tests --quick-english)
     set_tests_properties(swipe-model swipe-chinese PROPERTIES SKIP_RETURN_CODE 77)
     # A private module exercises encoder/wrapper ownership without loading a
     # model. Keep both targets apart from development and installed engines.

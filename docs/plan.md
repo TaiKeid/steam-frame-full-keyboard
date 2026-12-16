@@ -78,4 +78,4 @@ A bar of the user's own buttons above the keyboard: shortcuts, macros, and scrip
 - Shell integration: `theme.derive`, the Wayland input method bridge, and headset checks of anchors, two-hand forwarding and the update handover.
 - An in-app update while dictating, tested in the headset.
 
-Swipe typing for Japanese and Korean was dropped; see [swipe typing](swipe-typing.md#milestones). No universal native keyboard replacement, input into VR apps streamed from a PC, or cross-session clipboard synchronization is promised. See [changelog](../CHANGELOG.md) for released behavior changes.
+Swipe typing for native Japanese and Korean conversion was dropped. Their English modes use English swipes; see [swipe typing](swipe-typing.md#milestones). No universal native keyboard replacement, input into VR apps streamed from a PC, or cross-session clipboard synchronization is promised. See [changelog](../CHANGELOG.md) for released behavior changes.

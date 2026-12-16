@@ -49,6 +49,12 @@ Test a form that submits on Enter and a multiline field that inserts a newline. 
 - Test dead keys, Compose, right-to-left text and IME composition for every profile that advertises them. Unsupported methods must be identified before activation.
 - Reload edited profiles and simulate an unwritable settings directory. Preserve the usable runtime state and report failed persistence.
 
+## Quick English
+
+- Enable Swipe typing and Typing suggestions with Zhuyin as the only language. Tap **中 / 英**, swipe an English word, pick an alternative and tap the next word. Check automatic spacing and word completions. Switch back and check that no English alternative or pending space carries over.
+- Repeat with both Pinyin methods. Switch back while an English swipe is decoding. Verify that it delivers once in English and the next Pinyin swipe goes into the Chinese reading. Try a password or PIN field during a swipe and verify direct taps only.
+- Check Korean 한/영, the integrated Japanese JIS switch and the English page of Japanese flick. On the flick layout, check that a mixed reading still accepts Latin letters without swiping over the reading.
+
 ## Chinese conversion
 
 Use a fresh test profile and a private receiver. Check the [input guide](languages.md#chinese-engines) with the network disconnected.

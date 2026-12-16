@@ -700,9 +700,9 @@ std::vector<Control> App::controls() const {
     // dims it while it still works for those that can. The editor takes no
     // swipes while it can't be typed in; Type as I speak's keyboard still does.
     if (settings_.swipe_typing) {
-        const bool here = swipe_known(settings_.active.language);
+        const bool here = swipe_known(word_language());
         const bool flick = !profiles_.languages.at(settings_.active.language).flick.empty();
-        const bool blocked = flick || (cjk_latin_ && cjk_ && cjk_->chinese()) ||
+        const bool blocked = (flick && (!quick_english() || !composition_.empty())) ||
                              (dictation_open_ && (listening || sending_ || reveal_));
         const bool on = settings_.swipe_switch && !blocked && (swipe_in_cycle_ || here);
         // A password or PIN field takes no swipes, and suggests nothing: the
@@ -2296,6 +2296,16 @@ bool App::down(unsigned pointer, double x, double y, double now) {
 // A key pressed on the keyboard.
 bool App::press_key(unsigned pointer, const Key* key, double x, double y, double now, const PanelView& v,
                     bool gap, std::optional<std::string> candidate) {
+    // This down has already left the queue. Finishing the other hand's
+    // mode gesture may change the page before the down reaches the keys.
+    if (replaying_input_ && flick_track_ && flick_track_->pointer != pointer &&
+        flick_track_->slot == flick_mode_slot) {
+        const auto page = flick_mode();
+        finish_flick();
+        if (page != flick_mode()) {
+            return false;
+        }
+    }
     // Finishing the other hand's tap can enable Send. Only a key that was
     // already enabled at the original press can start a gesture.
     if (key->action_kind == ActionKind::Dictation && v.disabled_keys.contains(key->id)) {
@@ -2774,6 +2784,9 @@ bool App::up(unsigned pointer, double x, double y) {
 
 void App::cancel_pointer(unsigned pointer, bool clicked) {
     if (clicked) {
+        // A changed caret invalidates the waiting edit even if this pointer's
+        // down is itself queued. Do not replay that down before the cancel.
+        cancel_swipe_followups();
         // Invalidate pending pair links before a held Japanese event can defer
         // its cancellation. Individual confirmed selections can still learn.
         break_japanese_adjacency();
@@ -2828,6 +2841,7 @@ void App::cancel_pointer(unsigned pointer, bool clicked) {
     if (!other_hand) {
         // This also cancels every candidate capture. A laser handoff only
         // retires the departing pointer below and keeps acknowledged text.
+        cancel_swipe_followups();
         clear_table_context();
         lose_word();
         if (key_flick_) {
@@ -2948,6 +2962,7 @@ void App::end_input(bool discard_composition, bool cancel_delivery, const char* 
         dirty = true;
     }
     swipe_track_.reset();
+    cancel_swipe_followups();
     if (pinyin_swipe_was_open_ && cjk_ && !discard_composition) {
         cjk_->type_pinyin_swipe(nullptr);
     }
@@ -3103,8 +3118,8 @@ bool App::tick(double now) {
     // first page before publishing the longer list.
     bool page_unavailable = false;
     try {
-        if (cjk_ && options_.background_chinese && !(candidate_list_ && candidates_.pressing()) &&
-            cjk_->poll_ranking(&page_unavailable)) {
+        if (cjk_ && !cjk_latin_ && options_.background_chinese &&
+            !(candidate_list_ && candidates_.pressing()) && cjk_->poll_ranking(&page_unavailable)) {
             if (page_unavailable && chinese_wait_) {
                 // The queued keys were addressed to another page. Keep the reading
                 // editable instead of applying those keys to the first five.
@@ -4168,7 +4183,11 @@ bool App::edits_pending_reading(const Key& key, const std::set<int>& modifiers) 
            code == "Slash" || (code == "Space" && cjk_->takes_space());
 }
 bool App::hold_press(unsigned pointer, double x, double y, double now) {
-    const bool swipe = pinyin_swipe_was_open_ || (swipe_waiting_ && cjk_ && options_.background_chinese);
+    // Preserve the entire gesture on a flick keyboard, including its
+    // direction. A mode change cannot overtake the preceding English word.
+    const bool swipe = pinyin_swipe_was_open_ ||
+                       (swipe_waiting_ && (chinese_wait_ || (cjk_ && options_.background_chinese) ||
+                                           (japanese_latin_ && has_mode_key())));
     const bool ranking = cjk_ && options_.background_chinese && cjk_->ranking_pending();
     const bool validating = cjk_ && options_.background_chinese && cjk_->zhuyin_table_pending();
     const auto chip = chinese_chip_press();
@@ -4323,6 +4342,23 @@ void App::replay_input() {
     if (held_input_.empty()) {
         held_pointers_.clear(); // What they do now acts at once.
     }
+}
+void App::cancel_swipe_followups() {
+    // Outside native Chinese conversion the only reason for this wait is
+    // a released swipe. Its dependent keys are unsafe even in the interval
+    // between taking the worker result and replaying them on the next tick.
+    if (!chinese_wait_ || (cjk_ && !cjk_latin_)) {
+        return;
+    }
+    for (const auto pointer : held_pointers_) {
+        hold_laser(pointer, false);
+    }
+    if (swipe_waiting_) {
+        swipe_waiting_ = false;
+        ++swipe_request_;
+    }
+    drop_held_input(true, false);
+    dirty = true;
 }
 void App::drop_held_input(bool discard_composition, bool cancel_delivery) {
     // Input ending with the reading kept, as for Recenter or a drag, keeps
@@ -4551,7 +4587,7 @@ void App::clear_learned(const std::vector<LearnedRow>& rows) {
                 observation.receipt->invalid = true;
                 return true;
             });
-            const auto active = profiles_.languages.find(settings_.active.language);
+            const auto active = profiles_.languages.find(word_language());
             if (active != profiles_.languages.end() && active->second.swipe_lexicon == row.id) {
                 lose_word();
             }
@@ -5016,6 +5052,7 @@ bool App::japanese_key(const Key& key, bool execute, const std::set<int>& mods) 
             if (composition_.empty()) {
                 japanese_latin_ = !japanese_latin_;
                 flick_digits_ = false;
+                script_changed();
                 reopen_.reset();
             }
         }
@@ -5761,9 +5798,11 @@ void App::observe_composition_focus(bool beginning) {
         composition_focus_.reset(); // The editor owns its reading independently of desktop focus.
         return;
     }
+    // Every external swipe starts as a deferred letter tap. The destination
+    // captured on down owns it before we know which of the two it will be.
     const bool active = composing_text() || keymap_->composing() || japanese_wait_ || flick_track_ ||
-                        reading_repeat_ || ((japanese() || cjk_) && key_flick_) ||
-                        (cjk_ && (swipe_track_ || swipe_waiting_));
+                        reading_repeat_ || ((japanese() || cjk_) && key_flick_) || swipe_track_ ||
+                        swipe_waiting_ || chinese_wait_;
     if (!active && !beginning) {
         return; // Idle frames and ordinary pointer moves need no focus query.
     }
@@ -5796,11 +5835,11 @@ void App::observe_composition_focus(bool beginning) {
         drop_pointer(key_flick_->pointer);
         key_flick_.reset();
     }
-    if (cjk_ && swipe_track_) {
+    if (swipe_track_) {
         drop_pointer(swipe_track_->pointer);
         swipe_track_.reset();
     }
-    if (cjk_ && (swipe_waiting_ || interrupted_swipe)) {
+    if (swipe_waiting_ || interrupted_swipe) {
         swipe_waiting_ = false;
         ++swipe_request_;
         status_ = tr("status.swipe-focus-moved");
@@ -5858,6 +5897,7 @@ bool App::cjk_key_for_context(const Key& key, bool execute, const std::set<int>&
             commit_cjk(); // as the language button does
             if (cjk_->empty()) {
                 cjk_latin_ = !cjk_latin_;
+                script_changed();
             }
         }
         return true;
@@ -6283,7 +6323,7 @@ void App::action(const ControlAction& command) {
     const bool commits =
         command.kind == ControlKind::LanguageCycle || command.kind == ControlKind::ImeToggle;
     const bool waits_for_reading =
-        commits && cjk_ && options_.background_chinese && cjk_->ranking_pending();
+        commits && (swipe_waiting_ || (cjk_ && options_.background_chinese && cjk_->ranking_pending()));
     if (const auto chip = chinese_chip_press(); commits && chip) {
         waiting_chip_ = chip;
     }
@@ -6347,6 +6387,7 @@ void App::action(const ControlAction& command) {
         if (!swipe_waiting_ && !swipe_track_ && !key_flick_ && !pending_tap_ && commit_composition() &&
             cjk_ && cjk_->chinese()) {
             cjk_latin_ = !cjk_latin_;
+            script_changed();
             after_digit_ = false;
             candidate_list_ = false;
             sync_candidates();
@@ -6355,11 +6396,15 @@ void App::action(const ControlAction& command) {
         return;
     }
     if (kind == ControlKind::ImeToggle && japanese()) {
+        if (swipe_track_) {
+            return;
+        }
         // The reading is typed first.
         commit_japanese();
         if (composition_.empty()) {
             japanese_latin_ = !japanese_latin_;
             flick_digits_ = false;
+            script_changed();
             reopen_.reset(); // Committed to switch, as with 「あA1」.
         }
         follow_cursor();
@@ -6580,7 +6625,7 @@ void App::action(const ControlAction& command) {
             use_steam_keyboard();
         }
     } else if (kind == ControlKind::SwipeToggle &&
-               ((!swipe_in_cycle_ && !swipe_known(settings_.active.language)) || hint_private())) {
+               ((!swipe_in_cycle_ && !swipe_known(word_language())) || hint_private())) {
         swipe_shake_since_ = monotonic_seconds(); // Nothing to switch: it says so.
         dirty = true;
     } else if (kind == ControlKind::SwipeToggle) {
@@ -6848,10 +6893,32 @@ bool App::has_mode_key() const {
            });
 }
 void App::set_flick_mode(FlickMode mode) {
+    if (mode != flick_mode() && !held_input_.empty()) {
+        // Discard gestures whose down is still queued on the old page.
+        // A down already replayed (including the mode key itself) still
+        // needs its release to end the key and the laser capture.
+        std::set<unsigned> stale;
+        std::erase_if(held_input_, [&](const HeldInput& input) {
+            using Kind = HeldInput::Kind;
+            if (input.kind == Kind::Down) {
+                stale.insert(input.pointer);
+                return true;
+            }
+            if (input.kind == Kind::Up || input.kind == Kind::Cancel) {
+                return stale.erase(input.pointer) != 0;
+            }
+            return input.kind == Kind::Move && stale.contains(input.pointer);
+        });
+        for (auto pointer : stale) {
+            hold_laser(pointer, false);
+            held_pointers_.erase(pointer);
+        }
+    }
     // Kana, English and digits share the reading, as on a phone: きょうは,
     // English, then digits, still converts to 今日は3時に.
     japanese_latin_ = mode != FlickMode::Kana;
     flick_digits_ = mode == FlickMode::Digits;
+    script_changed();
     flick_toggle_.reset();
     reopen_.reset(); // ↶ would delete past the switch.
     // A Shift latched or locked on the English page must not stay on a page
@@ -6867,6 +6934,9 @@ bool App::flick_down(unsigned pointer, const Key& key, double x, double y, doubl
     if ((!backend_ready_ && !local_text()) || keyboard_.pointer_pressed(pointer) || flick_track_ ||
         !language.flick.contains(key.action)) {
         return false;
+    }
+    if (key.action == flick_mode_slot && (swipe_track_ || swipe_waiting_)) {
+        return false; // Don't change the page underneath an active swipe.
     }
     if (hint_private() && (key.action == flick_mode_slot || key.action == flick_undo_slot ||
                            key.action == flick_script_slot)) {
@@ -7193,6 +7263,49 @@ void App::flick_type(const std::string& text) {
     composition_.kana(text);
     status_.clear();
 }
+bool App::has_quick_english(const Selection& selection) const {
+    const auto language = profiles_.languages.find(selection.language);
+    const auto layout = profiles_.layouts.find(selection.layout);
+    if (language == profiles_.languages.end() || layout == profiles_.layouts.end()) {
+        return false;
+    }
+    const auto& profile = language->second;
+    if (profile.input_method.starts_with("chinese-")) {
+        return true;
+    }
+    if (profile.input_method == "japanese-flick") {
+        return !layout->second.latin_layout.empty();
+    }
+    if (profile.latin_toggle.empty() && !profile.input_method.starts_with("japanese-")) {
+        return false;
+    }
+    return std::any_of(layout->second.keys.begin(), layout->second.keys.end(), [&](const Key& key) {
+        return key.action_kind == ActionKind::Key &&
+               ((!profile.latin_toggle.empty() && key.action == profile.latin_toggle) ||
+                (profile.input_method.starts_with("japanese-") &&
+                 (key.action == "KanaMode" || key.action == "ZenkakuHankaku")));
+    });
+}
+bool App::quick_english() const {
+    if (!japanese_latin_ || flick_digits_) {
+        return cjk_latin_;
+    }
+    // A custom flick grid may have no English companion page.
+    return profiles_.languages.at(settings_.active.language).flick.empty() ||
+           !profiles_.layouts.at(settings_.active.layout).latin_layout.empty();
+}
+const std::string& App::word_language() const {
+    static const std::string english = "en-us";
+    return quick_english() ? english : settings_.active.language;
+}
+void App::script_changed() {
+    // A word and its undo/space belong to the script that produced it.
+    // Already admitted learning receipts retain their own dictionary.
+    forget_swiped_word();
+    lose_word();
+    prepare_swipe();
+    dirty = true;
+}
 bool App::swipe_supported(const std::string& language_id) const {
     const auto language = profiles_.languages.find(language_id);
     if (language == profiles_.languages.end() || language->second.swipe_lexicon.empty() ||
@@ -7208,10 +7321,12 @@ bool App::swipe_supported(const std::string& language_id) const {
                 .empty();
 }
 bool App::pending_can_swipe() const {
-    return swipe_known(pending_.language) ||
-           std::any_of(
-               pending_favorites_.begin(), pending_favorites_.end(),
-               [&](const Favorite& favorite) { return swipe_known(favorite.selection.language); });
+    auto supported = [&](const Selection& selection) {
+        return swipe_known(selection.language) || (has_quick_english(selection) && swipe_known("en-us"));
+    };
+    return supported(pending_) ||
+           std::any_of(pending_favorites_.begin(), pending_favorites_.end(),
+                       [&](const Favorite& favorite) { return supported(favorite.selection); });
 }
 bool App::suggestions_supported(const std::string& language_id) const {
     const auto known = suggestion_support_.find(language_id);
@@ -7219,7 +7334,7 @@ bool App::suggestions_supported(const std::string& language_id) const {
         return known->second;
     }
     // Where swipe typing is offered: a word list, typed as Unicode text.
-    // Chinese, Japanese and Korean keep their own candidates.
+    // Composition keeps its own candidates. Quick English asks for en-us.
     const auto language = profiles_.languages.find(language_id);
     const bool supported =
         language != profiles_.languages.end() && !language->second.swipe_lexicon.empty() &&
@@ -7230,25 +7345,27 @@ bool App::suggestions_supported(const std::string& language_id) const {
     return suggestion_support_[language_id] = supported;
 }
 bool App::pending_can_suggest() const {
-    return suggestions_supported(pending_.language) ||
+    auto supported = [&](const Selection& selection) {
+        return suggestions_supported(selection.language) ||
+               (has_quick_english(selection) && suggestions_supported("en-us"));
+    };
+    return supported(pending_) ||
            std::any_of(pending_favorites_.begin(), pending_favorites_.end(),
-                       [&](const Favorite& favorite) {
-                           return suggestions_supported(favorite.selection.language);
-                       });
+                       [&](const Favorite& favorite) { return supported(favorite.selection); });
 }
 bool App::suggesting() const {
     return !hint_no_suggestions() && settings_.typing_suggestions &&
-           suggestions_supported(settings_.active.language) && !dictation_open_ && !field_ &&
-           !emoji_open_ && !settings_open_ && edit_keys() == EditKeys::Standard &&
-           (sink_on() || output_.edit_keys_known());
+           suggestions_supported(word_language()) && !(japanese_latin_ && !composition_.empty()) &&
+           !dictation_open_ && !field_ && !emoji_open_ && !settings_open_ &&
+           edit_keys() == EditKeys::Standard && (sink_on() || output_.edit_keys_known());
 }
 void App::load_word_list(double now) {
     if (std::exchange(typed_since_tick_, false)) {
         typed_at_ = now;
     }
-    const auto language = profiles_.languages.find(settings_.active.language);
+    const auto language = profiles_.languages.find(word_language());
     const bool wanted = settings_.typing_suggestions && language != profiles_.languages.end() &&
-                        suggestions_supported(settings_.active.language) && typed_at_ >= 0 &&
+                        suggestions_supported(word_language()) && typed_at_ >= 0 &&
                         now - typed_at_ < word_list_idle;
     if (!wanted) {
         // Off, a language without, or unused for a while: its memory goes back.
@@ -7401,6 +7518,9 @@ void App::observe_word_delivery() {
     }
 }
 void App::track_typed(const std::string& text, OutputFocus destination) {
+    if (!text.empty() && !typing_suggestions_.empty()) {
+        retire_word_presses(ControlKind::TypingSuggestion);
+    }
     if (word_delivery_ && receipt_invalid(word_delivery_)) {
         observe_word_delivery();
         return;
@@ -7451,6 +7571,9 @@ void App::track_typed(const std::string& text, OutputFocus destination) {
     update_typing_suggestions();
 }
 void App::track_backspace(OutputFocus destination) {
+    if (!typing_suggestions_.empty()) {
+        retire_word_presses(ControlKind::TypingSuggestion);
+    }
     adopt_word_focus(destination);
     if (hint_private()) {
         return;
@@ -7520,7 +7643,7 @@ void App::end_word(bool learn) {
     }
 }
 void App::learn_word(const std::string& word, std::size_t end) {
-    const auto language = profiles_.languages.find(settings_.active.language);
+    const auto language = profiles_.languages.find(word_language());
     if (word.empty() || !suggesting() || !learning_allowed() || language == profiles_.languages.end()) {
         return;
     }
@@ -7580,9 +7703,18 @@ void App::discard_word_learning() {
         word_prefix_delivery_->invalid = true;
     }
 }
+void App::retire_word_presses(ControlKind kind) {
+    // A slot can be reused for a different prefix or a new swipe even
+    // when its label is identical. Retire both held and deferred choices.
+    std::erase_if(pressed_controls_,
+                  [kind](const auto& item) { return item.second.action.kind == kind; });
+    std::erase_if(held_input_, [kind](const HeldInput& input) {
+        return input.kind == HeldInput::Kind::Control && input.control.kind == kind;
+    });
+}
 void App::update_typing_suggestions() {
     std::vector<std::string> suggestions;
-    const auto language = profiles_.languages.find(settings_.active.language);
+    const auto language = profiles_.languages.find(word_language());
     const auto word = current_word();
     if ((local_text() || output_.focus() == OutputFocus{word_window_, word_focus_}) && word_list_ &&
         !word.empty() && swipe_candidates_.empty() && suggesting() &&
@@ -7591,6 +7723,7 @@ void App::update_typing_suggestions() {
                                     typing_suggestion_count);
     }
     if (suggestions != typing_suggestions_) {
+        retire_word_presses(ControlKind::TypingSuggestion);
         typing_suggestions_ = std::move(suggestions);
         dirty = true;
     }
@@ -7637,6 +7770,7 @@ void App::choose_typing_suggestion(int index) {
     }
     status_.clear();
     // A pick counts as a use even without the space.
+    retire_word_presses(ControlKind::TypingSuggestion);
     typed_text_ += rest;
     end_word(true);
     typed_text_ += text.substr(rest.size());
@@ -7666,13 +7800,13 @@ void App::prepare_swipe() {
         }
         return;
     }
-    if (!swipe_supported(settings_.active.language)) {
+    if (!swipe_supported(word_language())) {
         // The service keeps its word list, so returning to this language is quick.
         swipe_keyboard_.reset();
         return;
     }
-    const auto& layout = profiles_.layouts.at(settings_.active.layout);
-    const auto& language = profiles_.languages.at(settings_.active.language);
+    const auto& layout = shown_layout();
+    const auto& language = profiles_.languages.at(word_language());
     const auto lexicon =
         swipe_lexicon_path(options_.data_dir, options_.config_dir, language.swipe_lexicon);
     const auto prepared = layout.id + '\n' + language.id + '\n' + lexicon.string();
@@ -7721,7 +7855,7 @@ bool App::swipe_down(unsigned pointer, const Key& key, double x, double y, doubl
     if (!gap) {
         finish_swipe(true);
         discard_swipe();
-        if (!local_text() && !output_.admit(!cjk_, now)) {
+        if (!local_text() && !output_.admit(!cjk_ || cjk_latin_, now)) {
             update_output_status();
             dirty = true;
             return false;
@@ -7805,7 +7939,7 @@ bool App::begin_gap_swipe() {
     // or latched Shift. Until now a tap between keys left all of them alone.
     finish_swipe(true);
     discard_swipe();
-    if (!local_text() && !output_.admit(!cjk_, monotonic_seconds())) {
+    if (!local_text() && !output_.admit(!cjk_ || cjk_latin_, monotonic_seconds())) {
         swipe_track_.reset();
         update_output_status();
         dirty = true;
@@ -7832,7 +7966,7 @@ bool App::swipe_up(unsigned pointer, double x, double y) {
         swipe_->decode(++swipe_request_, std::move(track.points));
         swipe_pointer_ = pointer;
         // Where it was swiped: the word goes only there (apply_swipe).
-        swipe_decode_target_ = output_.focus();
+        swipe_decode_target_ = composition_focus_ ? *composition_focus_ : output_.focus();
         swipe_waiting_ = true;
         if (cjk_) {
             candidates_.cancel();
@@ -8146,11 +8280,15 @@ void App::finish_swipe_tap(SwipeTrack& track) {
     }
 }
 void App::type_swipe_tap(SwipeTap& track) {
+    // A command or a handoff can also finish the tap without an up event.
+    if (!local_text() && composition_focus_ && output_.focus() != *composition_focus_) {
+        return;
+    }
     ConversionPrivacy privacy(replay_private_conversion_, track.private_conversion);
     // A key the composer leaves to the keymap, as a Chinese Shift or Caps Lock
     // letter, types its character as it does without swipe, after the reading.
-    bool composed = cjk_ != nullptr;
-    if (cjk_) {
+    bool composed = cjk_ && !cjk_latin_;
+    if (composed) {
         // A Pinyin tap types into the composer, as it does without swipe.
         const auto& keys = profiles_.layouts.at(settings_.active.layout).keys;
         const auto key =
@@ -8284,7 +8422,7 @@ void App::apply_swipe(const SwipeService::Result& result) {
         status_ = tr("status.swipe-focus-moved");
         return;
     }
-    if (cjk_) {
+    if (cjk_ && !cjk_latin_) {
         // The decoded Pinyin joins the composition; its own candidate row then
         // offers the characters. Separators only matter after a syllable. A
         // word that does not fit is removed again, so it goes in whole or not at all.
@@ -8299,7 +8437,7 @@ void App::apply_swipe(const SwipeService::Result& result) {
         return;
     }
     swipe_candidates_.clear();
-    const bool dotted_i = turkic_case(profiles_.languages.at(settings_.active.language).locale);
+    const bool dotted_i = turkic_case(profiles_.languages.at(word_language()).locale);
     for (const auto& word : result.words) {
         std::string cased = word;
         if (swipe_caps_) {
@@ -8471,6 +8609,7 @@ void App::choose_swipe(int index) {
     dirty = true;
 }
 void App::swap_swiped(const std::string& word) {
+    retire_word_presses(ControlKind::SwipeCandidate);
     // Nothing else was typed since, or the alternatives would be gone.
     if (typed_text_.ends_with(swipe_committed_)) {
         typed_text_.replace(typed_text_.size() - swipe_committed_.size(), swipe_committed_.size(), word);
@@ -8480,6 +8619,7 @@ void App::swap_swiped(const std::string& word) {
 }
 void App::discard_swipe() {
     if (!swipe_candidates_.empty()) {
+        retire_word_presses(ControlKind::SwipeCandidate);
         dirty = true;
     }
     swipe_candidates_.clear();

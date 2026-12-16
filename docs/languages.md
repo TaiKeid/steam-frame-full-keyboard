@@ -307,7 +307,16 @@ punctuation, even without an English profile. Tap **英 / 中** to return.
 The first symbol shows the current mode. Switching commits the open conversion
 first. If the field refuses it, the reading and mode stay in place. The
 language picker remains separate. Changing the language or layout or reloading
-the configuration resets the mode. Pinyin swipes pause in English mode.
+the configuration resets the mode.
+
+Quick English uses the English (US) word list even if English is absent
+from your language list. With **Swipe typing** on, swipe English words
+directly into the field. **Typing suggestions** works independently. These
+use the usual English rules for spacing, alternatives and learning. The
+same applies to Korean 한/영 and the English modes of the integrated
+Japanese layouts. Returning to Chinese clears English alternatives and
+pending spaces. Pinyin swipes then produce Chinese candidates again.
+
 For a single English word in Pinyin, Enter still types the letters as written.
 
 Pinyin and Zhuyin keep a bounded preedit, sending its front ahead at the

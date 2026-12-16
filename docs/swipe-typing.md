@@ -1,6 +1,6 @@
 # Swipe typing plan
 
-Status: released in 0.9.0 for English (US, UK), German, French, Spanish, Italian, Brazilian Portuguese, Ukrainian, Russian and Chinese Pinyin; Polish, Dutch and Swedish followed in 0.11.0, and [25 more languages](#added-languages-2026-11-08), [Arabic and Hebrew](#arabic-and-hebrew-2026-11-08) among them, in 0.17.0. Japanese and Korean were dropped (see [milestones](#milestones)). Feasibility was checked the same day; see [results](#feasibility-results). Mark milestone checkboxes only after their acceptance conditions pass. User-facing behavior is described in [configuration](configuration.md#swipe-typing).
+Status: released in 0.9.0 for English (US, UK), German, French, Spanish, Italian, Brazilian Portuguese, Ukrainian, Russian and Chinese Pinyin; Polish, Dutch and Swedish followed in 0.11.0, and [25 more languages](#added-languages-2026-11-08), [Arabic and Hebrew](#arabic-and-hebrew-2026-11-08) among them, in 0.17.0. Native romaji and Hangul swiping were dropped (see [milestones](#milestones)). The English modes on Chinese, integrated Japanese and Korean keyboards use the English (US) list. Feasibility was checked the same day; see [results](#feasibility-results). Mark milestone checkboxes only after their acceptance conditions pass. User-facing behavior is described in [configuration](configuration.md#swipe-typing).
 
 Swipe typing lets a user hold the trigger, trace a word across the letter keys and release. The keyboard decodes the path into a word and alternatives. Tapping keeps working exactly as before.
 
@@ -11,7 +11,7 @@ Swipe typing lets a user hold the trigger, trace a word across the letter keys a
 - **Setting:** a Swipe typing checkbox in the Languages and Layouts card, beside the Layout and Language dropdowns. It is saved as the optional global boolean `swipe_typing` and defaults to false. Apply and save activates it; Back discards it. Turning it off frees the swipe model; the toolbar switch keeps the model loaded, so switching back on is quick.
 - **Toolbar button:** with the setting on, the toolbar gains a switch of its own, saved as `swipe_switch`, which turns swiping on and off without changing the setting. See [configuration](configuration.md#swipe-typing) for its states.
 - **Dictation editor:** swiping also works in the editor while it can be typed in. Words join at the cursor, and an alternative replaces only that word.
-- **Unsupported languages:** the checkbox is disabled (drawn with the theme's disabled color, not clickable) whenever neither the language selected in the dropdown nor an additional one has `swipe` support, or the swipe engine module or their word lists are unavailable. Like Start with SteamOS, the saved choice is kept while disabled, but swipe is active only when the saved boolean is true and the active language supports it. Switching to an additional language without swipe support turns swipe off for that language without changing the saved value.
+- **Unsupported languages:** the checkbox is disabled (drawn with the theme's disabled color, not clickable) whenever neither the language selected in the dropdown nor an additional one offers swipe support in any of its modes, or the swipe engine module or their word lists are unavailable. Like Start with SteamOS, the saved choice is kept while disabled, but swipe is active only when the saved boolean is true and the active language supports it. Switching to an additional language without swipe support turns swipe off for that language without changing the saved value.
 - **Privacy:** the decoder learns nothing; [typing suggestions](configuration.md#typing-suggestions) count a swiped word as typed. The decoder keeps no history of paths or decoded words. The development trace recorder only records prompted test phrases.
 
 ## Interaction model
@@ -61,7 +61,7 @@ The language profile gains an optional `swipe` object, for example `{"lexicon": 
 
 ## Milestones
 
-Status (2026-11-01): M0 to M3, M6 and the Chinese half of M5 are done and shipped. Japanese and Korean have no swipe typing, so M4 and the Korean half of M5 were dropped; Japanese has its flick keyboard.
+Status (2026-11-01): M0 to M3, M6 and the Chinese half of M5 are done and shipped. Native Japanese and Korean conversion has no swipe typing, so M4 and the Korean half of M5 were dropped; Japanese has its flick keyboard.
 
 - [x] **M0 Build and runtime.** Toolchain ASM fix; pinned ExecuTorch build script; swipe engine module loading the model; host and ARM64 builds. Acceptance: module loads on Frame, decodes the reference swipe, and absence is handled cleanly.
 - [x] **M1 Core path, host-tested.** `SwipeTracker`, deferred letter text, `SwipeLayout`, lexicon trie, C++ beam search, decoder interface, cancellation. Acceptance: host tests for tap/swipe classification, every cancel path, folding, collapsed paths and decoding of fixed traces.
