@@ -171,17 +171,7 @@ endif()
 # recognition). Without it, dictation offers only the speech server.
 set(FRAMEKEYBOARD_WHISPER_DIR "" CACHE PATH "whisper.cpp install prefix for the on-device dictation engine")
 if(FRAMEKEYBOARD_WHISPER_DIR)
-    set(whisper_DIR "${FRAMEKEYBOARD_WHISPER_DIR}/lib/cmake/whisper")
-    set(ggml_DIR "${FRAMEKEYBOARD_WHISPER_DIR}/lib/cmake/ggml")
-    # whisper-config caches its archive independently of the package directory.
-    # Switching prefixes must not link the previous Whisper against a new GGML.
-    unset(whisper_LIBRARY CACHE)
-    find_library(whisper_LIBRARY whisper REQUIRED PATHS "${FRAMEKEYBOARD_WHISPER_DIR}/lib"
-        NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
-    find_package(whisper 1.9.6 EXACT REQUIRED CONFIG NO_CMAKE_FIND_ROOT_PATH)
-    if(NOT GGML_VERSION VERSION_EQUAL "1.0.0")
-        message(FATAL_ERROR "Expected GGML 1.0.0 from the pinned whisper.cpp build")
-    endif()
+    include(cmake/whisper.cmake)
     add_executable(whisper_engine src/whisper_engine.cpp)
     target_link_libraries(whisper_engine PRIVATE whisper PkgConfig::NATIVE)
     target_compile_options(whisper_engine PRIVATE -Wall -Wextra)
@@ -410,6 +400,8 @@ if(BUILD_TESTING)
     target_compile_options(bundled-tests PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME bundled COMMAND bundled-tests "${CMAKE_CURRENT_SOURCE_DIR}")
     if(NOT CMAKE_CROSSCOMPILING)
+        add_test(NAME dependency-prefixes COMMAND "${Python3_EXECUTABLE}" -I
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/dependency_prefix_tests.py")
         add_test(NAME chinese-release COMMAND "${Python3_EXECUTABLE}" -I
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/chinese_release_tests.py")
         add_test(NAME simulator-appimage-inputs COMMAND "${Python3_EXECUTABLE}" -I
