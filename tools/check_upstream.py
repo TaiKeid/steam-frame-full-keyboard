@@ -163,7 +163,9 @@ def models():
 def packages():
     version = pin("tools/fetch-mozc.sh", r"^version=(\S+)")
     arm = fetch("https://archlinuxarm.org/packages/aarch64/fcitx5-mozc")
-    match = re.search(rb"fcitx5-mozc\s+([\d.]+-\d+)", arm)
+    # Arch may add an epoch or a fractional rebuild. Never accept just the
+    # numeric prefix of an otherwise unrecognized version token.
+    match = re.search(rb"fcitx5-mozc\s+((?:\d+:)?\d+(?:\.\d+)+-\d+(?:\.\d+)?)(?=[\s<]|$)", arm)
     yield row("Mozc server (Frame)", version, match[1].decode() if match else "")
     yield row("Mozc server (host)", version, arch_package("fcitx5-mozc"))
     for name in ("anthy", "ibus", "libibus", "ibus-table-chinese"):

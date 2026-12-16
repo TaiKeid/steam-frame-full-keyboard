@@ -61,6 +61,18 @@ class UpstreamTests(unittest.TestCase):
         self.query.return_value = b"<html>try again later</html>"
         self.assertFalse(check.arch_package("ibus"))
 
+    def test_mozc_arm_compares_the_whole_package_version(self):
+        pinned = check.pin("tools/fetch-mozc.sh", r"^version=(\S+)")
+        for token, expected in [(pinned, "current"), (pinned + ".1", "CHECK"),
+                                (pinned + ".2", "CHECK"), ("1:" + pinned, "CHECK"),
+                                (pinned + ".bad", "CHECK"), (pinned + "rc1", "CHECK")]:
+            with self.subTest(token=token):
+                self.query.return_value = f"<h1>fcitx5-mozc {token}</h1>".encode()
+                result = next(check.packages())
+                self.assertEqual(result.split()[-1], expected)
+                malformed = token.endswith((".bad", "rc1"))
+                self.assertEqual(result.split()[-2], "unavailable" if malformed else token)
+
     def test_hangul_uses_the_built_simulator_when_present(self):
         with tempfile.TemporaryDirectory() as directory:
             manifest = Path(directory) / "BUNDLED.txt"
