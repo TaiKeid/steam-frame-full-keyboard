@@ -506,6 +506,10 @@ Both 15M packs use eight layers, width 320 and five 64-channel heads.
 The feed-forward width is 1,248 for Simplified and 1,024 for Traditional.
 The loader checks the configured dimensions against the weight tensors.
 The cache accounts for per-token key and value sizes.
+For multi-token input, GGML's scaled softmax adds one mask shared by all
+layers, heads and beams. Each query can attend to the cached prefix, earlier
+tokens and itself. The mask adds negative infinity to future positions.
+Single-token decoding needs no mask.
 On ARM CPUs with I8MM and an available GGML CPU repacking backend,
 all three native modes repack the feed-forward and attention projections for
 single-token, eight-row inference. Both Traditional modes also repack the

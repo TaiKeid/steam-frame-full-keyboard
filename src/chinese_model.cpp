@@ -532,6 +532,13 @@ struct Model : Geometry {
         ggml_tensor* x = ggml_reshape_3d(ctx, ggml_get_rows(ctx, emb, inp), hidden, n_tok, nb);
         x = ggml_add(ctx, x, ggml_get_rows(ctx, pos, pid));
         const int Lk = p0 + n_tok;
+        // One additive causal mask broadcasts across all heads and beams in
+        // every layer. A single new token can already see the entire cache.
+        ggml_tensor* mask = nullptr;
+        if (n_tok > 1) {
+            mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, Lk, n_tok);
+            ggml_set_input(mask);
+        }
         for (int l = 0; l < NL; ++l) {
             const Layer& w = L[l];
             ggml_tensor* h = ggml_mul(ctx, ggml_rms_norm(ctx, x, EPS), w.n1);
@@ -559,10 +566,7 @@ struct Model : Geometry {
             ggml_build_forward_expand(gf, ggml_cpy(ctx, part(1), slot(K[l], n_tok, p0)));
             ggml_build_forward_expand(gf, ggml_cpy(ctx, part(2), slot(V[l], n_tok, p0)));
             ggml_tensor* kq = ggml_mul_mat(ctx, slot(K[l], Lk, 0), q); // [Lk, n_tok, heads, nb]
-            if (n_tok > 1) {
-                kq = ggml_diag_mask_inf(ctx, kq, p0);
-            }
-            kq = ggml_soft_max_ext(ctx, kq, nullptr, 1.0f / std::sqrt(float(HD)), 0.0f);
+            kq = ggml_soft_max_ext(ctx, kq, mask, 1.0f / std::sqrt(float(HD)), 0.0f);
             ggml_tensor* vt =
                 ggml_cont(ctx, ggml_permute(ctx, slot(V[l], Lk, 0), 1, 0, 2, 3)); // [Lk, HD, heads, nb]
             ggml_tensor* att = ggml_mul_mat(ctx, vt, kq); // [HD, n_tok, heads, nb]
@@ -596,6 +600,12 @@ struct Model : Geometry {
         std::memcpy(inp->data, tokens.data(), tokens.size() * sizeof(int32_t));
         for (int i = 0; i < n_tok; ++i) {
             static_cast<int32_t*>(pid->data)[i] = p0 + i;
+            if (mask) {
+                // Row i sees the cached prefix, the earlier tokens and itself.
+                auto* row = static_cast<float*>(mask->data) + i * Lk;
+                std::fill(row, row + p0 + i + 1, 0.0f);
+                std::fill(row + p0 + i + 1, row + Lk, -std::numeric_limits<float>::infinity());
+            }
         }
         ggml_cplan plan = ggml_graph_plan(gf, threads, pool);
         if (plan.work_size > work.size()) {

@@ -10,7 +10,7 @@
 # and whisper.cpp's own quantize tool, which development builds use to make
 # the 4-bit model on the Frame.
 set -euo pipefail
-pinned=d1be6fde11ac6e0407606b4e42fe72d34add8037 # v1.9.5
+pinned=96ec4d9823e9d0211944172da35f9f29134af990 # v1.9.6
 target=${1:?target}
 source_dir=$(cd -- "${2:?source}" && pwd)
 prefix=${3:?prefix}
@@ -43,7 +43,7 @@ common=("${target_args[@]}" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPEND
     -DCMAKE_C_FLAGS="$maps" -DCMAKE_CXX_FLAGS="$maps"
     -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_BLAS=OFF
     -DGGML_VULKAN=OFF -DGGML_CPU_KLEIDIAI=OFF -DWHISPER_CURL=OFF -DWHISPER_SDL2=OFF
-    -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF)
+    -DWHISPER_BUILD_IS_DEV=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF)
 cmake -G Ninja -S "$source_dir" -B "$build_dir" "${common[@]}" -DCMAKE_INSTALL_PREFIX="$prefix" \
     -DWHISPER_BUILD_EXAMPLES=OFF
 cmake --build "$build_dir"

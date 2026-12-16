@@ -2394,9 +2394,9 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
             return;
         }
         const auto bit = static_cast<std::uint8_t>(1u << control);
-        if (event.eventType == vr::VREvent_FocusEnter) {
+        if (event.eventType == vr::VREvent_MouseEnter) {
             on_own_controls[device] |= bit;
-        } else if (event.eventType == vr::VREvent_FocusLeave) {
+        } else if (event.eventType == vr::VREvent_MouseLeave) {
             on_own_controls[device] &= static_cast<std::uint8_t>(~bit);
         }
     };
@@ -3925,7 +3925,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                 previous_dashboard.reset();
                 dashboard_anchor = {};
             }
-            if (event.eventType == vr::VREvent_InputFocusChanged) {
+            if (event.eventType == vr::VREvent_VRInputFocusChanged) {
                 clear_sound_pointers(now);
                 lifecycle.focus_lost();
             }
@@ -4094,7 +4094,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                 const auto sound_device =
                     device < vr::k_unMaxTrackedDeviceCount ? device : vr::k_unTrackedDeviceIndexInvalid;
                 const auto token = sound_pointer_id(surface, sound_device);
-                if (event.eventType == vr::VREvent_FocusLeave) {
+                if (event.eventType == vr::VREvent_MouseLeave) {
                     if (device < vr::k_unMaxTrackedDeviceCount) {
                         sound_pointer(sound_pointer_id(surface, vr::k_unTrackedDeviceIndexInvalid),
                                       vr::k_unTrackedDeviceIndexInvalid, false, now);
@@ -4111,7 +4111,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                     }
                     continue;
                 }
-                if (event.eventType == vr::VREvent_FocusEnter) {
+                if (event.eventType == vr::VREvent_MouseEnter) {
                     if (device < vr::k_unMaxTrackedDeviceCount) {
                         sound_pointer(sound_pointer_id(surface, vr::k_unTrackedDeviceIndexInvalid),
                                       vr::k_unTrackedDeviceIndexInvalid, false, now);
@@ -4160,7 +4160,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                     continue;
                 }
                 const auto device = event.trackedDeviceIndex;
-                if (event.eventType == vr::VREvent_FocusLeave) {
+                if (event.eventType == vr::VREvent_MouseLeave) {
                     // As for a resizer: without a trigger to watch (the head
                     // cursor), leaving the bar ends the bend, keeping it.
                     if (drag.active() && drag.source() == MoveSource::Curve && !drag.by_grip() &&
@@ -4224,7 +4224,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                 gap_watches.erase(device); // Back on the keyboard.
             }
             switch (event.eventType) {
-            case vr::VREvent_FocusEnter:
+            case vr::VREvent_MouseEnter:
                 if (device < vr::k_unMaxTrackedDeviceCount) {
                     sound_pointer(sound_pointer_id(sound_main, vr::k_unTrackedDeviceIndexInvalid),
                                   vr::k_unTrackedDeviceIndexInvalid, false, now);
@@ -4276,7 +4276,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                     app.scroll(event.data.scroll.cursorIndex, dx, dy);
                 }
                 break;
-            case vr::VREvent_FocusLeave:
+            case vr::VREvent_MouseLeave:
                 if (device < vr::k_unMaxTrackedDeviceCount) {
                     sound_pointer(sound_pointer_id(sound_main, vr::k_unTrackedDeviceIndexInvalid),
                                   vr::k_unTrackedDeviceIndexInvalid, false, now);

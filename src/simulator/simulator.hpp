@@ -100,7 +100,7 @@ class Simulator {
     };
     bool on_close(double x, double y) const;
     bool on_keyboard(double x, double y) const;
-    // The laser left the panel (vr.cpp, VREvent_FocusLeave).
+    // The laser left the panel (vr.cpp, VREvent_MouseLeave).
     void leave(unsigned pointer);
     void press_outside(unsigned pointer, double x, double y);
     void compose();

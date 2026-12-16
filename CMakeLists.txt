@@ -173,7 +173,15 @@ set(FRAMEKEYBOARD_WHISPER_DIR "" CACHE PATH "whisper.cpp install prefix for the 
 if(FRAMEKEYBOARD_WHISPER_DIR)
     set(whisper_DIR "${FRAMEKEYBOARD_WHISPER_DIR}/lib/cmake/whisper")
     set(ggml_DIR "${FRAMEKEYBOARD_WHISPER_DIR}/lib/cmake/ggml")
-    find_package(whisper REQUIRED CONFIG NO_CMAKE_FIND_ROOT_PATH)
+    # whisper-config caches its archive independently of the package directory.
+    # Switching prefixes must not link the previous Whisper against a new GGML.
+    unset(whisper_LIBRARY CACHE)
+    find_library(whisper_LIBRARY whisper REQUIRED PATHS "${FRAMEKEYBOARD_WHISPER_DIR}/lib"
+        NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+    find_package(whisper 1.9.6 EXACT REQUIRED CONFIG NO_CMAKE_FIND_ROOT_PATH)
+    if(NOT GGML_VERSION VERSION_EQUAL "1.0.0")
+        message(FATAL_ERROR "Expected GGML 1.0.0 from the pinned whisper.cpp build")
+    endif()
     add_executable(whisper_engine src/whisper_engine.cpp)
     target_link_libraries(whisper_engine PRIVATE whisper PkgConfig::NATIVE)
     target_compile_options(whisper_engine PRIVATE -Wall -Wextra)

@@ -18,9 +18,11 @@ https://github.com/sasaken1102r/frame-perf-overlay at commit
 It handles OpenVR-compatible persistent Vulkan textures. Local changes are noted
 in comments and Git history. The transport also accepts an explicit Vulkan pixel format, defaulting to its original RGBA format. Native-BGRA selection and fallback are owned by `include/framekeyboard/vr_texture.hpp`.
 
-`openvr/openvr.h` is the Valve OpenVR 2.15.6 header from that same pinned tree.
-The adjacent BSD license was retrieved from Valve's OpenVR repository.
-The SDK library is supplied by the installed SteamVR runtime, not redistributed.
+`openvr/openvr.h` is the Valve OpenVR 2.18.4 header from
+[ValveSoftware/openvr](https://github.com/ValveSoftware/openvr/tree/v2.18.4)
+at commit `89a78f2224fae83a99334ee87609be92daed17f1`, under the adjacent
+BSD license. SteamVR supplies the runtime library. The streaming adapter
+separately uses the interface requested by the streaming client.
 
 ## Gamescope input-method protocol
 
@@ -111,9 +113,10 @@ color emoji font, which is not redistributed.
 
 ## On-device dictation
 
-The optional `framekeyboard-whisper` engine statically links whisper.cpp and
-its ggml library at v1.9.5 (commit `d1be6fde11ac6e0407606b4e42fe72d34add8037`,
-MIT; `whisper.cpp/LICENSE`). `tools/build-whisper.sh` builds it from that pinned
+The optional `framekeyboard-whisper` engine statically links
+[whisper.cpp v1.9.6](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.6)
+and its bundled GGML 1.0.0 (commit `96ec4d9823e9d0211944172da35f9f29134af990`,
+MIT, `whisper.cpp/LICENSE`). `tools/build-whisper.sh` builds it from that pinned
 checkout for the CPU only; the source is not vendored. whisper.cpp's own
 `whisper-quantize` tool from the same checkout is installed beside it for the
 development 4-bit model. The Whisper model is not bundled: the user downloads

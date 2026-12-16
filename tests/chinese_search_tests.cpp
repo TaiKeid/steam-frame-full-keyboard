@@ -68,6 +68,11 @@ int main(int argc, char** argv) {
                 "the selectable CN reference preserves release order");
         require(!reference.create_session(), "the release reference creates no session cache");
         ChineseModel fast(cn, false, ChineseModel::Search::Fast);
+        // A multi-token prefill must not let earlier positions attend to
+        // later ones. Without the causal mask this pack ranks 以 first.
+        const auto clothing = fast.pinyin("yi", "这件");
+        require(!clothing.empty() && clothing.front() == "衣",
+                "causal attention preserves the contextual Simplified candidate");
         auto first = fast.create_session();
         auto second = fast.create_session();
         const auto cold = fast.pinyin("nihao", "", {}, first);

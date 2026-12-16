@@ -107,7 +107,8 @@ After any update above, run these in order and stop at the first failure:
 2026-12-16, for 0.21.0 development
 
 - Updated ExecuTorch to 1.6.0 for swipe typing and the simulator's IBus library and Japanese emoji dictionary to 1.5.35-1. The Frame still uses its system IBus files.
-- Kept whisper.cpp 1.9.5 for now. Version 1.9.6 brings GGML 1.0.0, which removed `ggml_diag_mask_inf` used in Chinese conversion. OpenVR 2.18.4 needs event renames and runtime interface checks.
+- Updated to whisper.cpp 1.9.6 with GGML 1.0.0. Chinese conversion now passes the causal mask to softmax. On future upgrades, update the package versions in `CMakeLists.txt` together with the source pin and verify the linked archives on both targets.
+- Updated the OpenVR header to 2.18.4. The Frame runtime exposed `IVROverlay_029` and `IVRInput_012` as well as the streaming client's separate `FnTable:IVROverlay_026`. Check controller input and streaming in the headset before release.
 - Review Mozc's updated dictionary and ibus-table-chinese 1.8.15-1 for candidate changes. Check the Frame's font before adopting Emoji 18.0. The overlay already has local texture changes. The wlroots XML added a deprecation notice. The standard data-control XML is unchanged in wayland-protocols 1.50.
 
 2026-12-07, for 0.20.1:
