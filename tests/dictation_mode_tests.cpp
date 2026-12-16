@@ -2836,7 +2836,7 @@ void device_tests() {
         require(!fresh.view().settings && !fresh.view().confirm && !fresh.view().dictation_available,
                 "the default needs the model row's Download, not every Apply");
     }
-    // A weaker language says so under the selector; English does not.
+    // On-device settings show no language accuracy notice.
     auto warns = [](App& shown) {
         const auto labels = shown.view().field_labels;
         return std::any_of(labels.begin(), labels.end(), [](const FieldLabel& label) {
@@ -2852,8 +2852,7 @@ void device_tests() {
                      std::string(language) == "ja-romaji" ? "en-us-full" : "international-full");
         App other(options, sink);
         open_settings(other);
-        require(warns(other) == (std::string(language) != "es-es"),
-                "a language other than English or Spanish warns on device");
+        require(!warns(other), "on-device dictation has no language accuracy warning");
     }
 }
 

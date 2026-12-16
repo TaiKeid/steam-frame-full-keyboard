@@ -324,8 +324,6 @@
             "You will see Unicode codes typed for emoji and other Unicode characters. Slow.",
         "setting.desktop-unicode.paste": "Paste",
         "setting.desktop-unicode.type": "Type",
-        "setting.device-accuracy.note":
-            "This language has low accuracy on the device. Your own speech server gives much better results.",
         "setting.device-model": "Format",
         "setting.device-model.q4": "4-bit",
         "setting.device-model.q5": "5-bit",

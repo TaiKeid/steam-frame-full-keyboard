@@ -884,19 +884,14 @@ void App::update_settings_ui() {
                                             : "setting.dictation-test.not-tested");
     test.enabled =
         !test_address().empty() && !testing_server_ && (!dictation_ || dictation_->ready_to_start());
-    // On device (docs/dictation.md, On-device recognition): the model's row,
-    // its development format and the warning for weaker languages.
+    // On device (docs/dictation.md, On-device recognition): the model's row
+    // and its development format.
     std::vector<SettingField> dictation_fields{field(
         ControlKind::ChooseDictation, dropdown("dictation", tr("setting.dictation"), pending_dictation_,
                                                {{"off", tr("setting.dictation.off")},
                                                 {"device", tr("setting.dictation.device")},
                                                 {"server", tr("setting.dictation.server")}}))};
-    const auto& pending_language = profiles_.languages.at(pending_.language).dictation_language;
     const bool device = pending_dictation_ == "device", server_mode = pending_dictation_ == "server";
-    if (device && !pending_language.empty() && pending_language != "en" && pending_language != "es") {
-        dictation_fields.push_back(
-            SettingField{"device-accuracy", tr("setting.device-accuracy.note"), "", ControlStyle::Note});
-    }
     if (server_mode) {
         dictation_fields.push_back(server);
         dictation_fields.push_back(test);

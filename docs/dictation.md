@@ -7,7 +7,7 @@ Dictation turns speech into text. The user speaks into a local editor on the key
 The **Dictation** setting chooses one of three modes:
 
 - **Off.**
-- **On device**, the default: multilingual Whisper small on the Frame's CPU. It is best in English and Spanish; other dictation languages work with a low-accuracy warning. A phrase takes about 2 s. The model is downloaded once, after the user confirms it.
+- **On device**, the default: multilingual Whisper small on the Frame's CPU. It is best in English and Spanish; other dictation languages work with lower accuracy. A phrase takes about 2 s. The model is downloaded once, after the user confirms it.
 - **Self-hosted** (`server`): a speech server the user runs on a computer with a capable GPU. It gives the best quality and speed, covers every dictation language, and answers a phrase in well under half a second. A hosted OpenAI-compatible provider can take its place through `config.json` (see [hosted providers](#hosted-providers)).
 
 The modes never switch on their own. Audio never goes to a server while On device is chosen. In Self-hosted mode, the opt-in **Fall back to on device** switch lets the Frame recognize a phrase the server could not, because it was unreachable or timed out, once the model is downloaded.
@@ -27,7 +27,7 @@ The modes never switch on their own. Audio never goes to a server while On devic
 
 - Every bundled language profile offers dictation except Japanese JIS, which types through the system's own input method and so cannot receive dictated text. A profile without dictation support hides the mic key.
 - One multilingual Whisper model covers every language, on a server or on device.
-- On device, English and Spanish are accurate. For other languages, Settings warns that accuracy on the device is low and that a self-hosted server gives better results.
+- On device, English and Spanish are accurate. For other languages, a self-hosted server gives better results.
 - A profile's `dictation` object holds its Whisper language code and, where needed, a [script prompt](#script-prompts) (see [configuration](configuration.md#dictation)).
 
 ## Mic key
@@ -213,7 +213,7 @@ The **Dictation** card is fourth: Languages and Layouts, General, Typing, Dictat
 
 - **Dictation** dropdown, saved as `dictation`:
   - **Off**: the card shows nothing else;
-  - **On device**, the default. With a language other than English or Spanish, an amber line under the selector says that this language will have low accuracy on the device and that a self-hosted speech server gives better results;
+  - **On device**, the default;
   - **Self-hosted** (`server`): the user's own speech server.
 - **On device:**
   - The **Model** row shows the model's size and state: not downloaded, downloading with its progress, ready or failed, with **Download**, **Cancel** or **Delete**.
