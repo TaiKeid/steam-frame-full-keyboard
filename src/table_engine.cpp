@@ -307,7 +307,14 @@ struct TableEngine::Table {
             for (auto row = exact; row != end; ++row) {
                 longer.push_back(&*row);
             }
-            const auto first = [](const Row* a, const Row* b) { return a->order < b->order; };
+            // Apply the common-first rule before cutting the page. Otherwise
+            // high-frequency punctuation can fill it and hide ranked characters.
+            const auto first = [](const Row* a, const Row* b) {
+                if (common(*a) != common(*b)) {
+                    return common(*a);
+                }
+                return a->order < b->order;
+            };
             const auto sorted = std::min(longer.size(), wanted + 16);
             std::partial_sort(longer.begin(), longer.begin() + static_cast<std::ptrdiff_t>(sorted),
                               longer.end(), first);

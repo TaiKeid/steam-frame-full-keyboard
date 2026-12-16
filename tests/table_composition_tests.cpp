@@ -644,6 +644,9 @@ rows = [('hi', '\u34d8', 1000), ('hi', '\u4e1f', 1000), ('hi', '我', 1000), ('h
         ('hi', '\u2192', 1000), ('hi', '\uf900', 1000), ('hi', '\U00020000', 1000), ('hi', '是', 900),
         ('hij', '\u3400', 1000), ('hij', '人', 1000)]
 rows += [('zz', chr(0x4e00 + i), 1000) for i in range(60)] + [('zza', '大', 1000), ('hik', '人', 1000)]
+# More symbols than the completion window, all heavier than the common characters.
+rows += [('yy', '我', 600), ('yy', '★', 1000), ('yya', '的', 800), ('yyb', '人', 900)]
+rows += [('yyc', chr(0x2190 + i), 1000) for i in range(80)]
 c.executemany('insert into phrases(tabkeys,phrase,freq,user_freq) values(?,?,?,0)', rows)
 c.commit()
 )PY";
@@ -698,9 +701,16 @@ void ranked_order(const fs::path& directory) {
     set_character_ranks(ranks);
     const auto many = offered(table, "zz");
     require(many.size() == 60, "every exact match is offered, and no completion past a full page");
+    const auto crowded = offered(table, "yy");
+    require(crowded.size() == 50 && crowded[0] == "我" && crowded[1] == "人" && crowded[2] == "的" &&
+                crowded[3] == "★",
+            "ranked completions survive the page cutoff in frequency order, keeping exact symbols");
     require(TableEngine::load(table) == TableEngine::load(table), "composers of a table share it");
     for (const auto& unusable : {malformed, directory / "missing.txt"}) {
         set_character_ranks(unusable);
+        const auto unranked = offered(table, "yy");
+        require(unranked.size() == 50 && unranked[0] == "★" && unranked[1] == "我" && unranked[2] == "←",
+                "without ranks, the table's own frequency order decides the cutoff");
         require(joined(offered(table, "hi")) == "\u34d8\u4e1f我的\u2192\uf900\U00020000是\u3400人",
                 "without a usable rank list, the table's own order");
     }
