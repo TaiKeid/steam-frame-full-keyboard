@@ -1,4 +1,5 @@
 #include "chinese_model.hpp"
+#include "chinese_model_cache.hpp"
 #include "chinese_personal.hpp"
 #include "chinese_phrases.hpp"
 #include "chinese_rank_worker.hpp"
@@ -264,11 +265,12 @@ struct ReadingState {
     std::optional<ChineseModel::TonePlan> tone_;
     std::vector<std::string> tone_original_;
 };
+using ModelCache = ChineseModelCache<ChineseModel>;
 class ModelEngine final : public CjkEngine, private ReadingState {
   public:
-    ModelEngine(const std::string& method, const fs::path& dir)
+    ModelEngine(const std::string& method, const fs::path& dir, std::shared_ptr<ModelCache> cache = {})
         : zhuyin_(method == "chinese-zhuyin"), traditional_(method != "chinese-pinyin-simplified"),
-          model_(model_for(method)), session_(model_->create_session()), learning_root_(dir),
+          method_(method), models_(std::move(cache)), learning_root_(dir),
           learning_(learning_for(dir.empty() ? fs::path{} : dir / "models-v1", method)) {
         if (method != "chinese-zhuyin" && method != "chinese-pinyin-simplified" &&
             method != "chinese-pinyin-traditional") {
@@ -276,7 +278,9 @@ class ModelEngine final : public CjkEngine, private ReadingState {
         }
         if (traditional_ && !dir.empty()) {
             app_learning_ = learning_for(dir / "models-v1", method + "-apps");
-            vocabulary_ = chinese_personal::load(dir, method, *model_);
+        }
+        if (!models_) {
+            attach(model_for(method));
         }
         // Reference decoders also retain a personalized menu, even though
         // they have no inference session. Clear must reach every live menu.
@@ -285,12 +289,14 @@ class ModelEngine final : public CjkEngine, private ReadingState {
     ~ModelEngine() override {
         model_engines().erase(this);
         forget_queries();
+        release_model();
     }
     void set_rank_cache_enabled(bool enabled, bool paused = false) {
         if (rank_cache_enabled_ == enabled && ranking_paused_ == paused) {
             return;
         }
         invalidate_swipe_menu();
+        const bool resumed = ranking_paused_ && !paused;
         ranking_paused_ = paused;
         rank_cache_enabled_ = enabled;
         const bool outstanding = pending_;
@@ -303,6 +309,21 @@ class ModelEngine final : public CjkEngine, private ReadingState {
             collapse();
         }
         clear_queries(false, false);
+        if (models_ && paused) {
+            pending_ = outstanding;
+            release_model();
+            return;
+        }
+        if (models_ && resumed) {
+            warm_on_show_ = true;
+            if (!empty_reading() && !acquire_model()) {
+                // An unchanged hosted field owns its settled menu across
+                // hiding. Keep the menu but don't expose it until reattached.
+                restoring_ = restoring_ || !outstanding;
+                pending_ = true;
+                return;
+            }
+        }
         if (outstanding) {
             resolve();
         } else if (expanding_ && !paused) {
@@ -405,7 +426,7 @@ class ModelEngine final : public CjkEngine, private ReadingState {
         }
     }
     PinyinTone pinyin_tone() {
-        if (zhuyin_ || !traditional_ || pending_ || expanding_ || shown_.size() < 2) {
+        if (!model_ || zhuyin_ || !traditional_ || pending_ || expanding_ || shown_.size() < 2) {
             return {};
         }
         if (!tone_) {
@@ -461,15 +482,64 @@ class ModelEngine final : public CjkEngine, private ReadingState {
         selected_ = 0;
         return true;
     }
-    bool ranking_pending() const override { return pending_ || (keyboard_page_ && expanding_); }
+    bool ranking_pending() const override {
+        // A single open Zhuyin body has no candidate to wait for. In
+        // particular the dictation editor may send that literal symbol.
+        const bool open_only = zhuyin_ && units_.empty() && !seal_requested_;
+        return (pending_ && !open_only) || (keyboard_page_ && expanding_);
+    }
     bool page_unavailable() const { return page_unavailable_; }
+    bool zhuyin_table_pending() const { return zhuyin_ && pending_ && !model_ && !open_text().empty(); }
     bool reading_full() const override {
+        // Until the tables arrive we can echo Pinyin, but cannot safely
+        // cross the dense syllable limit or seal a Zhuyin syllable.
+        if (!model_ && pending_) {
+            if (zhuyin_ || restoring_ || spelling_.size() + chosen_keys_ >= ChineseModel::pinyin_keys) {
+                return true;
+            }
+            // Bound the number of possible syllables before the dictionary
+            // arrives. A one-letter reading uses a standalone vowel or
+            // nasal (also the CN erhua suffix). All others use >=2 keys.
+            // This leaves a full 72-key ordinary spelling editable for Enter.
+            const std::string_view singles = traditional_ ? "aeoiuv" : "aemnor";
+            size_t before = 0, count = 0;
+            for (char key : spelling_) {
+                const size_t one = singles.find(key) != singles.npos ? 1 : 0;
+                const auto next = std::max(count + one, before + 1);
+                before = count;
+                count = next;
+            }
+            return count >= ChineseModel::pinyin_dense_syllables;
+        }
         return zhuyin_ ? units_.size() >= 30
                        : dense_full_ || spelling_.size() + chosen_keys_ >= ChineseModel::pinyin_keys;
     }
     bool poll_ranking() override {
         if (ranking_paused_) {
             return false;
+        }
+        if (models_ && !model_ && (pending_ || warm_on_show_)) {
+            if (!acquire_model()) {
+                if (load_failed_) {
+                    cancel();
+                    throw CjkMessage("ime.engine-unavailable");
+                }
+                return false;
+            }
+            if (empty_reading()) {
+                release_model();
+                return false;
+            }
+            if (std::exchange(restoring_, false)) {
+                pending_ = false;
+                if (expanding_) {
+                    expanding_ = false;
+                    request_more();
+                }
+            } else {
+                resolve();
+            }
+            return true;
         }
         if (!pending_ && !expanding_) {
             maybe_warm();
@@ -478,6 +548,9 @@ class ModelEngine final : public CjkEngine, private ReadingState {
         return take_ranking(false);
     }
     void settle_ranking() override {
+        if (!model_ && ranking_pending() && !typed_) {
+            throw CjkMessage("ime.commit-first");
+        }
         while (!ranking_paused_ && ranking_pending() && !typed_) {
             if (!take_ranking(true)) {
                 break;
@@ -601,6 +674,7 @@ class ModelEngine final : public CjkEngine, private ReadingState {
         auto last = std::find_if(open_.rbegin(), open_.rend(),
                                  [](const auto& symbol) { return !symbol.empty(); });
         if (last != open_.rend()) {
+            seal_requested_ = false;
             last->clear();
         } else if (cursor_ > 0) {
             invalidate_pick(cursor_ - 1);
@@ -634,6 +708,7 @@ class ModelEngine final : public CjkEngine, private ReadingState {
         units_.clear();
         cursor_ = 0;
         open_ = {};
+        seal_requested_ = false;
         front_.clear();
         front_picks_.clear();
         refresh();
@@ -651,6 +726,7 @@ class ModelEngine final : public CjkEngine, private ReadingState {
         cancel_warm();
         if (zhuyin_ && !open_text().empty()) {
             open_ = {};
+            seal_requested_ = false;
             refresh();
             return;
         }
@@ -782,6 +858,9 @@ class ModelEngine final : public CjkEngine, private ReadingState {
         return keyboard_page_ ? static_cast<std::size_t>(selected_) / initial_count * initial_count : 0;
     }
     std::vector<std::string> candidates() const override {
+        if (restoring_) {
+            return {};
+        }
         if (!keyboard_page_) {
             return shown_;
         }
@@ -884,7 +963,7 @@ class ModelEngine final : public CjkEngine, private ReadingState {
             return false;
         }
         const auto sound = open_text();
-        if (!sound.empty() && !model_->valid_sound(sound)) {
+        if (!sound.empty() && (!model_ || !model_->valid_sound(sound))) {
             return false;
         }
         // A symbol also seals the open sound. Reserve both edit units before
@@ -1018,6 +1097,10 @@ class ModelEngine final : public CjkEngine, private ReadingState {
     };
     unsigned pick_id_ = 0;
     bool zhuyin_, traditional_, cursor_lookup_ = false;
+    const std::string method_;
+    std::shared_ptr<ModelCache> models_;
+    bool warm_on_show_ = true, restoring_ = false, load_failed_ = false;
+    bool vocabulary_loaded_ = false;
     std::shared_ptr<ChineseModel> model_;
     std::shared_ptr<ChineseModel::Session> session_;
     fs::path learning_root_;
@@ -1038,6 +1121,48 @@ class ModelEngine final : public CjkEngine, private ReadingState {
     }
     chinese_personal::Vocabulary vocabulary_;
     std::string scope_;
+
+    void attach(std::shared_ptr<ChineseModel> model) {
+        if (traditional_ && !learning_root_.empty() && !vocabulary_loaded_) {
+            vocabulary_ = chinese_personal::load(learning_root_, method_, *model);
+            vocabulary_loaded_ = true;
+        }
+        session_ = model->create_session();
+        if (session_) {
+            session_->set_enabled(rank_cache_enabled_);
+        }
+        model_ = std::move(model);
+        warm_on_show_ = false;
+    }
+    bool acquire_model() {
+        if (model_) {
+            return true;
+        }
+        if (!ranking_paused_ && !load_failed_) {
+            std::shared_ptr<ChineseModel> ready;
+            try {
+                ready = models_->request(method_);
+                if (ready) {
+                    attach(ready);
+                    return true;
+                }
+            } catch (const std::exception&) {
+                if (ready) {
+                    models_->release(method_, ready);
+                }
+                load_failed_ = true;
+            }
+        }
+        return false;
+    }
+    void release_model() {
+        if (models_) {
+            session_.reset();
+            models_->release(method_, model_);
+            warm_on_show_ = false;
+            load_failed_ = false;
+        }
+    }
     const std::shared_ptr<Learning>& current_learning() const {
         return scope_.empty() ? learning_ : app_learning_;
     }
@@ -1088,6 +1213,7 @@ class ModelEngine final : public CjkEngine, private ReadingState {
         return result;
     }
     std::array<std::string, 4> open_;
+    bool seal_requested_{};
     std::vector<Unit> units_;
     size_t cursor_ = 0, active_begin_ = 0, active_end_ = 0;
     std::unique_ptr<ChineseRankWorker> worker_;
@@ -1425,6 +1551,11 @@ class ModelEngine final : public CjkEngine, private ReadingState {
     }
     void finish_sound() {
         const auto sound = open_text();
+        if (!model_) {
+            seal_requested_ = !sound.empty();
+            return;
+        }
+        seal_requested_ = false;
         if (sound.empty() || !model_->valid_sound(sound)) {
             return;
         }
@@ -1682,7 +1813,28 @@ class ModelEngine final : public CjkEngine, private ReadingState {
     }
     void resolve() {
         reset_menu();
-        if (ranking_paused_ && !empty_reading()) {
+        restoring_ = false;
+        if (models_ && empty_reading()) {
+            pending_ = false;
+            display_spelling_.clear();
+            shown_.clear();
+            whole_offers_.clear();
+            covered_ = 0;
+            dense_full_ = false;
+            converted_.clear();
+            unit_offsets_.resize(1);
+            if (model_ || load_failed_) {
+                release_model();
+            }
+            return;
+        }
+        if ((ranking_paused_ || !acquire_model()) && !empty_reading()) {
+            display_spelling_ = spelling_;
+            // An edit owns its validated range even when a change in field
+            // policy retires the menu. Only a genuinely unparsed tail follows it.
+            if (!edit_) {
+                covered_ = 0;
+            }
             // Retain only the need to recompute. Context and privacy may
             // change again before we resume; never run a hidden request.
             pending_ = true;
@@ -1691,6 +1843,9 @@ class ModelEngine final : public CjkEngine, private ReadingState {
         }
         pending_ = false;
         try {
+            if (seal_requested_) {
+                finish_sound();
+            }
             update_view();
             if (retry_index_) {
                 if (retry_index_ >= static_cast<int>(initial_count)) {
@@ -1870,6 +2025,14 @@ extern "C" __attribute__((visibility("default"))) CjkEngine*
 framekeyboard_create_cjk_v4(const char* method, const char* learning_dir) {
     return new ModelEngine(method, learning_dir);
 }
+extern "C" __attribute__((visibility("default"))) CjkEngine*
+framekeyboard_create_lazy_cjk_v1(const char* method, const char* learning_dir,
+                                 std::shared_ptr<void>& loader, std::chrono::milliseconds lifetime) {
+    if (!loader) {
+        loader = std::make_shared<ModelCache>(model_for, lifetime);
+    }
+    return new ModelEngine(method, learning_dir, std::static_pointer_cast<ModelCache>(loader));
+}
 extern "C" __attribute__((visibility("default"))) void*
 framekeyboard_prepare_cjk_v1(const char* method, const char*) noexcept {
     try {
@@ -1912,6 +2075,10 @@ framekeyboard_set_cjk_personalization_v1(CjkEngine* engine, const char* app, boo
 extern "C" __attribute__((visibility("default"))) void
 framekeyboard_page_pinyin_v1(CjkEngine* engine, int direction) {
     static_cast<ModelEngine*>(engine)->page_pinyin(direction);
+}
+extern "C" __attribute__((visibility("default"))) bool
+framekeyboard_zhuyin_table_pending_v1(const CjkEngine* engine) {
+    return static_cast<const ModelEngine*>(engine)->zhuyin_table_pending();
 }
 extern "C" __attribute__((visibility("default"))) bool
 framekeyboard_pinyin_page_unavailable_v1(CjkEngine* engine) {

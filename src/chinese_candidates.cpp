@@ -105,10 +105,9 @@ std::string report_line(const std::string& method, const std::string& keys, std:
 } // namespace
 void report_chinese_candidates(std::istream& readings, std::ostream& report,
                                const ChineseCandidatesOptions& options) {
-    // An engine's dictionaries stay loaded only while one of its composers
-    // lives. As the keyboard keeps the added languages' engines
-    // (App::sync_chinese()), one composer for each engine and method stays for
-    // the whole report; each line still types into a fresh one.
+    // The synchronous report pins each requested method for the run.
+    // Each line still types into a fresh composer, without the interactive
+    // keyboard's background loader or idle timer.
     std::map<std::pair<std::string, std::string>, std::unique_ptr<CjkComposer>> loaded;
     const std::vector<std::string> engines =
         options.engines.empty() ? std::vector<std::string>{""} : options.engines;

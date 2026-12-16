@@ -60,16 +60,18 @@ bool same_keymap(const Language& a, const Language& b) {
     return std::tie(a.rules, a.model, a.keymap, a.variant, a.options) ==
            std::tie(b.rules, b.model, b.keymap, b.variant, b.options);
 }
-std::unique_ptr<CjkComposer> prepare_cjk(const Language& language, const fs::path& learning_dir) {
+std::unique_ptr<CjkComposer> prepare_cjk(const Language& language, const fs::path& learning_dir,
+                                         CjkComposer::ModelCache* cache) {
     if (language.input_method == "korean-2set" || language.input_method.starts_with("chinese-")) {
-        return std::make_unique<CjkComposer>(language.input_method, learning_dir);
+        const bool phonetic = language.input_method.starts_with("chinese-pinyin-") ||
+                              language.input_method == "chinese-zhuyin";
+        return std::make_unique<CjkComposer>(language.input_method, learning_dir,
+                                             phonetic ? cache : nullptr);
     }
     return {};
 }
-// Every Chinese method loads data worth keeping: Pinyin's and Zhuyin's
-// dictionaries, and Cangjie's and Quick's whole tables.
-bool loaded_chinese(const std::string& method) {
-    return method.starts_with("chinese-");
+bool chinese_table(const std::string& method) {
+    return method == "chinese-cangjie" || method == "chinese-quick";
 }
 // The language a newly chosen layout most likely serves: the current one if it
 // fits, then a favorite pair, a variant of the same language (ja-flick ->
@@ -300,7 +302,8 @@ App::App(const Options& options, KeySink& sink, SettingsWriter::Write write_pref
     try {
         keymap_ = std::make_unique<LanguageMap>(profiles_.languages.at(settings_.active.language));
         profile_cjk_ =
-            prepare_cjk(profiles_.languages.at(settings_.active.language), chinese_learning_dir());
+            prepare_cjk(profiles_.languages.at(settings_.active.language), chinese_learning_dir(),
+                        options_.background_chinese ? &chinese_models_ : nullptr);
     } catch (const std::exception& error) {
         fallback_status(tr("status.saved-language-failed", {{"error", tr(error)}}));
         settings_.active.language = "en-us";
@@ -3099,13 +3102,21 @@ bool App::tick(double now) {
     // Appending choices relays out the strip. Finish a press on the settled
     // first page before publishing the longer list.
     bool page_unavailable = false;
-    if (cjk_ && options_.background_chinese && !(candidate_list_ && candidates_.pressing()) &&
-        cjk_->poll_ranking(&page_unavailable)) {
-        if (page_unavailable && chinese_wait_) {
-            // The queued keys were addressed to another page. Keep the reading
-            // editable instead of applying those keys to the first five.
-            drop_held_input(true, false);
+    try {
+        if (cjk_ && options_.background_chinese && !(candidate_list_ && candidates_.pressing()) &&
+            cjk_->poll_ranking(&page_unavailable)) {
+            if (page_unavailable && chinese_wait_) {
+                // The queued keys were addressed to another page. Keep the reading
+                // editable instead of applying those keys to the first five.
+                drop_held_input(true, false);
+            }
+            dirty = true;
         }
+    } catch (const UiError& error) {
+        // A failed cold load must not replay a number, Space or a shortcut
+        // as plain input. A later reading may retry the local model.
+        drop_held_input(true, false);
+        status_ = tr(error);
         dirty = true;
     }
     if (pinyin_swipe_was_open_ && cjk_ && !cjk_->ranking_pending()) {
@@ -3114,7 +3125,8 @@ bool App::tick(double now) {
             continue_pinyin_swipe("");
         }
     }
-    if (chinese_wait_ && cjk_ && !swipe_waiting_ && !cjk_->ranking_pending()) {
+    if (chinese_wait_ && !swipe_waiting_ &&
+        (!cjk_ || (!cjk_->ranking_pending() && !cjk_->zhuyin_table_pending()))) {
         observe_composition_focus();
         // The worker has published the new page, but the strip still
         // displays the previous one until sync_candidates(). Its presses
@@ -3480,7 +3492,8 @@ void App::activate(Selection selection, bool keep_reading) {
     allow_slow_work();
     validate_selection_profiles(profiles_, selection);
     auto keymap = std::make_unique<LanguageMap>(profiles_.languages.at(selection.language));
-    auto cjk = prepare_cjk(profiles_.languages.at(selection.language), chinese_learning_dir());
+    auto cjk = prepare_cjk(profiles_.languages.at(selection.language), chinese_learning_dir(),
+                           options_.background_chinese ? &chinese_models_ : nullptr);
     close_emoji();
     release_input(!keep_reading);
     after_digit_ = false; // Another language or layout starts fresh (R137).
@@ -3664,7 +3677,8 @@ void App::reload() {
     validate_selection_profiles(candidate, settings_.active);
     // Preparing a keymap can fail. Finish that work before releasing the old model.
     auto keymap = std::make_unique<LanguageMap>(candidate.languages.at(settings_.active.language));
-    auto cjk = prepare_cjk(candidate.languages.at(settings_.active.language), chinese_learning_dir());
+    auto cjk = prepare_cjk(candidate.languages.at(settings_.active.language), chinese_learning_dir(),
+                           options_.background_chinese ? &chinese_models_ : nullptr);
     close_emoji(); // Its layout comes from profiles about to be replaced.
     cancel();
     // Reload may change where phrases go and with which model, but only a new
@@ -3866,7 +3880,7 @@ void App::sync_chinese() {
     if (owns_anthy()) {
         const auto add = [&](const std::string& id) {
             const auto found = profiles_.languages.find(id);
-            if (found != profiles_.languages.end() && loaded_chinese(found->second.input_method)) {
+            if (found != profiles_.languages.end() && chinese_table(found->second.input_method)) {
                 methods.insert(found->second.input_method);
             }
         };
@@ -4129,10 +4143,14 @@ bool App::edits_pending_reading(const Key& key, const std::set<int>& modifiers) 
     if (!modifiers.empty() || keyboard_.caps()) {
         return false;
     }
-    // Raw Enter never consumes a Pinyin candidate. Editing away from a
-    // full reading also needs no prefix conversion.
-    if (code == "Backspace" || code == "Escape" ||
-        (cjk_->syllables() && (code == "Enter" || code == "NumpadEnter"))) {
+    // A tone or Space requested validation. Backspace must see the same
+    // completed unit (or rejected tone) it would see with a warm table.
+    // A genuinely open body has no pending ranking and edits immediately.
+    if (code == "Backspace") {
+        return !cjk_->zhuyin_table_pending();
+    }
+    // Raw Enter never consumes a Pinyin candidate.
+    if (code == "Escape" || (cjk_->syllables() && (code == "Enter" || code == "NumpadEnter"))) {
         return true;
     }
     if (cjk_->reading_full()) {
@@ -4152,8 +4170,9 @@ bool App::edits_pending_reading(const Key& key, const std::set<int>& modifiers) 
 bool App::hold_press(unsigned pointer, double x, double y, double now) {
     const bool swipe = pinyin_swipe_was_open_ || (swipe_waiting_ && cjk_ && options_.background_chinese);
     const bool ranking = cjk_ && options_.background_chinese && cjk_->ranking_pending();
+    const bool validating = cjk_ && options_.background_chinese && cjk_->zhuyin_table_pending();
     const auto chip = chinese_chip_press();
-    if (!chip && !swipe && !pending_tap_ &&
+    if (!chip && !swipe && !pending_tap_ && !validating &&
         ((!ranking && !japanese_holding()) || (replaying_input_ && !ranking))) {
         return false;
     }
@@ -4210,7 +4229,8 @@ bool App::hold_press(unsigned pointer, double x, double y, double now) {
             }
         }
         waiting_chip_ = chip;
-    } else if (swipe || pending_tap_) {
+    } else if (swipe || pending_tap_ ||
+               (validating && key && chinese_punctuation(*key, keyboard_.modifiers()))) {
         chinese_wait_ = true;
     } else if (ranking && (!japanese_holding() || replaying_input_)) {
         // While the candidate list is being calculated, typing and editing can
@@ -4219,7 +4239,8 @@ bool App::hold_press(unsigned pointer, double x, double y, double now) {
             return false;
         }
         chinese_wait_ = true;
-    } else if (replaying_input_) {
+    } else if (replaying_input_ || !japanese_holding()) {
+        // Other open-body edits do not need the table.
         return false;
     }
     if (key && conversion_pending_last()) {
@@ -7978,8 +7999,12 @@ bool App::defer_chinese_tap(Tap& tap, const Key& key, const std::set<int>& modif
     // Recheck at release and replay. A new field policy or application
     // identity can start another lookup after the original press.
     observe_table_context();
-    if (!options_.background_chinese || !cjk_->ranking_pending() ||
-        (!selecting && edits_pending_reading(key, modifiers))) {
+    // A shift pull can become punctuation only at release. An unsealed
+    // Zhuyin body needs the sound table for that implicit first tone.
+    const bool punctuation = cjk_->zhuyin_table_pending() && chinese_punctuation(key, modifiers);
+    if (!options_.background_chinese ||
+        (!punctuation &&
+         (!cjk_->ranking_pending() || (!selecting && edits_pending_reading(key, modifiers))))) {
         return false;
     }
     tap.private_conversion |= private_conversion_press();

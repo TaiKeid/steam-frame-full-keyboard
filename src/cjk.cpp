@@ -36,6 +36,7 @@ struct Module {
     std::string name;
     void* handle{};
     CreateCjkEngine create{};
+    CreateLazyCjkEngine create_lazy{};
     PrepareCjkEngine prepare{};
     ReleasePreparedCjkEngine release{};
     SaveCjkLearning save{};
@@ -47,6 +48,7 @@ struct Module {
     SetCandidateList set_candidate_list{};
     PagePinyin page_pinyin{};
     PinyinPageUnavailable page_unavailable{};
+    ZhuyinTablePending zhuyin_table_pending{};
     GetPinyinTone pinyin_tone{};
     SelectPinyinTone select_pinyin_tone{};
     SetCjkPersonalization set_personalization{};
@@ -71,6 +73,8 @@ struct Module {
             dlclose(handle);
             throw UiError(ui("ime.engine-incompatible", {{"engine", name}}));
         }
+        create_lazy =
+            reinterpret_cast<CreateLazyCjkEngine>(dlsym(handle, "framekeyboard_create_lazy_cjk_v1"));
         prepare = reinterpret_cast<PrepareCjkEngine>(dlsym(handle, "framekeyboard_prepare_cjk_v1"));
         release = reinterpret_cast<ReleasePreparedCjkEngine>(
             dlsym(handle, "framekeyboard_release_prepared_cjk_v1"));
@@ -93,6 +97,8 @@ struct Module {
             reinterpret_cast<PagePinyin>(dlsym(handle, "framekeyboard_page_pinyin_v1"));
         page_unavailable = reinterpret_cast<PinyinPageUnavailable>(
             dlsym(handle, "framekeyboard_pinyin_page_unavailable_v1"));
+        zhuyin_table_pending =
+            reinterpret_cast<ZhuyinTablePending>(dlsym(handle, "framekeyboard_zhuyin_table_pending_v1"));
         pinyin_tone = reinterpret_cast<GetPinyinTone>(dlsym(handle, "framekeyboard_pinyin_tone_v1"));
         select_pinyin_tone =
             reinterpret_cast<SelectPinyinTone>(dlsym(handle, "framekeyboard_select_pinyin_tone_v1"));
@@ -141,8 +147,15 @@ std::shared_ptr<Module> load(const std::string& method) {
 // dictionary's) would outlive it once the State unwinding drops the
 // module's last reference (R150).
 CjkEngine* create_engine(const Module& module, const std::string& method,
-                         const std::string& learning_dir) {
+                         const std::string& learning_dir, CjkComposer::ModelCache* cache) {
+    if (cache && !module.create_lazy) {
+        throw UiError(ui("ime.engine-incompatible", {{"engine", module.name}}));
+    }
     try {
+        if (cache) {
+            return module.create_lazy(method.c_str(), learning_dir.c_str(), cache->loader,
+                                      cache->lifetime);
+        }
         return module.create(method.c_str(), learning_dir.c_str());
     } catch (const CjkMessage& message) {
         throw UiError(ui(message.what()));
@@ -184,7 +197,7 @@ struct CjkComposer::State {
     std::atomic<unsigned> speculation_mode{0};
     // A table method's table comes loaded (TableEngine::load()).
     State(const std::string& method, const std::filesystem::path& learning_dir,
-          std::shared_ptr<const TableEngine::Table> table) {
+          std::shared_ptr<const TableEngine::Table> table, CjkComposer::ModelCache* cache) {
         if (table) {
             const auto input_table = table_for(method);
             engine = std::make_unique<TableEngine>(std::move(table), input_table->max_keys,
@@ -194,7 +207,10 @@ struct CjkComposer::State {
         }
         module = load(method);
         name = module->name;
-        engine.reset(create_engine(*module, method, learning_dir.string()));
+        if (cache) {
+            cache->module = module;
+        }
+        engine.reset(create_engine(*module, method, learning_dir.string(), cache));
         if (!engine) {
             throw std::runtime_error("Could not create composition engine");
         }
@@ -283,7 +299,8 @@ bool CjkComposer::supported(const std::string& method) {
         return false;
     }
 }
-CjkComposer::CjkComposer(const std::string& method, const std::filesystem::path& learning_dir)
+CjkComposer::CjkComposer(const std::string& method, const std::filesystem::path& learning_dir,
+                         ModelCache* cache)
     : state_([&] {
           // Reading a whole table or dictionary takes a moment: it happens
           // before the engines' lock, so a preview loading one holds up no
@@ -292,12 +309,12 @@ CjkComposer::CjkComposer(const std::string& method, const std::filesystem::path&
           std::shared_ptr<void> prepared;
           if (const auto input_table = table_for(method)) {
               table = TableEngine::load(input_table->path);
-          } else {
+          } else if (!cache) {
               prepared = prepare_engine(method, learning_dir);
           }
           std::lock_guard lock(engine_mutex());
           try {
-              return std::make_unique<State>(method, learning_dir, std::move(table));
+              return std::make_unique<State>(method, learning_dir, std::move(table), cache);
           } catch (...) {
               // Its last reference may unload the module: under the lock.
               prepared.reset();
@@ -407,7 +424,12 @@ bool CjkComposer::set_personalization(const std::string& app, bool enabled,
 }
 bool CjkComposer::poll_ranking(bool* page_unavailable) {
     std::lock_guard lock(engine_mutex());
-    const bool changed = state_->name == "models" && state_->engine->poll_ranking();
+    bool changed = false;
+    try {
+        changed = state_->name == "models" && state_->engine->poll_ranking();
+    } catch (const CjkMessage& message) {
+        throw UiError(ui(message.what(), {{"engine", state_->name}}));
+    }
     if (page_unavailable) {
         *page_unavailable = changed && state_->module->page_unavailable &&
                             state_->module->page_unavailable(state_->engine.get());
@@ -418,6 +440,13 @@ bool CjkComposer::ranking_pending() const {
     std::lock_guard lock(engine_mutex());
     return state_->name == "models" && state_->engine->ranking_pending();
 }
+bool CjkComposer::zhuyin_table_pending() const {
+    if (!phonetic_keys_ || !state_->module->zhuyin_table_pending) {
+        return false;
+    }
+    std::lock_guard lock(engine_mutex());
+    return state_->module->zhuyin_table_pending(state_->engine.get());
+}
 bool CjkComposer::reading_full() const {
     std::lock_guard lock(engine_mutex());
     return state_->name == "models" && state_->engine->reading_full();
@@ -425,7 +454,7 @@ bool CjkComposer::reading_full() const {
 void CjkComposer::settle_ranking() {
     std::lock_guard lock(engine_mutex());
     if (state_->name == "models") {
-        state_->engine->settle_ranking();
+        engine_call([&] { state_->engine->settle_ranking(); });
     }
 }
 void CjkComposer::type(char key) {

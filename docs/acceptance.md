@@ -53,6 +53,8 @@ Test a form that submits on Enter and a multiline field that inserts a newline. 
 
 Use a fresh test profile and a private receiver. Check the [input guide](languages.md#chinese-engines) with the network disconnected.
 
+- Start in English and add both Pinyin methods and Zhuyin without selecting them. Check Apply time and resident memory. Switch to one method and immediately type a reading, a selection and the next word. Verify ordered delivery exactly once. Repeat with a field change before the answer and verify no delayed delivery.
+- Switch between Traditional methods, hide for less than five minutes, then hide for longer than five minutes. Verify memory drops after the grace period and that typing on the first frame after reopening still works. Also check an idle, visible layout and a hosted reading in the same field across eviction.
 - Try `nh`, `nih`, `dwyx` and `dengwyx` in both Pinyin modes. Select 你好 from `nihap` and verify that no trailing letter remains. Try Enter for the unchanged letters. Verify that `gg` can still be typed literally.
 - Compare `kaimailema` after a voice chat cue and a sale cue. Check both scripts and the equivalent tone-marked Zhuyin. Verify that expanding the menu preserves the first choices.
 - On a compact row that fits, move the laser across the same wide candidate and release. Repeat after leaving it and returning. Only the first gesture should commit. Verify that a wider row still scrolls.

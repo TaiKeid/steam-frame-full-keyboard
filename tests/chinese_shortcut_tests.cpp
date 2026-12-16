@@ -2590,6 +2590,130 @@ void correct_segment(const std::string& language) {
     require(f.app->view().preedit.empty() && f.sink.events.empty(),
             "a target change discards the correction");
 }
+void hosted_correction_resume() {
+    enum class Change { None, Terminal, App };
+    for (auto lang : {"zh-cn-pinyin", "zh-tw-pinyin"}) {
+        for (auto change : {Change::None, Change::Terminal, Change::App}) {
+            for (bool toggle : {false, true}) {
+                for (bool tail : {false, true}) {
+                    Fixture f(lang, Fixture::ModeFlag::Hosted);
+                    f.reading();
+                    if (tail) {
+                        f.tap_key("KeyZ");
+                    }
+                    f.tap_key("ArrowLeft");
+                    f.wait_for_page([&] {
+                        const auto v = f.app->view();
+                        return v.preedit_active_begin == 3 && v.candidates &&
+                               v.candidates->chips.size() > 1;
+                    });
+                    const auto expected =
+                        "你" + f.app->view().candidates->chips[1].text.substr(2) + (tail ? "z" : "");
+                    f.tap_key("Digit2");
+                    f.wait_for_page([&] { return f.app->view().preedit == expected; });
+                    f.app->set_interaction_active(false);
+                    if (change == Change::Terminal) {
+                        App::HostHints hints;
+                        hints.purpose = "terminal";
+                        f.app->set_context("field", hints);
+                    } else if (change == Change::App) {
+                        f.sink.app = AppIdentity{AppIdentity::Kind::Program, "notes"};
+                        f.app->tick(monotonic_seconds());
+                    }
+                    f.app->set_interaction_active(true);
+                    f.wait_for_page([&] { return f.app->view().candidates.has_value(); });
+                    auto view = f.app->view();
+                    require(view.preedit == expected && f.sink.events.empty(),
+                            "resumed correction retains only its true tail");
+                    if (toggle) {
+                        auto it = std::find_if(view.controls.begin(), view.controls.end(),
+                                               [](const Control& c) { return c.id == "ime-toggle"; });
+                        require(it != view.controls.end(), "script switch available");
+                        const auto r = it->bounds;
+                        const auto x = r.x + r.width / 2, y = r.y + r.height / 2;
+                        f.app->down(1, x, y, monotonic_seconds());
+                        f.app->up(1, x, y);
+                    } else {
+                        f.tap_key("Space");
+                        if (tail) {
+                            f.tap_key("Enter");
+                        }
+                    }
+                    f.wait_for_page([&] { return !f.sink.events.empty(); });
+                    require(f.sink.events == std::vector<std::string>{expected} &&
+                                f.app->view().preedit.empty(),
+                            "resumed correction commits once without duplicating the spelling");
+                    if (change == Change::Terminal ||
+                        (change == Change::App && std::string_view(lang) == "zh-tw-pinyin")) {
+                        CjkComposer::save_learning();
+                        require(!fs::exists(f.directory.path / "chinese/models-v1"),
+                                "resumed correction does not carry learning across scopes");
+                    }
+                }
+            }
+        }
+    }
+}
+void zhuyin_cold_backspace() {
+    for (bool pull : {false, true}) {
+        const auto check = [&](std::initializer_list<const char*> keys, const std::string& expected) {
+            Fixture f("zh-tw-zhuyin", Fixture::ModeFlag::Normal, pull);
+            for (int pass : {0, 1}) {
+                for (auto key : keys) {
+                    f.tap_key(key);
+                }
+                f.tap_key("Backspace");
+                f.wait_for_page([&] { return f.app->view().preedit == expected; });
+                require(f.sink.events.empty(), "Zhuyin Backspace stays in the reading");
+                if (!expected.empty()) {
+                    f.tap_key("Escape");
+                }
+                for (auto key : {"KeyS", "KeyU", "Digit3", "Enter"}) {
+                    f.tap_key(key);
+                }
+                f.wait_for_page([&] { return !f.sink.events.empty(); });
+                require(f.sink.events == std::vector<std::string>{"你"},
+                        "next reading starts from the corrected state");
+                f.sink.events.clear();
+                f.app->set_context(pass ? "finished" : "warm");
+            }
+        };
+        check({"KeyS", "KeyU", "Digit3"}, "");
+        check({"KeyS", "KeyU", "Space"}, "");
+        check({"Digit1", "KeyM", "Digit3"}, "ㄅㄩ");
+        check({"KeyS", "KeyU"}, "ㄋ");
+        check({"KeyS", "KeyU", "Digit3", "KeyC", "KeyL", "Digit3"}, "你");
+    }
+}
+void zhuyin_cold_punctuation() {
+    for (bool pull : {false, true}) {
+        Fixture f("zh-tw-zhuyin", Fixture::ModeFlag::Normal, pull);
+        auto compose = [&] {
+            f.tap_key("KeyG");
+            f.tap_key("Quote");
+            f.wait_for_page([&] {
+                const auto text = f.app->view().preedit;
+                return text.ends_with("、") && !text.starts_with("ㄕ");
+            });
+            auto v = f.app->view();
+            require(f.sink.events.empty() && v.preedit.size() == 6,
+                    "punctuation seals a first tone locally");
+            f.tap_key("Enter");
+            f.wait_for_page([&] { return !f.sink.events.empty(); });
+            require(f.sink.events == std::vector<std::string>{v.preedit}, "deliver both units once");
+            f.sink.events.clear();
+            return std::pair{v.preedit, v.preedit_cursor};
+        };
+        auto first = compose();
+        f.app->set_context("next-field");
+        require(first == compose(), "validating a cold Zhuyin body preserves its conversion and cursor");
+        f.tap_key("Digit1");
+        f.tap_key("KeyM");
+        f.tap_key("Quote");
+        require(f.app->view().preedit == "ㄅㄩ" && f.sink.events.empty(),
+                "invalid syllable stays editable");
+    }
+}
 void full_reading_enter() {
     for (const bool traditional : {false, true}) {
         Fixture f(traditional ? "zh-tw-pinyin" : "zh-cn-pinyin");
@@ -2718,6 +2842,15 @@ int main(int argc, char** argv) {
             separator_overflow();
             simplified_prefix_learning();
             std::cout << "Simplified App prefix admission, retry and learning receipts passed.\n";
+            return 0;
+        }
+        hosted_correction_resume();
+        if (argc == 2 && std::string_view(argv[1]) == "--hosted-correction") {
+            return 0;
+        }
+        zhuyin_cold_punctuation();
+        zhuyin_cold_backspace();
+        if (argc == 2 && std::string_view(argv[1]) == "--cold-zhuyin") {
             return 0;
         }
         chinese_script_toggle();

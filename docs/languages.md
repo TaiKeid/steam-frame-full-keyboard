@@ -336,6 +336,17 @@ at launch with an error message.
 
 ### Chinese engines
 
+Adding Pinyin or Zhuyin to **Additional languages** leaves its model on
+disk until you switch to it. You can start typing immediately. The keyboard
+keeps the reading and waits for the model before acting on a choice or
+confirmation. Changing fields cancels unfinished input.
+
+A model stays available for five minutes after use, including after a
+language switch or hiding the keyboard. A visible unfinished reading keeps
+its model available. After a longer break, the model loads again in the
+background. Hiding a hosted keyboard can preserve the reading for the same
+field even after the model leaves memory.
+
 Full Keyboard ships both Q8_0 model packs in the keyboard bundle. The [official build](building.md#offline-chinese-models) includes the license and notices beside the weights in each model directory. Simplified Pinyin uses `zh-cn-15m` with its toneless Pinyin and pronunciation tables. Traditional Pinyin and Zhuyin share the adapted `zh-tw-15m` model and its Taiwan reading table. Zhuyin uses the tones you type. Traditional Pinyin considers the possible tones for each Pinyin syllable. An apostrophe fixes a syllable boundary, as in `xi'an`. The model ranks conversions using the reading and preceding text delivered to the current field.
 
 The row starts with up to five choices. If the first choices take longer

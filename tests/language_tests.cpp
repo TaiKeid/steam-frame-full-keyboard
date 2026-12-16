@@ -1353,6 +1353,47 @@ void chinese_background_input() {
     require(sink.events == std::vector<std::string>{"你号", "s", "你号zh", "你好"},
             "Zhuyin Enter waits for the current completed reading");
 }
+void chinese_model_lifetime() {
+    CjkComposer::ModelCache models;
+    require(models.lifetime == std::chrono::minutes(5), "five minute phonetic model grace");
+    models.lifetime = std::chrono::milliseconds(60);
+    const auto settle = [](CjkComposer& c) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        while (c.ranking_pending() && std::chrono::steady_clock::now() < deadline) {
+            c.poll_ranking();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        require(!c.ranking_pending(), "cold model and ranking complete");
+    };
+    for (const auto* method : {"chinese-pinyin-simplified", "chinese-pinyin-traditional"}) {
+        CjkComposer c(method, {}, &models);
+        c.enable_background_ranking();
+        c.set_rank_cache_enabled(true);
+        for (char ch : std::string("nihao")) {
+            c.type(ch);
+        }
+        require(!c.preedit().empty(), "letters appear before the first poll");
+        settle(c);
+        auto choices = c.candidates();
+        require(choices.size() == 5, "cold reading ranks");
+        c.cycle(1);
+        c.set_rank_cache_enabled(false, true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        require(!c.poll_ranking(), "hidden composer does no inference");
+        c.set_rank_cache_enabled(true);
+        settle(c);
+        require(c.candidates() == choices && c.selected() == 1,
+                "hosted row and highlight survive eviction");
+        c.choose(1);
+        require(c.text() == choices[1], "restored candidate selection");
+        c.cancel();
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        c.type('n');
+        c.type('h');
+        settle(c);
+        require(c.text() == "你好", "a selected idle layout reloads on the next input");
+    }
+}
 void chinese_pending_field_change() {
     Options options;
     options.input = InputBackend::Ei;
@@ -2046,6 +2087,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (group == "--chinese-background") {
+            chinese_model_lifetime();
             chinese_background_input();
             chinese_pending_field_change();
             chinese_delivered_context();
@@ -2082,6 +2124,7 @@ int main(int argc, char** argv) {
                 std::cout << "Standalone model learning and reference order\n" << std::flush;
                 chinese_engines();
                 chinese_report();
+                chinese_model_lifetime();
                 chinese_background_input();
                 chinese_pending_field_change();
                 chinese_delivered_context();

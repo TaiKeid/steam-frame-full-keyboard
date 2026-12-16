@@ -1,3 +1,4 @@
+#include "../src/chinese_model_cache.hpp"
 #include "../src/chinese_rank_worker.hpp"
 #include "../src/cjk_engine.hpp"
 #include <algorithm>
@@ -140,9 +141,80 @@ void check_chat(CreateCjkEngine create, SetCandidateList list, bool tw) {
     require(query("kaimailema", "队友语音").at(0) == mic, "game context prefers mic");
     require(query("kaimailema", "游戏发售").at(0) != mic, "sale context wins over game cue");
 }
+void check_loader() {
+    using namespace std::chrono_literals;
+    using Cache = ChineseModelCache<std::string>;
+    static std::atomic<int> started{}, active{}, peak{};
+    static std::atomic<bool> proceed{};
+    Cache cache(
+        [](const std::string& method) -> std::shared_ptr<std::string> {
+            ++started;
+            peak.store(std::max(peak.load(), ++active));
+            const auto until = Cache::Clock::now() + 3s;
+            while (!proceed && Cache::Clock::now() < until) {
+                std::this_thread::sleep_for(1ms);
+            }
+            --active;
+            if (method == "bad") {
+                throw std::runtime_error("unavailable");
+            }
+            return std::make_shared<std::string>(method);
+        },
+        80ms);
+    const auto wait = [](auto ready) {
+        const auto until = Cache::Clock::now() + 5s;
+        while (!ready()) {
+            require(Cache::Clock::now() < until, "loader did not settle");
+            std::this_thread::sleep_for(1ms);
+        }
+    };
+    require(!cache.request("one"), "a cold request returns without waiting");
+    wait([] { return started.load() > 0; });
+    require(!cache.request("one") && !cache.request("two"), "cold requests coalesce");
+    std::shared_ptr<std::string> empty;
+    cache.release("two", empty);
+    require(!cache.request("three"), "switch while loading");
+    proceed = true;
+    std::shared_ptr<std::string> lease;
+    wait([&] {
+        lease = cache.request("three");
+        return bool(lease);
+    });
+    require(*lease == "three" && started == 2 && peak == 1,
+            "load only the last queued layout, serially");
+    std::weak_ptr<std::string> previous = lease;
+    cache.release("three", lease);
+    lease = cache.request("three");
+    require(lease && previous.lock() == lease, "rapid switch reuses the model");
+    std::this_thread::sleep_for(120ms);
+    require(started == 2 && !previous.expired(), "a live reading retains its model");
+    cache.release("three", lease);
+    wait([&] { return previous.expired(); });
+    require(!cache.request("three"), "eviction needs no UI tick and the next input reloads");
+    wait([&] {
+        lease = cache.request("three");
+        return bool(lease);
+    });
+    cache.release("three", lease);
+    wait([&] {
+        try {
+            (void)cache.request("bad");
+            return false;
+        } catch (const std::runtime_error&) {
+            return true;
+        }
+    });
+    require(!cache.request("one"), "a failed job does not poison the next load");
+    wait([&] {
+        lease = cache.request("one");
+        return bool(lease);
+    });
+    cache.release("one", lease);
+}
 } // namespace
 int main(int argc, char** argv) {
     try {
+        check_loader();
         {
             ChineseRankWorker worker;
             try {

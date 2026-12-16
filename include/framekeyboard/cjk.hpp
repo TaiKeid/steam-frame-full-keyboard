@@ -1,6 +1,7 @@
 #pragma once
 #include "pinyin_tone.hpp"
 
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -31,7 +32,15 @@ class CjkComposer {
   public:
     // What an engine learns goes in `learning_dir`, its own subfolder for each
     // engine; empty learns nothing.
-    explicit CjkComposer(const std::string& method, const std::filesystem::path& learning_dir = {});
+    // The app owns one loader across profile switches. Destruction order
+    // matters: stop its worker before the module containing its code closes.
+    struct ModelCache {
+        std::shared_ptr<void> module;
+        std::shared_ptr<void> loader;
+        std::chrono::milliseconds lifetime{std::chrono::minutes(5)};
+    };
+    explicit CjkComposer(const std::string& method, const std::filesystem::path& learning_dir = {},
+                         ModelCache* cache = nullptr);
     ~CjkComposer();
     void enable_background_ranking();
     // A hidden composer keeps its reading but must not start a new lookup.
@@ -56,6 +65,8 @@ class CjkComposer {
     bool set_personalization(const std::string& app, bool enabled, NumberedRow* previous_row = nullptr);
     bool poll_ranking(bool* page_unavailable = nullptr);
     bool ranking_pending() const;
+    // An open body may be sent literally, but punctuation must validate it.
+    bool zhuyin_table_pending() const;
     bool reading_full() const;
     void settle_ranking();
     void type(char key);

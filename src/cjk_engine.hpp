@@ -1,5 +1,7 @@
 #pragma once
+#include <chrono>
 #include <functional>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -89,6 +91,8 @@ class CjkEngine {
 };
 // The method's ID, and the folder for what the engine learns: empty learns
 // nothing and writes nothing.
+using CreateLazyCjkEngine = CjkEngine* (*)(const char*, const char*, std::shared_ptr<void>&,
+                                           std::chrono::milliseconds);
 using CreateCjkEngine = CjkEngine* (*)(const char* method, const char* learning_dir);
 // Optional, both or neither: loads what create() will need, called before the
 // engines' lock. The handle (nullptr: nothing prepared) is released after
@@ -108,6 +112,7 @@ using MovePinyinSegment = void (*)(CjkEngine*, int, bool);
 using SetCandidateList = bool (*)(CjkEngine*, bool);
 using PagePinyin = void (*)(CjkEngine*, int);
 using PinyinPageUnavailable = bool (*)(CjkEngine*);
+using ZhuyinTablePending = bool (*)(const CjkEngine*);
 using GetPinyinTone = void (*)(CjkEngine*, PinyinTone*);
 using SelectPinyinTone = bool (*)(CjkEngine*, int);
 using SetCjkPersonalization = void (*)(CjkEngine*, const char*, bool);

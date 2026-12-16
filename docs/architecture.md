@@ -361,6 +361,31 @@ startup without overwriting the saved profile. Cangjie and Quick use
 `TableEngine`, built into the keyboard, which reads SteamOS's IBus tables
 through SQLite loaded on demand.
 
+For interactive Pinyin and Zhuyin, the module exports
+`framekeyboard_create_lazy_cjk_v1`. It builds a lightweight composer
+with an app-owned `ChineseModelCache`. The module remains loaded until
+its last composer and the cache's worker are gone. Only a selected, visible
+phonetic method requests its model. Saving additional languages only
+retains table composers for Cangjie and Quick. Synchronous reports and
+release validation use the original factory.
+
+One background thread per keyboard serializes model loads and idle
+destruction. It keeps the latest waiting request and does file verification,
+table construction and weight packing outside the handoff and engine locks.
+An open reading pins its model. Finishing the reading, hiding the panel or
+leaving the method starts a five-minute grace period. The worker sleeps
+until a request or expiry, so eviction works even when a hidden panel
+receives no ticks. An active Traditional method can keep the shared pack
+alive after the other method's graphs have gone.
+
+The UI keeps the spelling while cold. The first Zhuyin key can echo
+before a table is available. Further keys requiring syllable validation,
+and commands that need a candidate, use the same ordered input queue as
+ranking. An obsolete load cannot deliver to a new field. A failed load
+discards queued actions and reports an error. Hosted hide preserves a
+settled menu and its highlight separately from the neural session. On
+resume it reattaches the model before exposing the menu again.
+
 The engine keeps bounded Pinyin or Zhuyin state, or two-set Hangul's open
 syllable. A character language model scores candidates from the Simplified
 Pinyin reading table or the Traditional Zhuyin reading table. Traditional
@@ -422,7 +447,10 @@ and the key offset after each Han character. Moving the selection queries
 only its spelling, using the unchanged left side as additional context.
 The active range uses byte offsets in the displayed text. Replacing it
 realigns the conversion, so a single syllable can split into two and vice
-versa. The raw suffix stays editable. Confirming the result goes through
+versa. The raw suffix stays editable. A correction retains its covered
+key count when a change in learning policy retires the menu during a
+hosted pause. On resume, only the unconverted suffix follows the edited
+text. Confirming the result goes through
 the same delivery receipt as a whole-word choice. No cross-commit text
 buffer or new learning file is used.
 
