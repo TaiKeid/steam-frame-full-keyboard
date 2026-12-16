@@ -1,6 +1,7 @@
 #pragma once
 #include "native_replacement.hpp"
 #include "vr_runtime.hpp"
+#include <cstddef>
 #include <functional>
 #include <optional>
 #include <utility>
@@ -83,6 +84,19 @@ class NativePointerInputPolicy {
   public:
     static bool wants_mouse(bool visible, bool blocked, bool scene, bool forwarded) {
         return visible && !blocked && !scene && !forwarded;
+    }
+    // Outside the dashboard the shell chooses the pointer source. The
+    // standalone Stay open over apps switch stays off under a shell.
+    template <class Keyboard> static bool wants_scene(const Keyboard& app) {
+        return app.hosted() ? !app.forwarded() : app.passthrough();
+    }
+    template <class Keyboard, class Visit>
+    static void for_each_scene_hand(const Keyboard& app, std::size_t count, const Visit& visit) {
+        // Recheck before each hand. A standalone press can turn off
+        // passthrough before the other hand's press in the same frame.
+        for (std::size_t hand = 0; hand < count && wants_scene(app); ++hand) {
+            visit(hand);
+        }
     }
     template <class Setter> bool apply(bool enabled, const Setter& setter, bool force = false) {
         if (!force && applied_ && *applied_ == enabled) {

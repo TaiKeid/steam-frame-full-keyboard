@@ -157,6 +157,20 @@ See [emoji picker](emoji.md#acceptance) for the full list. In the headset:
 
 - Quickly click/release the movement line, then move the controller. A missed overlay mouse-up must not leave the keyboard following for the 30-second timeout. Initial stale rest samples must not cancel a genuine hold; release after an observed hold must stay immediate. Missing/invalid component samples must not count toward a released-sample window. Automated placement tests cover these timing sequences, and the isolated runtime harness verifies the production line-capture wiring.
 
+## Hosted controller input
+
+1. Run the ARM64 build under test on the Frame. Close other keyboard hosts first. For an installed build, copy [the test shell](../tools/shell-test.py) to the Frame and run the command below from its directory. Keep the terminal open. The shell acknowledges input and reports character counts. The keyboard opens no system input device.
+
+   ```sh
+   python3 shell-test.py --sink -- --input none --config-dir "$(mktemp -d)"
+   ```
+
+2. Enter `show` in the shell. Select English (US), turn on **Swipe typing** and **Grab to move**, apply and unpin the keyboard. Leave the shell in its default native pointer mode.
+3. Close the SteamVR dashboard. Release both triggers. Keep the left controller connected and pointing away. Aim the right controller at a letter and tap once. Check for a pointer dot, a highlighted key and one `commit` event in the shell. Repeat with the left controller.
+4. Aim both controllers at different letters. Check for two dots and alternate taps. Swipe a word with the right controller and check for a trail and a word commit. Grip the keyboard with the right controller, move it and release. Check that it stops following the controller.
+5. Open the dashboard and tap with each hand using SteamVR's lasers. Close it and repeat with the keyboard's own pointers. Check for missed or doubled input.
+6. Enter `pointer forwarded` with the dashboard closed. Neither controller should type or grab the keyboard. Enter `pointer native`, release the triggers and verify both hands work again. Enter `quit` and restore the keyboard host you normally use.
+
 ## Resident native replacement
 
 - With **Replace native keyboard** on, focus a Steam password field using dummy input. Confirm the stock keyboard opens and accepts controller typing. Repeat with a Steam text field that becomes a password field while Full Keyboard is open, then return to an ordinary field and check that Full Keyboard takes over again.

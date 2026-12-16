@@ -3818,8 +3818,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         // unless the shell forwards its own pointer.
         const bool panel_presentable = hosted || dashboard_visible || app.passthrough();
         lifecycle.dashboard_visibility(panel_presentable);
-        const bool scene =
-            hosted ? !dashboard_visible && !app.forwarded() : app.passthrough() && !dashboard_visible;
+        const bool scene = !dashboard_visible && NativePointerInputPolicy::wants_scene(app);
         if (scene != scene_input) {
             // SteamVR's laser and the passthrough pointer never share a press:
             // release everything held, keeping unfinished composition and
@@ -4459,7 +4458,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                     app.cancel_pointer(ScenePointer::pointer(hand), true);
                 }
             }
-            for (std::size_t hand = 0; hand < samples.size(); ++hand) {
+            NativePointerInputPolicy::for_each_scene_hand(app, samples.size(), [&](std::size_t hand) {
                 const auto& sample = samples[hand];
                 const auto pointer = ScenePointer::pointer(hand);
                 if (sample.lost) {
@@ -4473,7 +4472,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                     app.cancel_pointer(pointer);
                     feedback.cancel_pointer(pointer);
                     pointer_devices.erase(pointer);
-                    continue;
+                    return;
                 }
                 const auto& at = inside[hand];
                 if (at) {
@@ -4544,33 +4543,28 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                     pointer_up(pointer, sample.device, scene_last[hand].first, scene_last[hand].second);
                     scene_released[hand] = now;
                 }
-                if (!app.passthrough()) {
-                    // Turned off by this hand: the panel closes below, and the
-                    // other hand's press in this batch must not type first.
-                    break;
-                }
-            }
+            });
             // While one hand rests off the keys, the other hand's trigger off
             // them may click the app well before `pressed`: when it moves, the
             // resting hand leaves the keyboard too.
-            for (std::size_t hand = 0; app.passthrough() && hand < samples.size(); ++hand) {
+            NativePointerInputPolicy::for_each_scene_hand(app, samples.size(), [&](std::size_t hand) {
                 const std::size_t other = 1 - hand;
                 if (!scene_gap[other] || scene_gap[hand] || inside[hand] || samples[hand].lost) {
                     scene_idle[hand].reset();
-                    continue;
+                    return;
                 }
                 if (!scene_idle[hand]) {
                     scene_idle[hand] = GapTrigger::enter(samples[hand].trigger, false);
                 }
                 if (scene_idle[hand] && scene_idle[hand]->rests(samples[hand].trigger)) {
-                    continue;
+                    return;
                 }
                 scene_idle[hand].reset();
                 scene_gap[other].reset();
                 scene_inside[other] = false;
                 // This hand's trigger moved off the keys: it may click the app.
                 lifecycle.pointer_left(samples[other].device, drag.active(), true);
-            }
+            });
             // The stick scrolls the emoji grid, the dictation editor, the
             // shortcut bar, its menu or the shortcut editor under its hand's
             // ray: outside the dashboard SteamVR sends no scroll events. It

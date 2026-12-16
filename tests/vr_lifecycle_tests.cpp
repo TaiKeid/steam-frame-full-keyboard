@@ -1471,6 +1471,43 @@ void physical_sleep_cancels_input_before_resume() {
             "a late pre-sleep text result cannot be replayed after wake");
 }
 
+void scene_pointers_reach_both_hands() {
+    TemporaryDirectory config;
+    Receiver receiver;
+    Options options;
+    options.mode = Mode::Vr;
+    options.config_dir = config.path;
+    const auto no_write = [](const Settings&) {};
+    const auto hands = [](App& app, bool turn_off = false) {
+        std::vector<std::size_t> visited;
+        NativePointerInputPolicy::for_each_scene_hand(app, 2, [&](std::size_t hand) {
+            visited.push_back(hand);
+            if (turn_off && hand == 0) {
+                app.set_passthrough(false);
+            }
+        });
+        return visited;
+    };
+    const std::vector<std::size_t> both{0, 1};
+    {
+        options.hosted_fd = 99; // Only the launch mode is needed, no shell connection.
+        App app(options, receiver, no_write);
+        require(!app.passthrough() && hands(app) == both,
+                "hosted native input reaches the right hand even with standalone passthrough off");
+        app.set_forwarded(true);
+        require(hands(app).empty(), "a forwarding shell owns both pointers");
+        app.set_forwarded(false);
+        require(hands(app) == both, "returning to native input restores both hands");
+    }
+    options.hosted_fd = -1;
+    App app(options, receiver, no_write);
+    app.set_passthrough(true);
+    require(hands(app) == both, "standalone passthrough handles both controllers");
+    require(hands(app, true) == std::vector<std::size_t>{0},
+            "turning off passthrough with the left hand suppresses a simultaneous right press");
+    require(hands(app).empty(), "the following off-key trigger pass stays stopped too");
+}
+
 void native_overlay_mouse_ownership_follows_sleep() {
     using Policy = NativePointerInputPolicy;
     require(Policy::wants_mouse(true, false, false, false),
@@ -1746,6 +1783,7 @@ int main() {
         pending_shows_survive_runtime_obstacles();
         sleep_recovery_does_not_resurrect_old_input();
         physical_sleep_cancels_input_before_resume();
+        scene_pointers_reach_both_hands();
         native_overlay_mouse_ownership_follows_sleep();
         cancellation_respects_device_ownership();
         watchdog_fallback_is_request_scoped();
