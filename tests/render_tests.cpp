@@ -124,6 +124,83 @@ class Comparison {
         }
     }
 };
+void conversion_spinner() {
+    const auto profiles = load_profiles({}, {});
+    NullSink sink;
+    KeyboardState keyboard(sink);
+    LanguageMap keymap(profiles.languages.at("zh-tw-pinyin"));
+    PanelView view;
+    view.layout = &profiles.layouts.at("en-us-full");
+    view.theme = &profiles.themes.at("graphite");
+    view.language = &profiles.languages.at("zh-tw-pinyin");
+    view.keyboard = &keyboard;
+    view.keymap = &keymap;
+    view.ime_band = view.composing = true;
+    view.preedit = "ni hao";
+    Comparison compare;
+    auto at = [&](double now, const char* phase) {
+        compare.now = now - 1.0 / 60;
+        return compare.frame(view, phase);
+    };
+    auto require = [](bool condition, const char* message) {
+        if (!condition) {
+            throw std::runtime_error(message);
+        }
+    };
+    at(1, "idle reading");
+    view.conversion_label = "轉換中";
+    require(!at(2, "waiting for candidates") && compare.incremental.animating() &&
+                std::abs(compare.incremental.next_change() - 2.2) < 1e-6,
+            "no spinner or intermediate wake before 200 ms");
+    view.conversion_label.clear();
+    require(!at(2.1, "short wait ends") && !compare.incremental.animating(),
+            "fast results cancel the pending wake without a flash");
+    view.conversion_label = "轉換中";
+    at(3, "new lookup");
+    view.preedit = std::string(200, 'a');
+    at(3.15, "a superseding edit makes the reading overflow");
+    require(!at(3.199, "still inside delay") && at(3.201, "spinner appears"),
+            "editing a pending reading does not restart the delay");
+    // Cairo can connect the preceding text's current point to the track.
+    // The center of the ring must still show the untouched toolbar.
+    const auto row = ime_band(view).candidates;
+    const auto x = static_cast<int>(row.x + 20);
+    const auto y = static_cast<int>(row.y + row.height / 2) + popup_margin;
+    auto* surface = compare.incremental.surface();
+    for (int dy = -5; dy <= 5; ++dy) {
+        const auto offset = (y + dy) * cairo_image_surface_get_stride(surface) + (x - 5) * 4;
+        require(std::memcmp(compare.before.data() + offset,
+                            cairo_image_surface_get_data(surface) + offset, 11 * 4) == 0,
+                "no stray stroke through the spinner");
+    }
+    require(at(3.25, "spinner advances"), "spinner must animate");
+    const auto& damage = compare.incremental.damage();
+    require(damage.size() == 1 && damage.front().width <= 42 && damage.front().height <= 44,
+            "only the icon repaints on an animation step");
+    view.conversion_label.clear();
+    require(at(3.26, "cancel conversion") && !compare.incremental.animating(),
+            "cancellation removes the spinner immediately");
+    view.case_opacity = 0;
+    view.conversion_label = "轉換中";
+    at(4, "clear case");
+    at(4.3, "spinner over a clear case");
+    at(4.4, "clear case spinner step");
+    CandidateStrip strip;
+    strip.set(ime_band(view).candidates, {"你好"}, 0, [](const auto&) { return 50.; });
+    view.candidates = strip.view();
+    require(at(4.41, "results replace spinner") && !compare.incremental.animating(),
+            "a visible first page suppresses the spinner");
+    view.candidates.reset();
+    view.controls = {{"close", "", {104, 12, 64, 42}}};
+    view.controls.front().action.kind = ControlKind::Close;
+    at(5, "narrow candidate band");
+    require(at(5.3, "ring alone"), "a narrow band retains the spinner");
+    compare.incremental.settle();
+    compare.full.settle();
+    at(6, "resumed after hide");
+    require(std::abs(compare.incremental.next_change() - 6.2) < 1e-6,
+            "a hidden composition does not resume with a stale spinner");
+}
 void candidate_menu_resize() {
     const auto profiles = load_profiles({}, {});
     for (const auto& [layout, language] :
@@ -2705,6 +2782,7 @@ void carry_view(bool narrow) {
 }
 int main() {
     try {
+        conversion_spinner();
         app_controls_drawn();
         shortcut_popup(false);
         shortcut_popup(true);

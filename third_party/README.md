@@ -69,7 +69,7 @@ Japanese conversion uses Mozc's server, `mozc_server` from Mozc 3.35.6354.2, shi
 
 The Japanese common-word list, `japanese/words.tsv`, and kaomoji list, `japanese/kaomoji.tsv`, are derived from Mozc's open-source dictionary and emoticon data (BSD 3-Clause; IPAdic, ICOT Free Software and the public-domain Okinawa dictionary). `mozc/LICENSE` holds those notices; `japanese/README.md` the pinned commit, file hashes and how it is built.
 
-The Chinese engines are libime with OpenCC, and McBopomofo's engine. `tools/build-chinese.sh` builds them, with their dictionaries and the libraries they need, from the revisions pinned in `tools/chinese-pins.sh`. Their sources are not vendored. `chinese-engines/` holds their licences and lists what each one covers: LGPL-2.1-or-later for libime, KenLM and fcitx5's utility library, which stay shared libraries. The rest is MIT, Apache-2.0, BSD and BSL-1.0.
+Full Keyboard's phonetic Chinese models use the pinned CPU GGML library supplied by whisper.cpp. Each model pack includes the model license, its reading-table license and third-party notices. The Traditional decoder uses McBopomofo reading data. The Simplified decoder uses the pronunciation data supplied with its model. Both packs ship under `lib/framekeyboard/chinese/`. See [building](../docs/building.md#dependencies).
 
 Cangjie and Quick order a code's characters by `chinese/char-ranks.txt`. It is derived from McBopomofo's phrase data (MIT) and rime-cantonese's Cantonese frequencies (CC BY 4.0) by `tools/build_chinese_ranks.py`. `chinese-ranks/` holds both notices and the attribution; they ship with every build, as the list does.
 

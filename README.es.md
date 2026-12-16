@@ -156,6 +156,8 @@ Para japonés, elige **Romaji**, **Kana** o **JIS** en el desplegable Idioma de 
 
 El chino y el coreano se componen localmente y pueden seleccionarse junto al inglés y al japonés integrado sin cambiar la distribución del sistema. El coreano usa hangul de dos grupos y escribe cada sílaba cuando empieza la siguiente, como en un PC; 한/영, en el lugar del Alt derecho, cambia a letras latinas. [La guía de idiomas](docs/languages.md#chinese-and-korean-composition) explica los candidatos, el hangul y las limitaciones de entrada.
 
+Ambas variantes de pinyin y el zhuyin para chino tradicional funcionan sin conexión desde el primer inicio. Pulsa ∨ para ampliar la lista de las cinco primeras opciones hasta un máximo de 50. En pinyin, usa las flechas para [corregir un carácter o una palabra](docs/languages.md#correcting-a-character-or-word-in-either-pinyin-method) sin volver a escribir toda la frase.
+
 Copia un perfil JSON incluido desde `~/.local/share/framekeyboard/current/share/framekeyboard/` a la carpeta correspondiente de abajo, edítalo y usa el icono **Recargar configuración** (Reload config) en Ajustes:
 
 ```text

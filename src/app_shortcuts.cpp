@@ -326,6 +326,30 @@ bool App::bar_down(unsigned pointer, const std::string& target, double x, double
         // only finishing its pass once let go, takes this press as its hold
         // again, so quick taps each act and nothing is sent twice (R342).
         bool stopped = false, rehold = false;
+        // A queued macro has not reached ShortcutRunner yet. Keep this
+        // interruption in the same FIFO and decide stop/rehold at replay.
+        bool pending_macro = false;
+        for (const auto& input : held_input_) {
+            if (input.kind == HeldInput::Kind::ShortcutStop) {
+                pending_macro = false;
+            } else if (input.kind == HeldInput::Kind::Shortcut && input.shortcut &&
+                       !input.shortcut->canceled) {
+                pending_macro = input.shortcut->action.kind == ShortcutAction::Kind::Macro;
+            }
+        }
+        std::shared_ptr<HeldShortcut> delayed;
+        if (pending_macro) {
+            delayed = shortcut_intent(bar->id, *index, button.action);
+            HeldInput stop;
+            stop.kind = HeldInput::Kind::ShortcutStop;
+            stop.shortcut = delayed;
+            hold_input(std::move(stop));
+        } else if (enabled && button.action.kind != ShortcutAction::Kind::Run && cjk_ &&
+                   (cjk_->syllables() || cjk_->phonetic_keys())) {
+            // A tap on the other hand can finish before this button is
+            // released. Bind the destination and button while both are known.
+            delayed = shortcut_intent(bar->id, *index, button.action);
+        }
         if (shortcut_run_ && shortcut_runner_.running()) {
             const bool own = shortcut_run_->profile == bar->id && shortcut_run_->button == *index;
             if (own && while_held && shortcut_runner_.hold()) {
@@ -338,9 +362,10 @@ bool App::bar_down(unsigned pointer, const std::string& target, double x, double
         // A While held macro starts on press and runs while this press holds;
         // its release only lets it go.
         const bool held = while_held && !stopped;
-        bar_press_ = BarPress{pointer, target, x, scroll, now, false, stopped || held, bar->id, held};
+        bar_press_ =
+            BarPress{pointer, target, x, scroll, now, false, stopped || held, bar->id, held, delayed};
         if (held && !rehold) {
-            press_shortcut_button(*index, std::max(now, mozc_clock_));
+            press_shortcut_button(*index, std::max(now, mozc_clock_), delayed);
         }
         dirty = true;
         // A key's press haptic and pop, for a button that can act.
@@ -354,8 +379,17 @@ bool App::bar_down(unsigned pointer, const std::string& target, double x, double
     }
     // The picker, a menu row, an assign button or Manage: any press
     // on the bar that acts stops a run, as a key does (R340).
+    if (std::any_of(held_input_.begin(), held_input_.end(), [](const HeldInput& input) {
+            return input.kind == HeldInput::Kind::Shortcut && input.shortcut &&
+                   input.shortcut->action.kind == ShortcutAction::Kind::Macro;
+        })) {
+        HeldInput stop;
+        stop.kind = HeldInput::Kind::ShortcutStop;
+        stop.shortcut = shortcut_intent({}, 0, {});
+        hold_input(std::move(stop));
+    }
     stop_shortcut_run("the bar was pressed");
-    bar_press_ = BarPress{pointer, target, x, 0, now, false, false, {}, false};
+    bar_press_ = BarPress{pointer, target, x, 0, now, false, false, {}, false, {}};
     dirty = true;
     return false;
 }
@@ -400,6 +434,10 @@ bool App::bar_up(unsigned pointer) {
     // Only on the profile it began on: another that showed meanwhile has other
     // buttons in the same places (R321).
     const bool button = index && bar && bar->id == press.profile && *index < bar->buttons.size();
+    if (press.deferred) {
+        press.deferred->released = true;
+        press.deferred->canceled |= !button || press.dragging;
+    }
     // A key's release haptic and pop, as for any button pressed.
     const bool felt = button && shortcut_button_enabled(bar->buttons[*index]);
     if (press.dragging || press.stopped) {
@@ -411,7 +449,7 @@ bool App::bar_up(unsigned pointer) {
         return felt; // Let go elsewhere: nothing happens.
     }
     if (button) {
-        press_shortcut_button(*index, std::max(press.at, mozc_clock_));
+        press_shortcut_button(*index, std::max(press.at, mozc_clock_), press.deferred);
     } else if (!index) {
         bar_action(press.target);
     }
@@ -1009,30 +1047,116 @@ void App::take_shortcuts_result() {
         dirty = true;
     }
 }
-void App::press_shortcut_button(std::size_t index, double now) {
+std::shared_ptr<App::HeldShortcut> App::shortcut_intent(const std::string& profile, std::size_t index,
+                                                        const ShortcutAction& action) const {
+    auto intent = std::make_shared<HeldShortcut>();
+    intent->profile = profile;
+    intent->index = index;
+    intent->action = action;
+    intent->destination = output_.focus();
+    intent->field = host_.context;
+    intent->composer = cjk_;
+    intent->cancels = output_.cancels();
+    intent->candidate_press = chinese_chip_press();
+    intent->while_held =
+        action.kind == ShortcutAction::Kind::Macro && action.repeat.mode == MacroRepeat::Mode::WhileHeld;
+    return intent;
+}
+void App::replay_shortcut_stop(const std::shared_ptr<HeldShortcut>& intent) {
+    if (!intent || intent->destination != output_.focus() || intent->field != host_.context ||
+        intent->composer != cjk_ || intent->cancels != output_.cancels()) {
+        return;
+    }
+    const bool own = shortcut_run_ && shortcut_runner_.running() &&
+                     shortcut_run_->profile == intent->profile && shortcut_run_->button == intent->index;
+    if (!intent->canceled && own && intent->while_held && shortcut_runner_.hold()) {
+        intent->start_consumed = true;
+        if (intent->released) {
+            shortcut_runner_.release();
+        }
+        return;
+    }
+    intent->start_consumed = own;
+    stop_shortcut_run(own ? "its button was pressed again" : "another bar button was pressed");
+}
+bool App::held_shortcut_valid(const HeldShortcut& shortcut) const {
+    const auto* bar = shown_profile();
+    return (!shortcut.candidate_press || shortcut.candidate_press == confirmed_chip_ ||
+            shortcut.candidate_press == candidates_.press_id()) &&
+           !shortcut.canceled && !shortcut.start_consumed && interaction_active_ && bar_shown() && bar &&
+           bar->id == shortcut.profile && shortcut.index < bar->buttons.size() &&
+           bar->buttons[shortcut.index].action == shortcut.action &&
+           shortcut_button_enabled(bar->buttons[shortcut.index]) &&
+           shortcut.destination == output_.focus() && shortcut.field == host_.context &&
+           shortcut.composer == cjk_ && shortcut.cancels == output_.cancels() &&
+           (!shortcut.while_held || shortcut.released ||
+            (bar_press_ && bar_press_->held && bar_press_->deferred.get() == &shortcut));
+}
+void App::replay_shortcut(const std::shared_ptr<HeldShortcut>& shortcut) {
+    if (shortcut && !shortcut->start_consumed && held_shortcut_valid(*shortcut)) {
+        press_shortcut_button(shortcut->index, mozc_clock_, shortcut);
+    }
+}
+void App::press_shortcut_button(std::size_t index, double now, std::shared_ptr<HeldShortcut> deferred) {
     const auto* bar = shown_profile();
     if (!bar || index >= bar->buttons.size() || !shortcut_button_enabled(bar->buttons[index])) {
         return;
     }
     // Copied: what follows may change the model's storage.
     const auto profile_id = bar->id;
-    const auto action = bar->buttons[index].action;
+    auto action = bar->buttons[index].action;
     if (action.kind == ShortcutAction::Kind::Run) {
         start_run_button(profile_id, index, bar->buttons[index]);
+        return;
+    }
+    if (deferred && !held_shortcut_valid(*deferred)) {
         return;
     }
     // Without a target, as a key: Focus mode's icon shakes.
     if (refuse_without_target(now) || !backend_ready_) {
         return;
     }
+    // As on the main keyboard, finish the earlier tap in press order.
+    // This can commit a choice, defer a pull, or start another lookup.
+    if (cjk_ && (cjk_->syllables() || cjk_->phonetic_keys()) && (key_flick_ || swipe_track_)) {
+        finish_held_taps(std::nullopt, false);
+        if (deferred && !held_shortcut_valid(*deferred)) {
+            return;
+        }
+    }
     // A pending swiped word and an unfinished reading go out first, as
     // before any raw shortcut.
     finish_swipe(true);
     discard_swipe();
     swipe_space_ = SwipeSpace::None;
+    const bool ranking = cjk_ && options_.background_chinese && cjk_->ranking_pending();
+    const bool queued = cjk_ && options_.background_chinese && !replaying_input_ && japanese_holding();
+    const auto chip = chinese_chip_press();
+    if (chip || ranking || queued) {
+        if (chip) {
+            waiting_chip_ = chip;
+        }
+        if (!deferred) {
+            deferred = shortcut_intent(profile_id, index, action);
+            if (deferred->while_held && bar_press_) {
+                bar_press_->deferred = deferred;
+            }
+        }
+        HeldInput pending;
+        pending.kind = HeldInput::Kind::Shortcut;
+        pending.shortcut = std::move(deferred);
+        hold_input(std::move(pending));
+        chinese_wait_ |= ranking;
+        dirty = true;
+        return;
+    }
     if (!commit_composition()) {
         dirty = true;
         return;
+    }
+    if (deferred && !held_shortcut_valid(*deferred)) {
+        drop_held_input(true, false);
+        return; // Admission may have observed a target or field change.
     }
     if (!output_.admit(true, now)) {
         update_output_status();
@@ -1044,9 +1168,13 @@ void App::press_shortcut_button(std::size_t index, double now) {
     if (!keyboard_.clear_for_shortcut()) {
         return;
     }
+    if (deferred && !held_shortcut_valid(*deferred)) {
+        drop_held_input(true, false);
+        return;
+    }
     // A shortcut may move the cursor: the word being typed is forgotten.
     lose_word();
-    if (shortcut_runner_.start(action, now)) {
+    if (shortcut_runner_.start(action, now, !(deferred && deferred->while_held && deferred->released))) {
         shortcut_run_ = ShortcutRun{profile_id, index};
         // What kind of run, into what kind of target (R421): no label, key, app or profile.
         std::cout << "Shortcut bar run started: ";

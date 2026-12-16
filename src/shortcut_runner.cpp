@@ -69,7 +69,7 @@ std::vector<int> ShortcutRunner::codes(const ShortcutChord& chord) {
     }
     return result;
 }
-bool ShortcutRunner::start(const ShortcutAction& action, double now) {
+bool ShortcutRunner::start(const ShortcutAction& action, double now, bool trigger_held) {
     stop();
     // A chord whose names can't be sent refuses the whole action.
     const auto sendable = [](const ShortcutChord& chord) {
@@ -132,7 +132,7 @@ bool ShortcutRunner::start(const ShortcutAction& action, double now) {
     next_ = 0;
     pass_ = 0;
     passes_ = passes;
-    held_ = held;
+    held_ = held && trigger_held;
     holds_ = held;
     in_flight_ = false;
     sent_ = false;

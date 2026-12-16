@@ -240,7 +240,8 @@ When an app tab such as Brave is active, Steam's hidden main dashboard overlay r
 
 `EiSink` derives the Japanese text socket only from the documented `gamescope-N-ei` naming convention, preserving its directory and compositor number. Nonstandard key sockets require an explicit `--text-socket`; there is no fallback to gamescope-0 or the default Wayland display.
 
-`GamescopeText` uses the pinned, generated version-1 input-method protocol. It feature-checks the manager/seat and handles unavailable connections. Discovery and commits progress through nonblocking flush/dispatch. Each handshake stage and commit has a one-second deadline. A commit timeout reports failure without killing the connection. Its ordering barrier remains until the late callback arrives, including after cancellation; native releases still pass. No timed-out text is automatically resubmitted. The protocol cannot establish whether the target received text before a timeout, so an explicit retry can duplicate text. A per-character commit counts the characters Gamescope acknowledged (`GamescopeText::acknowledged()`, reported as `KeySink::delivered_characters()`). Its retry keeps only the rest, starting with the character that timed out, so at most that one character can be typed twice. The count applies only to a commit the transport took: text refused before submission delivered nothing and is retried or handed back whole, and a count is never applied beyond its text. `EiSink` retries failed connections after 1, 2, 4 seconds up to 30 seconds, resets the delay on readiness, refuses text while native keys are held, and does not read target fields or clipboard data. Text and physical output share explicit launch gating. Transport commits are limited to 32 Unicode characters to stay below the compositor's temporary keymap capacity. The output controller splits longer retained Cangjie/Quick composition into paced chunks; the other local reading engines remain limited to roughly 30 characters.
+`GamescopeText` uses the pinned, generated version-1 input-method protocol. It feature-checks the manager/seat and handles unavailable connections. Discovery and commits progress through nonblocking flush/dispatch. Each handshake stage and commit has a one-second deadline. A commit timeout reports failure without killing the connection. Its ordering barrier remains until the late callback arrives, including after cancellation; native releases still pass. No timed-out text is automatically resubmitted. The protocol cannot establish whether the target received text before a timeout, so an explicit retry can duplicate text. A per-character commit counts the characters Gamescope acknowledged (`GamescopeText::acknowledged()`, reported as `KeySink::delivered_characters()`). Its retry keeps only the rest, starting with the character that timed out, so at most that one character can be typed twice. The count applies only to a commit the transport took: text refused before submission delivered nothing and is retried or handed back whole, and a count is never applied beyond its text. `EiSink` retries failed connections after 1, 2, 4 seconds up to 30 seconds, resets the delay on readiness, refuses text while native keys are held, and does not read target fields or clipboard data. Text and physical output share explicit launch gating. Transport commits are limited to 32 Unicode characters to stay below the compositor's temporary keymap capacity. The output controller splits longer retained Cangjie/Quick composition into paced chunks; the other local reading engines retain roughly 30 characters, or 72 raw keys
+for Traditional Pinyin.
 
 Gamescope types a single character on its ordinary keymap when one key level produces it with at most Shift, Control or Alt (`try_type_keysym` in Gamescope's `ime.cpp`). Any longer string goes through a fresh temporary keymap that Gamescope resets 100 ms later. Its keys are pressed back to back with identical timestamps. With SteamOS's IBus behind XIM, a busy X11 client such as Brave could apply those keymap changes late, turning letters into digits (`word235`), or reorder the keys. So `EiSink::on_keymap()` decides when a multi-character text is typed one character at a time:
 - **With a target keymap:** every character must be on its current group under that same rule.
@@ -318,7 +319,7 @@ The picker is a second view of the same panel. `emoji_layout()` derives its keys
 | Theme picker and its pictures | `src/app_themes.cpp` (popup, scroll, one picture a frame, freed on hide), `src/theme_previews.cpp` (`ThemePreviewStore`: the cache folder's `index.txt`, stamped pictures and clean-up; `ThemePreviews`: the pictures in memory); `render_theme_preview` and the cards-only repaints (`theme_cards_damage`, `theme_hover_damage`) in `src/panel.cpp`; see [configuration](configuration.md) |
 | Curved keyboard | `src/curve_bars.cpp` (the side handles and their decisions), bend and curvature in `src/placement.cpp` (`PanelBend`, `curvature_for_depth`), laser hits on the cylinder and `SetOverlayCurvature` in `src/vr.cpp` |
 | Japanese reading and conversion | `src/japanese.cpp`; conversion worker `src/japanese_worker.cpp`; Mozc `src/mozc.cpp`; candidate row `src/candidates.cpp`; next phrases `src/next_words.cpp`; emoji candidates `src/emoji_words.cpp`; the simulator's candidates report `src/japanese_candidates.cpp` |
-| Chinese and Korean composition | `src/cjk.cpp` (module loading, engine choice and the shared lock); adapters `src/cjk_hangul.cpp` (libhangul), `src/cjk_libime.cpp`, `src/cjk_mcbopomofo.cpp`; Cangjie and Quick `src/table_engine.cpp` |
+| Chinese and Korean composition | `src/cjk.cpp` (module loading, engine choice and the shared lock); adapters `src/cjk_hangul.cpp` (libhangul) and `src/cjk_models.cpp` (Chinese phonetic conversion); Cangjie and Quick `src/table_engine.cpp` |
 | Dashboard focus and the out-of-sight cue | `include/framekeyboard/focus_visibility.hpp`; focus watchers `src/desktop_focus.cpp`; sampling in `src/vr.cpp` |
 | Native keyboard replacement | `src/native_replacement.cpp`, `bridge/native_bridge.py`, `bridge/steam_bridge.js`; recovery guard `src/native_restore_guard.cpp` |
 | Streaming support | `src/stream_support.cpp` (Steam's start and the gate's folder); library `stream/openvr_passthrough.c`, gate `stream/stream_gate.c`; the helper's stream socket and SDL key table in `bridge/native_bridge.py`; package check `tools/check_stream_library.py`; see [streamed games](streamed-games.md) |
@@ -344,19 +345,16 @@ The picker is a second view of the same panel. `emoji_layout()` derives its keys
 
 `CjkComposer` loads a bundled engine adapter on demand with `dlopen`. The
 main executable has no composition-library startup dependency. Each adapter links its
-own engine library and exposes a versioned factory, `framekeyboard_create_cjk_v3`,
+own engine library and exposes a versioned factory, `framekeyboard_create_cjk_v4`,
 which takes the method and a learning folder and returns the private `CjkEngine`
 interface (`src/cjk_engine.hpp`). A module may also export
 `framekeyboard_prepare_cjk_v1` and its release, which load what the factory
-will need before the engines' lock (libime's dictionaries and OpenCC, under
-libime's own mutex, so a shell preview holds up no typing),
-`framekeyboard_save_cjk_v1`, which writes what was learned and not yet saved,
+will need before the engines' lock,
+`framekeyboard_save_cjk_v1`, which flushes learned selections,
 and `framekeyboard_clear_cjk_v1`, which forgets a learning folder in memory.
 Every exception from the factory becomes the app's own before its module can
-unload. The libime and McBopomofo modules
-carry their engines' libraries and data in `chinese/` beside them, found
-through the module's own path; each shares its loaded dictionaries between its
-contexts.
+unload. The Chinese phonetic module finds both offline model packs in
+`chinese/` beside its own binary.
 Adapters and host are built together; engine objects are destroyed before their
 module is unloaded. A missing engine rejects Apply, or falls back to English at
 startup without overwriting the saved profile. Cangjie and Quick use
@@ -364,25 +362,261 @@ startup without overwriting the saved profile. Cangjie and Quick use
 through SQLite loaded on demand.
 
 The engine keeps bounded Pinyin or Zhuyin state, or two-set Hangul's open
-syllable. Libime supplies Pinyin candidates, OpenCC converts Traditional output,
-and McBopomofo supplies Zhuyin conversion; libhangul
+syllable. A character language model scores candidates from the Simplified
+Pinyin reading table or the Traditional Zhuyin reading table. Traditional
+Pinyin uses the latter across compatible tones. Interactive ranking runs on a
+worker that sleeps between requests. A newer reading cancels obsolete work.
+The initial search stops final scoring once five choices are settled. Opening
+the list requests up to 50 for the active reading with the same context and
+session. The worker caches the two answers separately. The composer appends
+new choices without moving the original five, and closing the list cancels
+unfinished expansion. Only the compact row affects automatic overflow.
+When one controller takes over from the other, the departing laser releases
+only its own candidate capture. A click outside the keyboard, a loss of the
+active pointer without a handoff or a change of field clears typing context.
+The optional `framekeyboard_page_pinyin_v1` hook uses the same ordered
+expansion for keyboard paging. The engine keeps an absolute selection and
+exposes a five-choice slice with page-relative indices. A page request
+defers subsequent selection keys until their page is ready. If the same
+field changes learning policy, the engine retains the absolute selection,
+rebuilds the initial list and requests the page again under the new policy.
+This also covers application identification on replay after the page is
+ready. The app discards waiting input if the requested position no longer
+exists. A press on the previous row that outlasts the page request is retired
+before queued commands run, even if the strip has yet to repaint. Opening
+the pointer menu exposes the full list again. Edits retire
+both views together.
+An acknowledged selection from a later page can return to the first page.
+An exact learned Pinyin phrase of 2–12 Han characters can also return
+when it fell outside the beam. The engine checks its full spelling against
+the current dictionary, including explicit syllable boundaries.
+
+Pinyin segment correction retains the raw keys, the selected conversion
+and the key offset after each Han character. Moving the selection queries
+only its spelling, using the unchanged left side as additional context.
+The active range uses byte offsets in the displayed text. Replacing it
+realigns the conversion, so a single syllable can split into two and vice
+versa. The raw suffix stays editable. Confirming the result goes through
+the same delivery receipt as a whole-word choice. No cross-commit text
+buffer or new learning file is used.
+
+Traditional Pinyin can apply an explicit tone to a disputed syllable in the
+expanded list. The model module uses the displayed alignment and the reading
+table to find compatible tones. The composer keeps the original order for
+reset and clears the preference on edits. This does not run a second model.
+
+An optional composer hook scopes Traditional Pinyin and Zhuyin learning to
+the stable application identity. Application-specific records use a digest
+of the identity and share a bounded per-method file. Unknown applications
+retain the existing unscoped store. A pending learning receipt keeps the
+store and scope it belonged to at admission. A scope change cancels pointer
+presses on candidate chips. Local editors, previews and fields that disallow learning suppress
+these suggestions. Manual vocabulary and compatible multi-character picks
+can supply one additional suggestion at rank two before tone correction.
+The reading of the complete replacement is checked again before display.
+
+Simplified Pinyin uses native Q8 CPU inference. At each spelling position it keeps
+up to 64 partial conversions and drops those more than eight natural-log score
+units behind the best. A per-composition cache reuses the model's attention
+state and next-character scores for surviving prefixes, within a 32 MiB budget.
+Both Pinyin modes share immutable score and attention buffers within a composition.
+One checkpoint can use up to half that budget for the pending paths seven letters
+behind the end of the spelling, including paths that cross the checkpoint.
+Reuse requires the same model context and identical earlier arcs, including
+reachability, separators, suffixes and dense-input limits. The final ranking
+is recomputed for the current spelling.
+Native Q8 search scores the beam in eight-row tiles, padding the last tile to
+keep ARM rounding consistent as cache hits change which rows need evaluation.
+All tiles reuse the same eight attention slots. Reference inference retains 32. Field cancellation
+invalidates these entries. Terminal and private-field handling disables reuse.
+Traditional Pinyin and Zhuyin share the adapted Taiwan pack, including its
+weights, vocabulary and reading table. Each method has its own search state,
+graph buffers and composition caches. Traditional Pinyin uses the same
+bounded Q8 search settings as Simplified Pinyin. Zhuyin keeps up to 128
+partial conversions with a cutoff of 12 natural-log units behind the best.
+
+The Taiwan model learned to predict the next character. After 423,214 base
+updates it trained for another 40,710 updates on Taiwan text, conversational
+text, human dialogue and native requests. Only the final weights are needed
+for inference. The spelling rules and tone constraints stay in the decoder.
+Both 15M packs use eight layers, width 320 and five 64-channel heads.
+The feed-forward width is 1,248 for Simplified and 1,024 for Traditional.
+The loader checks the configured dimensions against the weight tensors.
+The cache accounts for per-token key and value sizes.
+On ARM CPUs with I8MM and an available GGML CPU repacking backend,
+all three native modes repack the feed-forward and attention projections for
+single-token, eight-row inference. Both Traditional modes also repack the
+vocabulary projection. Simplified keeps its original 6,513-row projection
+because padding changes rounding. Prefill and one-row inference use the original
+tensors. Each group falls back independently if packing is unsupported or fails.
+Zhuyin reuses a single pre-rerank beam instead of the Pinyin row memo.
+Its root, metadata and unique KV ancestors must fit 32 MiB. If the newest
+checkpoint does not fit, it retains the last fitting one and extends from that
+older prefix when it still matches. Reuse requires an exact completed-syllable prefix
+and exact truncated context under the same live session owner and epoch.
+During a longer rebuild it also saves completed intermediate prefixes before
+cutoff and final reranking. A newer syllable can then reuse that exact work even
+when it interrupted the older calculation; obsolete menus still cannot publish.
+Final phrase/channel and boundary scores are always recomputed. Field changes,
+cancellation and private/terminal policy retire the transient state off the UI
+thread, as for Pinyin caches. `FRAMEKEYBOARD_ZHUYIN_SEARCH=reference` selects
+the full-width, unpruned floating-point Zhuyin reference. Both use the complete
+tone-compatible arcs and the same final scoring.
+`FRAMEKEYBOARD_TRADITIONAL_PINYIN_SEARCH=reference` selects TP's
+floating-point 128-beam reference search without changing its editable window;
+Simplified Pinyin keeps its independent search setting.
+For native Pinyin, a reading whose shortest complete segmentation
+cannot fit beside the retained context reserves 48 output positions and keeps
+at most the last 15 context characters. Only this dense case excludes longer
+segmentation paths that cannot finish within the reservation. Simplified
+readings of 30 keys or fewer always retain their previous context and
+sliding-window behavior. Reading-table bounds are cached while
+the preedit updates, so checking whether the next key needs a flush does no
+parsing or inference.
+Only the active reading can publish its candidate list. Number-key selections
+and subsequent presses wait in order when conversion is still pending.
+A shortcut or macro remembers its original target when the bar button goes
+down. Before committing Chinese text it finishes the other hand's held tap,
+checks the destination again and waits for any new ranking. A While held
+macro released during that wait runs once if it is still valid.
+
+A press on a Chinese candidate is provisional until release. A press that
+started in a gap or stopped a glide can scroll but cannot claim input.
+A forwarded key, shortcut or macro waits for a confirmed choice. The
+press identifier distinguishes a new tap at the same coordinates. Dragging
+off, canceling, replacing the row or changing targets drops dependent commands.
+After a successful pick the input queue checks for further ranking work before
+continuing. A plain competing number or page tap belongs to the old row,
+so it cannot become a stray character after the pick. The queue preserves
+the gesture until Shift and any downward pull have been resolved. Zhuyin
+digits outside 1–5 keep their phonetic meaning. Emoji and caret taps that
+would overtake the pick are discarded.
+
+If a lookup starts after a press on Emoji, a dictation key or the editor,
+release retires the pointer and cancels that older action. The queued choice
+still goes to its original destination. A panel move or pointer switch can
+supply a release for a queued typing key. For a held dictation control the
+same transition queues a cancellation, even after a pointer move. A complete
+press and release already in the queue still runs in order.
+A Pull for Shift gesture can change an immediate reading edit into a symbol
+that needs the conversion. The app releases the key and keeps the resolved
+pull ahead of later presses, with its original modifiers and privacy policy.
+Both release and replay check the field again before deciding whether a
+tap or pull must wait. Resolving an application identity can start another
+lookup even when the previous one has finished.
+For a numbered Pinyin or Zhuyin selection, the press retains the displayed
+text. If the press itself identifies the app, the composer returns the
+previously numbered choices, the highlight and the chooser state before
+rebuilding the row. A fresh number press binds its slot. Pinyin Space and
+Zhuyin chooser Enter bind the highlight. The latter selects within the
+reading and leaves delivery for the next Enter. Navigation revalidates the
+highlight before cycling or entering Pinyin correction. In Zhuyin the first
+Escape exits the chooser. Horizontal movement, Home and End edit the reading
+cursor directly. Input queued during a lookup or page change still uses the
+requested row. A tap selects that text at its current index under the active
+field policy. If the new row omits it, the reading stays open. A pull still
+produces the shifted symbol.
+A tap on a swipe-enabled letter uses the same wait and replay rules for
+a shifted character or a full Pinyin reading. The keyboard releases the
+pointer immediately and keeps only the tap data, including its original
+privacy policy. Discarding the composition drops any deferred tap or pull.
+The optional `framekeyboard_set_cjk_rank_policy_v1` hook distinguishes a hidden
+panel from a visible field with caching disabled. Hiding cancels ranking and
+retires transient caches. A hosted reading retains its settled first page.
+An interrupted lookup restarts after the current field policy is checked on show.
+For a pending initial Pinyin or Zhuyin row, the renderer schedules a single
+wake after 200 ms. Further edits during the same wait retain the deadline.
+If the row is still empty, a noninteractive ring and a label in the typing
+script occupy the start of the candidate row. The ring alone repaints at
+30 fps. A result, cancellation or hide ends the wait. Expanding an existing
+row keeps the original candidates visible.
+The Korean module
 supplies Korean syllable assembly and finishes a syllable once the next one
 starts, which the app sends at once, as a PC's Korean IME does: `finished()`
 reports it, and it stays part of the engine's text until `drop_finished()`
 after delivery; `cancel_open()` drops only the open syllable, keeping finished
 text for its commit. Pinyin and Zhuyin take Esc's steps the same way: the
 reading, then, with nothing else left, front text the field refused.
+Zhuyin records byte offsets for the units in the displayed conversion.
+On selection it fixes the surrounding units to their displayed text before
+replacing the active span. This preserves neighboring characters, literal
+syllables and multi-character punctuation without learning them as choices.
+Reaccepting a prior pick unchanged keeps its original learning intent.
+Eligibility follows each Zhuyin selection group. A privacy or application
+change retires existing learning intents, including those in a refused
+prefix, without changing the displayed text or group boundaries. New
+eligible picks in the same reading can still receive their own receipts.
+
+Zhuyin keeps 30 completed units editable.
+Appending a 31st sends ten leading converted units, leaving twenty plus the
+incoming unit. For an insertion inside the reading, only units to the left
+of the cursor can be sent. Punctuation that seals a syllable reserves both
+slots before changing the grid. If no safe prefix fits, the key is refused
+and the original reading and cursor remain available.
+On append, non-default selected groups crossing the ten-unit boundary are sent whole;
+fixed punctuation consumes one unit even when it contains multiple characters.
+This changes when text becomes final and can change later candidate rankings.
+Finished text remains owned by the composer until admission, with bounded
+headroom for the remaining raw reading. A separate optional learning snapshot
+attaches only its selected groups to that prefix's delivery receipt. Refused
+prefixes retain their learning intent; tail cancellation does not learn them,
+and acknowledged prefixes cannot learn twice.
+A mid-reading insertion frees only the slots it needs. Splitting a selected
+group preserves its fixed text and retires that group's learning intent.
+After the 30-unit menu settles, the first body key of the next syllable may
+precompute the prospective twenty-unit suffix on the idle ranking worker.
+This work cannot publish a menu or learn a selection. It stops after at most
+24 model forwards, and foreground ranking cancels it. The main retained cache
+is retired first, so the combined retained budget remains 32 MiB. A stable
+field predicts context including the displayed ten-unit prefix, but reuse
+requires its actual delivery receipt and exact effective context. An anonymous
+receiver predicts empty context and can reuse it only after delivery and an
+actual lookup with that context. Reading, prefix, cursor, session and generation
+checks still apply. Edits, cancellation, privacy changes and late or failed
+receipts discard the guess. Stopping at exactly thirty units starts no idle work.
+
+Both Pinyin methods retain up to 72 raw keys, including explicit syllable
+separators and selected prefixes. Reaching the bound does not deliver text;
+only a further key requests a prefix flush. That flush consumes complete
+syllables from the displayed conversion, prefers an agreed displayed prefix,
+and normally reduces the editable raw tail to at most 24 keys for Simplified
+or 48 for Traditional. A shorter
+convertible or selected prefix still makes safe progress; only a reading with
+no safe prefix or a full retry buffer refuses the new key. A refusal leaves
+the reading untouched. Undelivered fronts are bounded so their text and a full
+editable tail fit the output queue.
+For Simplified Pinyin the flush uses the smallest sufficient
+shared/aligned boundary among the displayed candidates, or the longest shared
+boundary below that target. With no shared boundary it sends explicit selections
+alone, or one displayed default syllable when there are none. This changes when
+long-input text becomes final and can change later
+candidate rankings. A standalone erhua `r` stays with its preceding converted
+character. Explicit selections in a flushed Simplified prefix retain their
+learning intent through refused delivery and tail cancellation; only a confirmed
+prefix delivery learns them. The retry front reserves space for the full raw
+tail inside the same 1024-code-point output limit.
+Both native Pinyin methods also request a prefix flush before a further key can
+exceed 48 composing syllables. It normally reduces this dense tail to 32 raw
+keys, using the same displayed-prefix and refusal rules. Backspace and selected
+prefix undo update this bound. An invalid suffix remains editable and cannot
+cause an over-depth completion to enter the decoder.
+The model's position table remains unchanged: every forward pass uses at most
+63 context/output characters plus BOS, with absolute positions restarted when
+the history slides. The Pinyin model API explicitly rejects raw readings over 72
+keys. Its beam and finite raw endpoints bound transient hypothesis KV storage.
+
 The app releases physical holds and gates commits using the same transport rules
 as Japanese. Failed commits retain preedit. Space or a candidate selection commits
 a completed Pinyin reading; an open Hangul syllable commits before forwarding keys, Esc excepted, which drops it.
 Profile Apply prepares engines before changing the active model. Missing build
 support or dictionaries leaves the prior profile usable.
 
-Libime and McBopomofo can learn from confirmed, non-preview commits when learning
-is allowed and a private learning folder was supplied. libime marks its
-Library unsaved and the app saves it after a 3 s pause, on hide and on
-opening Settings; a Library still unsaved saves when its last engine goes. The composer owns choices
-and pending text until output admission. A synchronous refusal keeps the preedit;
+Chinese composition learns confirmed selections when learning is allowed and
+the app has supplied a private learning folder. The composer owns choices
+and pending text until output admission. Queued input and release-to-type
+taps carry a terminal restriction across replay, including when the same
+field switches to ordinary text. Erasing the last restricted choice lets
+subsequent ordinary selections learn. A synchronous refusal keeps the preedit;
 after admission the composer clears and `OutputController` owns pending delivery.
 For asynchronous delivery, optional `framekeyboard_snapshot_cjk_learning_v1`
 module exports retain the exact selected conversion without holding an engine
@@ -390,14 +624,13 @@ lock while the receiver decides. A receipt confirms learning only after every
 part arrives in the same destination and field. Refusal, cancellation, a focus
 or private/terminal-field transition, and Clear learned words discard pending
 learning. An unambiguous explicit retry in the same field can confirm it once.
-Older modules retain synchronous learning and safely omit asynchronous learning.
-Chinese learning and the opt-in fixed-model experiments are described in
+Chinese learning and receiver-free candidate inspection are described in
 [language setup](languages.md#chinese-engines) and the
 [simulator guide](simulator.md#chinese-candidates).
 
 Shell previews build their own engine on a worker thread. One process-wide lock
 serializes engine creation, calls and destruction across the module map and
-shared engine state; tables and libime's prepared dictionaries load before it,
+shared engine state; tables and prepared language data load before it,
 and a module stays loaded until its composer holds it. Korean Backspace takes a jamo of the open syllable
 through libhangul; sent syllables are the target's to delete. Hangul has its own
 adapter and retains no Chinese state or initialization storage. No engine changes

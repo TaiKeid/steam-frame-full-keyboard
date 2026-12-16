@@ -158,6 +158,8 @@ Full Keyboard は**ヘッドセット上での利用**のために作られて�
 
 中国語と韓国語はキーボード内で文字を組み立てるので、システムの配列を変えずに、英語や日本語と並べて選べます。韓国語は 2 ボル式ハングルで、PC と同じように次の音節を打ち始めた時点で前の音節を確定します。右 Alt の位置にある 한/영 でアルファベットに切り替えられます。[language guide](docs/languages.md#chinese-and-korean-composition) で、変換候補、ハングル、入力の制限について説明しています。
 
+簡体字と繁体字のピンイン入力、繁体字の注音入力は初回起動時からオフラインで使えます。∨ を押すと、最初の 5 件から最大 50 件まで候補を表示できます。ピンイン入力では、文全体を打ち直さずに矢印キーで[文字や単語を修正](docs/languages.md#correcting-a-character-or-word-in-either-pinyin-method)できます。
+
 同梱の JSON プロファイルを `~/.local/share/framekeyboard/current/share/framekeyboard/` から次の対応するフォルダーにコピーして編集し、設定の **設定を再読み込み**（Reload config）アイコンを押します。
 
 ```text

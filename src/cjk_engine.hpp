@@ -5,6 +5,7 @@
 #include <vector>
 
 namespace framekeyboard {
+struct PinyinTone;
 // A message for the user from an engine module, by its key in the interface
 // language files: a module has no language tables, so CjkComposer passes it
 // on as a UiError.
@@ -48,7 +49,7 @@ class CjkEngine {
     // Pinyin's letters do on a PC; text() says so until the reading changes.
     // Engines without it keep the conversion.
     virtual void as_typed() {}
-    // Zhuyin's cursor inside the reading (McBopomofo): move() takes it that
+    // Zhuyin's cursor inside the reading: move() takes it that
     // many syllables, stopping at the ends, and the candidates follow the
     // phrase there. Engines without one return false from has_cursor(), and
     // the arrows commit as other keys do.
@@ -67,28 +68,24 @@ class CjkEngine {
         (void)symbol, (void)text;
         return false;
     }
-    // Zhuyin's sentences (FRAMEKEYBOARD_ZHUYIN_SENTENCES, being compared):
-    // another engine proposes whole sentences for the reading, and Zhuyin
-    // keeps the best that fits the tones typed. pinyin_runs() gives the
-    // reading's runs of syllables between punctuation as toneless Pinyin, with
-    // apostrophes between syllables; prefer() takes each run's sentences, in
-    // that order, and leaves alone what the user picked. The proposer must
-    // exclude prefix words by their consumed-input endpoint, not text length.
-    virtual std::vector<std::string> pinyin_runs() const { return {}; }
-    virtual void prefer(const std::vector<std::vector<std::string>>& sentences) { (void)sentences; }
-    // A whole reading at once, replacing what was typed (for proposing sentences).
-    virtual void type_reading(const std::string& keys) {
-        cancel();
-        for (const char key : keys) {
-            type(key);
-        }
-    }
+    // Only acknowledged current-field output may become language-model context.
+    // Updating it never reorders a candidate menu already on screen.
+    virtual bool context_enabled() const { return false; }
+    virtual void set_context(const std::string& previous) { (void)previous; }
+    virtual void clear_context() {}
     // In preedit(), as byte offsets: the phrase the candidates are for, and
     // the cursor. False when there is nothing to show.
     virtual bool highlight(std::size_t& begin, std::size_t& end, std::size_t& caret) const {
         (void)begin, (void)end, (void)caret;
         return false;
     }
+    // Interactive Chinese conversion calculates the latest reading off the
+    // event loop. Headless callers use synchronous lookup by default.
+    virtual void enable_background_ranking() {}
+    virtual bool poll_ranking() { return false; }
+    virtual bool ranking_pending() const { return false; }
+    virtual bool reading_full() const { return false; }
+    virtual void settle_ranking() {}
 };
 // The method's ID, and the folder for what the engine learns: empty learns
 // nothing and writes nothing.
@@ -101,10 +98,23 @@ using ReleasePreparedCjkEngine = void (*)(void* prepared);
 // Optional: writes what the module's engines learned and have not saved yet,
 // called under the engines' lock. Never throws.
 using SaveCjkLearning = void (*)();
-// Optional, without changing CjkEngine v3: detaches a chosen conversion's
+// Optional module hook for transient search data in a private or terminal field.
+using SetCjkRankCache = void (*)(CjkEngine*, bool);
+using SetCjkRankPolicy = void (*)(CjkEngine*, bool enabled, bool paused);
+using SetCjkSpeculation = void (*)(CjkEngine*, unsigned);
+// Optional phonetic-model hook. Keep the first page selectable during expansion.
+using TypePinyinSwipe = bool (*)(CjkEngine*, const char*);
+using MovePinyinSegment = void (*)(CjkEngine*, int, bool);
+using SetCandidateList = bool (*)(CjkEngine*, bool);
+using PagePinyin = void (*)(CjkEngine*, int);
+using PinyinPageUnavailable = bool (*)(CjkEngine*);
+using GetPinyinTone = void (*)(CjkEngine*, PinyinTone*);
+using SelectPinyinTone = bool (*)(CjkEngine*, int);
+using SetCjkPersonalization = void (*)(CjkEngine*, const char*, bool);
+// Optional module export that detaches a chosen conversion's
 // learning intent. The host pins the module until the action is applied or
 // discarded. Called and destroyed under the engines' lock, never held across
-// delivery. An older module can still learn synchronous confirmations.
+// delivery.
 using SnapshotCjkLearning = void (*)(CjkEngine* engine, std::function<void()>* action);
 // Optional: the engines learning into this folder forget it all in memory,
 // keeping their readings; removing the files is the app's. Called under the

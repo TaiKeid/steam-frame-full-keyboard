@@ -191,6 +191,7 @@ CandidateStrip::Event CandidateStrip::down(unsigned pointer, double x, double y,
     const bool caught = glide_.active();
     glide_.stop();
     scroll_ = std::clamp(scroll_, 0.0, scroll_limit());
+    ++press_id_;
     press_ = Press{pointer, list_ ? y : x, scroll_, caught ? -1 : chip_at(x, y), false, caught};
     glide_.track(now, scroll_);
     event.redraw = true;

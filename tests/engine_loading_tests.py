@@ -26,23 +26,24 @@ with tempfile.TemporaryDirectory(prefix="full-keyboard-engines-") as directory:
         copied = probe.parent / "engines"
         held = root / "retained"
         held.mkdir()
-        for source, retired in [("libime", "pinyin"), ("mcbopomofo", "chewing")]:
+        for source, retired in [("models", "pinyin"), ("models", "chewing"), ("models", "libime"), ("models", "mcbopomofo")]:
             module = copied / f"framekeyboard-{source}.so"
             if module.exists():
                 shutil.copy2(module, copied / f"framekeyboard-{retired}.so")
-        for name in ("hangul", "libime", "mcbopomofo"):
+        for name in ("hangul", "models"):
             module = copied / f"framekeyboard-{name}.so"
             if module.exists():
                 module.rename(held / module.name)
         subprocess.run([str(probe), "--without-engines"], check=True)
         for module in held.iterdir():
-            module.rename(copied / module.name)
+            if module.name != "framekeyboard-models.so":
+                module.rename(copied / module.name)
         # Force dlopen's dependency resolution to fail without altering the OS.
         libraries = root / "unavailable"
         libraries.mkdir()
-        # LD_LIBRARY_PATH comes before the Chinese modules' run path.
-        for name in ("libhangul.so.1", "libIMEPinyin.so.0", "libIMECore.so.0",
-                     "libFcitx5Utils.so.2"):
+        # The Chinese CPU runtime has no optional shared engine dependencies.
+        # Keep it absent while testing Hangul's dynamic dependency failure.
+        for name in ("libhangul.so.1",):
             (libraries / name).write_bytes(b"unavailable library test fixture")
         subprocess.run([str(probe), "--without-engines"], check=True,
                        env=dict(os.environ, LD_LIBRARY_PATH=str(libraries)))

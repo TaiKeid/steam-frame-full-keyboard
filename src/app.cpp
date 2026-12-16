@@ -33,6 +33,15 @@ double monotonic_seconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 namespace {
+// An older tap can finish inside a newer press. Keep the stricter policy
+// through delivery and restore the outer press even on an early return.
+struct ConversionPrivacy {
+    bool& active;
+    bool previous;
+    ConversionPrivacy(bool& flag, bool restricted)
+        : active(flag), previous(std::exchange(flag, flag || restricted)) {}
+    ~ConversionPrivacy() { active = previous; }
+};
 // Messages by key, some compared later with what the status line shows.
 constexpr const char* no_reading_status = "status.no-reading";
 constexpr const char* editor_full_notice = "dictation.editor-full-typing";
@@ -446,6 +455,29 @@ App::~App() {
     japanese_choices_.save();
     japanese_completions_.save();
 }
+namespace {
+std::string marked_syllable(std::string syllable, int tone) {
+    // Pinyin marks a or e first, the o of ou, then the final vowel (iu, ui).
+    static constexpr std::string_view vowels = "aeiouv";
+    static constexpr const char* marks[][5] = {{"ā", "á", "ǎ", "à", "a"}, {"ē", "é", "ě", "è", "e"},
+                                               {"ī", "í", "ǐ", "ì", "i"}, {"ō", "ó", "ǒ", "ò", "o"},
+                                               {"ū", "ú", "ǔ", "ù", "u"}, {"ǖ", "ǘ", "ǚ", "ǜ", "ü"}};
+    auto pos = syllable.find_first_of("ae");
+    if (pos == syllable.npos) {
+        pos = syllable.find("ou");
+    }
+    if (pos == syllable.npos) {
+        pos = syllable.find_last_of(vowels);
+    }
+    if (pos != syllable.npos) {
+        syllable.replace(pos, 1, marks[vowels.find(syllable[pos])][tone - 1]);
+    }
+    if (auto v = syllable.find('v'); v != syllable.npos) {
+        syllable.replace(v, 1, "ü");
+    }
+    return syllable;
+}
+} // namespace
 std::vector<Control> App::controls() const {
     std::vector<Control> result;
     auto add = [&](ControlAction action, Control control) {
@@ -778,6 +810,25 @@ std::vector<Control> App::controls() const {
         add({ControlKind::CandidateList},
             {"ime-more", tr(candidate_list_ ? "tooltip.candidates-close" : "tooltip.candidates-more"),
              *candidate_more_, false, candidate_list_ ? Icon::ChevronUp : Icon::ChevronDown});
+        if (candidate_list_ && candidate_tone_area_ && candidate_tone_.mask) {
+            const auto& r = *candidate_tone_area_;
+            const double pitch = (r.width + CandidateStrip::chip_spacing) / 6;
+            for (int tone = 1; tone <= 5; ++tone) {
+                add({ControlKind::PinyinTone, tone},
+                    {"pinyin-tone-" + std::to_string(tone),
+                     std::to_string(tone) + " " + marked_syllable(candidate_tone_.syllable, tone),
+                     {r.x + (tone - 1) * pitch, r.y, pitch - CandidateStrip::chip_spacing, r.height},
+                     candidate_tone_.selected == tone});
+                result.back().enabled = (candidate_tone_.mask & (1u << tone)) != 0;
+            }
+            add({ControlKind::PinyinTone, 0},
+                {"pinyin-tone-reset",
+                 tr("button.cancel"),
+                 {r.x + 5 * pitch, r.y, pitch - CandidateStrip::chip_spacing, r.height},
+                 false,
+                 Icon::Reset});
+            result.back().enabled = candidate_tone_.selected != 0;
+        }
     }
     // Swipe suggestions scale the same way, but never start before the end of
     // the first toolbar row or reach the close button; many share the room.
@@ -1481,11 +1532,30 @@ PanelView App::build_view(bool picker) const {
     if (cjk_) {
         v.composing = true;
         v.preedit = cjk_->preedit();
-        // Zhuyin's phrase the candidates are for, and its cursor.
+        if (v.ime_band && !v.settings && interaction_active_ && options_.background_chinese &&
+            !v.preedit.empty() && !v.candidates && cjk_->ranking_pending()) {
+            // The reading and its feedback follow the input method even when
+            // the interface language differs. Expansion keeps the first page.
+            v.conversion_label = cjk_->traditional_phonetic() ? "轉換中" : "转换中";
+        }
+        // The active Zhuyin or Pinyin correction and its caret.
         if (const auto shown = cjk_->highlight()) {
             v.preedit_active_begin = shown->begin;
             v.preedit_active_end = shown->end;
             v.preedit_cursor = shown->caret;
+        } else if (((candidate_list_ && candidate_tone_area_) || candidate_tone_.selected) &&
+                   candidate_tone_.end <= v.preedit.size() &&
+                   v.preedit.compare(candidate_tone_.begin, candidate_tone_.syllable.size(),
+                                     candidate_tone_.syllable) == 0) {
+            v.preedit_active_begin = candidate_tone_.begin;
+            v.preedit_active_end = candidate_tone_.end;
+            if (candidate_tone_.selected) {
+                // The accent belongs to the keyboard display only. Enter still
+                // delivers the original raw keys.
+                const auto text = marked_syllable(candidate_tone_.syllable, candidate_tone_.selected);
+                v.preedit.replace(candidate_tone_.begin, candidate_tone_.syllable.size(), text);
+                v.preedit_active_end = candidate_tone_.begin + text.size();
+            }
         }
     }
     if (cjk_ && !hangul_latin_) {
@@ -1967,10 +2037,34 @@ bool App::move(unsigned pointer, double x, double y) {
     return false;
 }
 
+namespace {
+// Only these navigation commands depend on the highlighted choice. Zhuyin
+// horizontal movement changes the reading cursor independently of the row.
+bool navigates_choice(std::string_view code, bool zhuyin) {
+    if (code == "ArrowUp" || code == "ArrowDown") {
+        return true;
+    }
+    return zhuyin ? code == "Space" || code == "Escape"
+                  : code == "Home" || code == "End" || code == "ArrowLeft" || code == "ArrowRight";
+}
+} // namespace
+
 bool App::down(unsigned pointer, double x, double y, double now) {
+    const auto pressed_chip = chinese_chip_press();
     observe_japanese_context();
     observe_composition_focus(true);
-    observe_table_context();
+    // An app identity can arrive on this very press. Only a fresh press
+    // on a settled row owns a label. Replays already belong to the queue.
+    CjkComposer::NumberedRow previous_row;
+    const bool bind = cjk_ && !replaying_input_ && !chinese_wait_ && !japanese_holding() &&
+                      !key_flick_ && !swipe_track_ && !local_text() && !candidate_list_;
+    observe_table_context(bind ? &previous_row : nullptr);
+    discard_lost_chip_input();
+    // Observing the target can itself invalidate the chip. This press
+    // cannot authorize a conversion from the replacement row.
+    if (pressed_chip && pressed_chip != candidates_.press_id()) {
+        return false;
+    }
     if (dragging_ || !interaction_active_) {
         return false;
     }
@@ -1978,8 +2072,35 @@ bool App::down(unsigned pointer, double x, double y, double now) {
     // (cancel_pointer): Shift, a gap or a button as much as a letter.
     last_presser_ = pointer;
     hold_laser(pointer, true);
-    if (hold_press(pointer, x, y, now)) {
-        return true; // It goes in order once Japanese input stops waiting.
+    std::optional<std::string> candidate;
+    if (!previous_row.choices.empty()) {
+        const auto view = input_view();
+        const auto* key = renderer.hit_key(view, x, y);
+        if (key && key->action_kind == ActionKind::Key) {
+            const auto& code = key->action;
+            const auto mods = keyboard_.modifiers();
+            const bool plain = mods.empty();
+            const bool zhuyin = previous_row.zhuyin_chooser;
+            const bool navigate = navigates_choice(code, zhuyin) &&
+                                  (plain || (!zhuyin && std::all_of(mods.begin(), mods.end(), [](int m) {
+                                       return m == KEY_LEFTSHIFT || m == KEY_RIGHTSHIFT;
+                                   })));
+            std::optional<std::size_t> slot;
+            if (plain && code.size() == 6 && code.starts_with("Digit") && code.back() >= '1' &&
+                code.back() <= '5') {
+                slot = static_cast<std::size_t>(code.back() - '1');
+            } else if (navigate || (plain && (zhuyin ? code == "Enter" || code == "NumpadEnter"
+                                                     : code == "Space"))) {
+                slot = previous_row.highlighted;
+            }
+            if (slot) {
+                candidate =
+                    *slot < previous_row.choices.size() ? previous_row.choices[*slot] : std::string{};
+            }
+        }
+    }
+    if (!candidate && hold_press(pointer, x, y, now)) {
+        return true; // Replay it in order once conversion finishes.
     }
     active_at_ = mozc_clock_;
     move(pointer, x, y);
@@ -2055,11 +2176,13 @@ bool App::down(unsigned pointer, double x, double y, double now) {
         return bar_down(pointer, hovered_[pointer].id, x, now);
     }
     // The open candidate list takes the laser, as a dropdown does: a
-    // candidate or ∧ takes the press, anything else only closes the list,
+    // candidate, tone button or ∧ takes the press, anything else only closes the list,
     // choosing nothing.
     if (candidate_list_ && candidates_.open() && !candidates_.contains(x, y) &&
         std::none_of(v.controls.begin(), v.controls.end(), [&](const Control& c) {
-            return c.action.kind == ControlKind::CandidateList && c.bounds.contains(x, y);
+            return (c.action.kind == ControlKind::CandidateList ||
+                    c.action.kind == ControlKind::PinyinTone) &&
+                   c.bounds.contains(x, y);
         })) {
         // The menu's own margin, around the lines, is still the menu.
         const auto strip = candidates_.view();
@@ -2146,7 +2269,7 @@ bool App::down(unsigned pointer, double x, double y, double now) {
         return false;
     }
     if (const auto* key = renderer.hit_key(v, x, y)) {
-        return press_key(pointer, key, x, y, now, v);
+        return press_key(pointer, key, x, y, now, v, false, std::move(candidate));
     }
     // A miss between letters can still start a swipe. It is no key press:
     // no haptic, and a tap there types nothing.
@@ -2158,7 +2281,12 @@ bool App::down(unsigned pointer, double x, double y, double now) {
 
 // A key pressed on the keyboard.
 bool App::press_key(unsigned pointer, const Key* key, double x, double y, double now, const PanelView& v,
-                    bool gap) {
+                    bool gap, std::optional<std::string> candidate) {
+    // Finishing the other hand's tap can enable Send. Only a key that was
+    // already enabled at the original press can start a gesture.
+    if (key->action_kind == ActionKind::Dictation && v.disabled_keys.contains(key->id)) {
+        return false;
+    }
     stop_shortcut_run("a key was pressed"); // Any key stops a button's run.
     if (undo_held(pointer)) {
         finish_flick(); // In press order, as for any held flick below.
@@ -2168,6 +2296,13 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
     finish_reopen();
     if (reopening_) {
         return false;
+    }
+    if (replay_suppress_plain_tap_ && keyboard_.modifiers().empty()) {
+        // An earlier queued Shift has now had its turn. Without it, only
+        // a pull can turn this competing tap into an independent symbol.
+        // The empty choice makes a plain release a no-op.
+        return key_flick_key(*key, {}) &&
+               key_flick_down(pointer, *key, x, y, now, {}, false, std::string{});
     }
     if (dictation_open_) {
         return dictation_down(pointer, *key, x, y, now, gap);
@@ -2182,7 +2317,14 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
     // before this one lets go. A character it holds types first, in press
     // order, before anything this press opens or sends, such as dictation or
     // a retried phrase.
+    const bool recheck = cjk_ && options_.background_chinese && (key_flick_ || swipe_track_);
     finish_held_taps(pointer);
+    // Finishing the other hand's tap may have started a new conversion
+    // after down() checked. Keep this press and its release in the same FIFO,
+    // with the original timing and the usual target/cancellation checks.
+    if (recheck && hold_press(pointer, x, y, now)) {
+        return true;
+    }
     if (direct_active() && key->action_kind == ActionKind::Key && key->action == "Escape") {
         // Esc stops Type as I speak, dropping what is not yet typed, and
         // is not sent.
@@ -2215,14 +2357,7 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
         return true;
     }
     if (key->action_kind == ActionKind::Dictation) {
-        // The mic key opens dictation mode on release, like a toolbar button.
-        if (dictation_key_pointer_ || keyboard_.pointer_pressed(pointer) ||
-            !keyboard_.down(pointer, *key, now, true, 0)) {
-            return false;
-        }
-        dictation_key_pointer_ = pointer;
-        dirty = true;
-        return true;
+        return dictation_key_down(pointer, *key, now);
     }
     if (key->action_kind == ActionKind::Flick) {
         return !v.disabled_keys.contains(key->id) && flick_down(pointer, *key, x, y, now);
@@ -2262,7 +2397,23 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
     const auto space_before = leave_swiped_word(*key);
     const bool after_swipe = space_before == SwipeSpace::Swiped;
     if (key_flick_key(*key, modifiers)) {
-        return key_flick_down(pointer, *key, x, y, now, modifiers, after_swipe);
+        return key_flick_down(pointer, *key, x, y, now, modifiers, after_swipe, std::move(candidate));
+    }
+    if (candidate) {
+        // Without Pull for Shift the choice acts on press. The ordinary
+        // pointer release still owns the key, even if conversion waits.
+        if (!backend_ready_ || !keyboard_.down(pointer, *key, now, true, 0)) {
+            return false;
+        }
+        KeyFlickTrack tap;
+        tap.pointer = pointer;
+        tap.key = key->id;
+        tap.modifiers = modifiers;
+        tap.candidate = std::move(candidate);
+        tap.private_conversion = private_conversion_press();
+        type_key_flick(std::move(tap));
+        dirty = true;
+        return true;
     }
     const bool ime_local = japanese_key(*key, false, modifiers) || cjk_key(*key, false, modifiers);
     const bool text_local = !ime_local && text_key(*key, modifiers);
@@ -2492,10 +2643,13 @@ bool App::up(unsigned pointer, double x, double y) {
     if (editor_drag_ && editor_drag_->pointer == pointer) {
         const auto drag = *std::exchange(editor_drag_, std::nullopt);
         // A tap places the cursor, unless the editor is locked: listening,
-        // sending, asking or showing a phrase.
-        if (!drag.scrolling && editor_editable()) {
-            commit_composition(); // A reading stays where it was typed.
-            finish_swipe(true);   // So does a word, and its alternatives end here.
+        // sending, asking or showing a phrase. Retire a stale tap if the
+        // other hand has since started conversion or queued a selection.
+        if (!drag.scrolling && editor_editable() && !chinese_input_pending()) {
+            if (!commit_composition()) {
+                return false; // Keep the reading anchored where it was typed.
+            }
+            finish_swipe(true); // A swiped word stays there too.
             discard_swipe();
             swipe_space_ = SwipeSpace::None; // the cursor moved away from it
             const auto v = geometry();
@@ -2529,10 +2683,20 @@ bool App::up(unsigned pointer, double x, double y) {
         return false;
     }
     if (candidates_.pressed(pointer)) {
+        const auto press = candidates_.press_id();
         const auto event = candidates_.up(pointer, x, y, monotonic_seconds());
         dirty |= event.redraw;
-        if (event.chosen) {
-            pick_candidate(*event.chosen);
+        // The other hand may have queued a selection since this chip was pressed.
+        if (event.chosen && !chinese_wait_) {
+            pick_candidate(*event.chosen, press);
+        }
+        if (press && waiting_chip_ == press && confirmed_chip_ == press) {
+            waiting_chip_ = 0;
+            // Zhuyin or a partial choice may start another lookup. The
+            // regular replay path checks it before admitting each command.
+            replay_input();
+        } else {
+            discard_lost_chip_input();
         }
         move(pointer, x, y);
         return false;
@@ -2555,17 +2719,16 @@ bool App::up(unsigned pointer, double x, double y) {
     if (editor_repeat_ && editor_repeat_->pointer == pointer) {
         editor_repeat_.reset();
     }
-    if (dictation_key_pointer_ == pointer) {
-        dictation_key_pointer_.reset();
+    if (dictation_press_ && dictation_press_->pointer == pointer) {
+        const auto press = std::exchange(dictation_press_, std::nullopt);
         const auto& hovered = hovered_[pointer];
         const auto view = input_view();
         const auto key =
-            std::find_if(view.layout->keys.begin(), view.layout->keys.end(), [&](const Key& k) {
-                return k.id == hovered.id && k.action_kind == ActionKind::Dictation;
-            });
+            std::find_if(view.layout->keys.begin(), view.layout->keys.end(),
+                         [&](const Key& k) { return k.id == hovered.id && press->matches(k); });
         if (hovered.kind == HoverTarget::Kind::Key && key != view.layout->keys.end() &&
             !view.disabled_keys.contains(key->id)) {
-            dictation_key_up(*key);
+            dictation_key_up(*key, press->destination);
         }
     }
     if (emoji_key_pointer_ == pointer) {
@@ -2612,11 +2775,13 @@ void App::cancel_pointer(unsigned pointer, bool clicked) {
         held_pointers_.erase(pointer);
         return;
     }
-    clear_table_context();
     if (editor_drag_ && editor_drag_->pointer == pointer) {
         editor_drag_.reset();
     }
     if (bar_press_ && bar_press_->pointer == pointer) {
+        if (bar_press_->deferred) {
+            bar_press_->deferred->canceled = true;
+        }
         bar_press_.reset(); // A press that left the panel does nothing.
     }
     if (chips_drag_ && chips_drag_->pointer == pointer) {
@@ -2644,8 +2809,12 @@ void App::cancel_pointer(unsigned pointer, bool clicked) {
     // ends them; so does a cancel of the hand that pressed last, as when the
     // other hand takes the laser to click the app.
     const bool other_hand =
-        !clicked && (other_hand_on_keys(pointer) || (last_presser_ && *last_presser_ != pointer));
+        !clicked && (other_hand_on_keys(pointer) || (last_presser_ && *last_presser_ != pointer) ||
+                     (chinese_chip_press() && !candidates_.pressed(pointer)));
     if (!other_hand) {
+        // This also cancels every candidate capture. A laser handoff only
+        // retires the departing pointer below and keeps acknowledged text.
+        clear_table_context();
         lose_word();
         if (key_flick_) {
             key_flick_->after_swipe = false; // the other hand's held key: no space at a new cursor
@@ -2670,6 +2839,7 @@ void App::cancel_pointer(unsigned pointer, bool clicked) {
     }
     settings_ui_.cancel_pointer(pointer);
     candidates_.cancel_pointer(pointer);
+    discard_lost_chip_input();
     // The laser may click into the field next, moving the cursor: ↶, what
     // may follow the phrase and the next phrase's pair all end. A laser that
     // only points away with its trigger at rest is not canceled while they
@@ -2687,8 +2857,8 @@ void App::cancel_pointer(unsigned pointer, bool clicked) {
     if (emoji_key_pointer_ == pointer) {
         emoji_key_pointer_.reset();
     }
-    if (dictation_key_pointer_ == pointer) {
-        dictation_key_pointer_.reset();
+    if (dictation_press_ && dictation_press_->pointer == pointer) {
+        dictation_press_.reset();
     }
     if (editor_repeat_ && editor_repeat_->pointer == pointer) {
         editor_repeat_.reset();
@@ -2714,9 +2884,9 @@ void App::finish_held_taps(std::optional<unsigned> keep, bool undo) {
         finish_flick();
     }
     if (swipe_track_ && swipe_track_->pointer != keep && !swipe_track_->swiping) {
-        const auto track = std::move(*swipe_track_);
+        auto track = std::move(*swipe_track_);
         swipe_track_.reset();
-        type_swipe_tap(track);
+        finish_swipe_tap(track);
     }
 }
 void App::end_input(bool discard_composition, bool cancel_delivery, const char* run_end) {
@@ -2749,7 +2919,7 @@ void App::end_input(bool discard_composition, bool cancel_delivery, const char* 
         reopening_.reset();
     }
     emoji_key_pointer_.reset();
-    dictation_key_pointer_.reset();
+    dictation_press_.reset();
     editor_repeat_.reset();
     address_repeat_.reset();
     reading_repeat_.reset();
@@ -2764,6 +2934,10 @@ void App::end_input(bool discard_composition, bool cancel_delivery, const char* 
         dirty = true;
     }
     swipe_track_.reset();
+    if (pinyin_swipe_was_open_ && cjk_ && !discard_composition) {
+        cjk_->type_pinyin_swipe(nullptr);
+    }
+    pinyin_swipe_was_open_.reset();
     swipe_waiting_ = false;
     ++swipe_request_;
     discard_swipe();
@@ -2815,6 +2989,7 @@ void App::suspend_input(bool asleep) {
     after_digit_ = false; // Taken off or asleep, the field may change (R158).
 }
 bool App::tick(double now) {
+    discard_lost_chip_input();
     observe_japanese_context();
     observe_composition_focus();
     renderer.release_idle_layers(now);
@@ -2826,6 +3001,9 @@ bool App::tick(double now) {
     // changes that on its own thread, with nothing else to redraw the keys.
     if (const auto keys = edit_keys(); keys != shown_edit_keys_) {
         shown_edit_keys_ = keys;
+        if (cjk_) {
+            observe_table_context(); // Retire private-field state even with no key pending.
+        }
         dirty = true;
     }
     if (updates_) {
@@ -2906,6 +3084,43 @@ bool App::tick(double now) {
             swipe_space_ = space;
         }
         ++held;
+    }
+    // Appending choices relays out the strip. Finish a press on the settled
+    // first page before publishing the longer list.
+    bool page_unavailable = false;
+    if (cjk_ && options_.background_chinese && !(candidate_list_ && candidates_.pressing()) &&
+        cjk_->poll_ranking(&page_unavailable)) {
+        if (page_unavailable && chinese_wait_) {
+            // The queued keys were addressed to another page. Keep the reading
+            // editable instead of applying those keys to the first five.
+            drop_held_input(true, false);
+        }
+        dirty = true;
+    }
+    if (pinyin_swipe_was_open_ && cjk_ && !cjk_->ranking_pending()) {
+        observe_composition_focus();
+        if (pinyin_swipe_was_open_) {
+            continue_pinyin_swipe("");
+        }
+    }
+    if (chinese_wait_ && cjk_ && !swipe_waiting_ && !cjk_->ranking_pending()) {
+        observe_composition_focus();
+        // The worker has published the new page, but the strip still
+        // displays the previous one until sync_candidates(). Its presses
+        // cannot acquire the commands that were waiting for the new page.
+        if (candidates_.pressing()) {
+            candidates_.cancel();
+        }
+        chinese_wait_ = false;
+        if (pending_tap_) {
+            auto track = std::exchange(pending_tap_, std::nullopt);
+            if (auto* swipe = std::get_if<SwipeTap>(&*track)) {
+                type_swipe_tap(*swipe);
+            } else {
+                type_key_flick(std::get<KeyFlickTrack>(std::move(*track)));
+            }
+        }
+        replay_input();
     }
     tick_japanese(now);
     if (dictation_open_) {
@@ -3045,6 +3260,11 @@ void App::set_interaction_active(bool active) {
     // Hidden or shown, the next field starts with no digit before (R137);
     // a move, Pin or Settings keeps it, as they keep the field (R158).
     after_digit_ = false;
+    if (!active) {
+        // A shell can preserve the reading on hide. Stop ranking before
+        // cancel clears field context, so that cannot launch a hidden lookup.
+        sync_chinese_rank_cache(false);
+    }
     cancel(!hosted());
     // Hover fades and the swipe trail end with the panel's use: shown again,
     // it shows none of them (R179).
@@ -3053,6 +3273,7 @@ void App::set_interaction_active(bool active) {
     sync_candidates();
     interaction_active_ = active;
     if (active) {
+        sync_chinese_rank_cache(true);
         refresh_typing();
         load_visible_pictures();
     } else {
@@ -3118,6 +3339,9 @@ void App::show_settings() {
     // Presses held behind a pending 変換 were aimed at the keys, which
     // Settings now covers: replayed, they would land on its controls.
     held_input_.clear();
+    waiting_chip_ = 0;
+    pending_tap_.reset();
+    chinese_wait_ = false;
     held_pointers_.clear();
     // Chinese learning waiting for a pause is written now, so Clear learned
     // words finds it: nothing is learned while Settings is open (R155).
@@ -3849,18 +4073,80 @@ void App::learn_japanese(JapaneseComposer* saved) {
         settle_japanese();
     }
 }
+double App::swipe_sample_time() const {
+    return replaying_input_ ? replay_sample_time_ : monotonic_seconds();
+}
 void App::hold_input(HeldInput input) {
+    input.private_conversion = private_conversion_press();
+    // Resampling a gesture from replay times would collapse its entire path
+    // into one frame. A press that waits twice keeps its original sample.
+    if (input.kind == HeldInput::Kind::Down || input.kind == HeldInput::Kind::Move ||
+        input.kind == HeldInput::Kind::Up) {
+        input.sampled_at = swipe_sample_time();
+    }
     if (replaying_input_) {
         held_input_.push_front(std::move(input)); // It waits again, still first.
     } else {
         held_input_.push_back(std::move(input));
     }
 }
-bool App::hold_press(unsigned pointer, double x, double y, double now) {
-    if (replaying_input_ || !japanese_holding()) {
+std::uint64_t App::chinese_chip_press() const {
+    // The previous row can still be visible while an explicit page request
+    // is pending. It must never take ownership of that page's commands.
+    if (!candidates_.pressing() || !cjk_ || !(cjk_->syllables() || cjk_->phonetic_keys()) ||
+        chinese_wait_ || cjk_->ranking_pending()) {
+        return 0;
+    }
+    return candidates_.press_id();
+}
+void App::discard_lost_chip_input() {
+    if (waiting_chip_ && waiting_chip_ != candidates_.press_id()) {
+        // A drag, cancellation or replaced row cannot authorize a default commit.
+        drop_held_input(true, false);
+    }
+}
+bool App::chinese_input_pending() const {
+    return chinese_chip_press() || chinese_wait_ || (key_flick_ && key_flick_->candidate) ||
+           pinyin_swipe_was_open_ ||
+           (cjk_ && options_.background_chinese && (swipe_waiting_ || cjk_->ranking_pending()));
+}
+bool App::edits_pending_reading(const Key& key, const std::set<int>& modifiers) const {
+    const auto& code = key.action;
+    if (code == "ShiftLeft" || code == "ShiftRight") {
+        return true;
+    }
+    if (!modifiers.empty() || keyboard_.caps()) {
         return false;
     }
-    // Controls and the candidates act at once; only keys wait.
+    // Raw Enter never consumes a Pinyin candidate. Editing away from a
+    // full reading also needs no prefix conversion.
+    if (code == "Backspace" || code == "Escape" ||
+        (cjk_->syllables() && (code == "Enter" || code == "NumpadEnter"))) {
+        return true;
+    }
+    if (cjk_->reading_full()) {
+        return false;
+    }
+    if (code.size() == 4 && code.starts_with("Key")) {
+        return true;
+    }
+    if (!cjk_->phonetic_keys()) {
+        return code == "Quote";
+    }
+    return (code.starts_with("Digit") && !cjk_->choosing()) || code == "ArrowLeft" ||
+           code == "ArrowRight" || code == "Home" || code == "End" || code == "Delete" ||
+           code == "Minus" || code == "Comma" || code == "Period" || code == "Semicolon" ||
+           code == "Slash" || (code == "Space" && cjk_->takes_space());
+}
+bool App::hold_press(unsigned pointer, double x, double y, double now) {
+    const bool swipe = pinyin_swipe_was_open_ || (swipe_waiting_ && cjk_ && options_.background_chinese);
+    const bool ranking = cjk_ && options_.background_chinese && cjk_->ranking_pending();
+    const auto chip = chinese_chip_press();
+    if (!chip && !swipe && !pending_tap_ &&
+        ((!ranking && !japanese_holding()) || (replaying_input_ && !ranking))) {
+        return false;
+    }
+    // Controls act at once. Never replay candidate coordinates on another row.
     const auto v = input_view();
     for (const auto& control : v.controls) {
         if (control.hit(x, y)) {
@@ -3871,7 +4157,58 @@ bool App::hold_press(unsigned pointer, double x, double y, double now) {
     // A tap in the dictation editor's text commits the reading where it
     // was typed: it waits, so it commits what 変換 makes of it.
     const bool editor = dictation_open_ && editor_text_area(v).contains(x, y);
-    if (candidates_.contains(x, y) || (!key && !editor)) {
+    if (candidates_.contains(x, y)) {
+        // A tap on the old row must not overtake a queued acceptance and
+        // turn its number or Space into ordinary input.
+        return swipe || chinese_wait_;
+    }
+    if (key && key->action_kind == ActionKind::Dictation && v.disabled_keys.contains(key->id)) {
+        return false; // Let press_key reject it now, before a queued edit can enable it.
+    }
+    if (!key && !editor && !(swipe && renderer.swipe_key(v, x, y))) {
+        return false; // Shortcut buttons keep their own identity and delivery checks.
+    }
+    bool suppress_plain_tap = replay_suppress_plain_tap_;
+    if (chip) {
+        // A caret tap or mode key has its own release-time validity check.
+        // Do not turn it into a click after the selection has settled.
+        if (editor || !key || key->action_kind == ActionKind::Emoji ||
+            key->action_kind == ActionKind::Dictation || candidate_list_) {
+            return false;
+        }
+        // Editing and navigation still address the open reading. Never
+        // replay Backspace, a selection number or Enter as raw input after
+        // the candidate has consumed that reading.
+        const auto& code = key->action;
+        const auto mods = keyboard_.modifiers();
+        if (cjk_key(*key, false, mods)) {
+            const bool number = code.size() == 6 && code.starts_with("Digit") && code.back() >= '1' &&
+                                code.back() <= '5' && (!cjk_->phonetic_keys() || cjk_->choosing());
+            const bool page = cjk_->syllables() && (code == "Minus" || code == "Equal");
+            // Preserve the pointer events: Shift can itself be queued and
+            // a drag can still turn a digit or page key into punctuation.
+            suppress_plain_tap = number || page;
+            if (code == "Enter" || code == "NumpadEnter" || (code == "Space" && !cjk_->takes_space())) {
+                return true; // The chip already owns this choice.
+            }
+            if (code == "Escape" || code == "Backspace" || code == "Delete" ||
+                code.starts_with("Arrow") || code == "Home" || code == "End") {
+                candidates_.cancel();
+                discard_lost_chip_input();
+                return false;
+            }
+        }
+        waiting_chip_ = chip;
+    } else if (swipe || pending_tap_) {
+        chinese_wait_ = true;
+    } else if (ranking && (!japanese_holding() || replaying_input_)) {
+        // While the candidate list is being calculated, typing and editing can
+        // supersede it. A press that accepts this reading must wait in order.
+        if (key && edits_pending_reading(*key, keyboard_.modifiers())) {
+            return false;
+        }
+        chinese_wait_ = true;
+    } else if (replaying_input_) {
         return false;
     }
     if (key && conversion_pending_last()) {
@@ -3885,15 +4222,30 @@ bool App::hold_press(unsigned pointer, double x, double y, double now) {
             return false;
         }
     }
-    hold_input(HeldInput::pointer_event(HeldInput::Kind::Down, pointer, x, y, now));
+    auto input = HeldInput::pointer_event(HeldInput::Kind::Down, pointer, x, y, now);
+    input.suppress_plain_tap = suppress_plain_tap;
+    if (key && key->action_kind == ActionKind::Dictation) {
+        // A press may wait more than once. Keep the original focus even
+        // when the editor itself survives a switch of foreground window.
+        if (replaying_input_) {
+            input.dictation = replay_dictation_;
+        } else {
+            input.dictation = DictationPress{pointer, output_.focus(), key->id, key->action};
+        }
+    }
+    hold_input(std::move(input));
     held_pointers_.insert(pointer);
     return true;
 }
 void App::replay_input() {
-    while (!held_input_.empty() && !japanese_wait_) {
+    while (!held_input_.empty() && !japanese_wait_ && !chinese_wait_ && !waiting_chip_) {
         auto input = std::move(held_input_.front());
         held_input_.pop_front();
         replaying_input_ = true;
+        ConversionPrivacy privacy(replay_private_conversion_, input.private_conversion);
+        replay_sample_time_ = input.sampled_at;
+        replay_suppress_plain_tap_ = input.suppress_plain_tap;
+        replay_dictation_ = std::move(input.dictation);
         try {
             switch (input.kind) {
             case HeldInput::Kind::Key:
@@ -3921,10 +4273,18 @@ void App::replay_input() {
             case HeldInput::Kind::Control:
                 action(input.control);
                 break;
+            case HeldInput::Kind::Shortcut:
+                replay_shortcut(input.shortcut);
+                break;
+            case HeldInput::Kind::ShortcutStop:
+                replay_shortcut_stop(input.shortcut);
+                break;
             }
         } catch (const std::exception& error) {
             status_ = tr(error);
         }
+        replay_suppress_plain_tap_ = false;
+        replay_dictation_.reset();
         replaying_input_ = false;
         dirty = true;
     }
@@ -3937,7 +4297,7 @@ void App::drop_held_input(bool discard_composition, bool cancel_delivery) {
     // what waits too: those presses never reached the keys, and go in
     // order once the answer is in. A discarded reading takes it all with
     // it, and what the worker has yet to start for it.
-    if (!discard_composition) {
+    if (!discard_composition && !waiting_chip_) {
         // A key still held may never see its release now: the pointer
         // switched, the headset came off or a grab took it. It ends behind
         // its press where it was last, let go or canceled as the presses
@@ -3945,20 +4305,38 @@ void App::drop_held_input(bool discard_composition, bool cancel_delivery) {
         for (const auto pointer : held_pointers_) {
             auto end = HeldInput::pointer_event(
                 cancel_delivery ? HeldInput::Kind::Cancel : HeldInput::Kind::Up, pointer);
+            bool positioned = false;
             for (auto at = held_input_.rbegin(); at != held_input_.rend(); ++at) {
-                if (at->pointer == pointer &&
+                if (at->pointer != pointer) {
+                    continue;
+                }
+                if (!positioned &&
                     (at->kind == HeldInput::Kind::Down || at->kind == HeldInput::Kind::Move)) {
                     end.x = at->x;
                     end.y = at->y;
+                    end.private_conversion = at->private_conversion;
+                    positioned = true;
+                }
+                if (at->kind == HeldInput::Kind::Down) {
+                    // A synthetic release can finish a typing key, but only a
+                    // physical release can confirm Send or another mode key.
+                    if (at->dictation) {
+                        end.kind = HeldInput::Kind::Cancel;
+                    }
                     break;
                 }
             }
+            end.sampled_at = swipe_sample_time();
             held_input_.push_back(end);
         }
         held_pointers_.clear();
         return;
     }
     held_input_.clear();
+    waiting_chip_ = 0;
+    pending_tap_.reset();
+    pinyin_swipe_was_open_.reset();
+    chinese_wait_ = false;
     held_pointers_.clear();
     japanese_wait_.reset();
     japanese_worker_.drop_waiting();
@@ -4326,6 +4704,7 @@ bool App::conversion_pending_last() const {
 void App::leave_pending_conversion() {
     // Its answer comes back to no one; the reading stays as typed.
     held_input_.clear();
+    chinese_wait_ = false;
     japanese_wait_.reset();
     dirty = true;
 }
@@ -4940,6 +5319,7 @@ void App::commit_cjk() {
     if (!cjk_ || cjk_->empty()) {
         return;
     }
+    cjk_->settle_ranking();
     const auto text = cjk_->text();
     const auto destination = composition_focus_ ? *composition_focus_ : output_.focus();
     const SwipedOutput committed_destination(output_, destination, false);
@@ -4948,7 +5328,7 @@ void App::commit_cjk() {
         status_ = tr(no_reading_status); // It stays to be corrected, and the key is refused.
         return;
     }
-    const bool learn = !preview_output() && learning_allowed();
+    const bool learn = !preview_output() && learning_allowed() && !private_conversion_pending();
     const auto field = host_.context;
     const auto generation = chinese_learning_generation_;
     auto receipt = learn && !local_text() && text_output_ == &output_
@@ -4988,15 +5368,43 @@ void App::commit_cjk() {
 }
 void App::send_finished_syllables() {
     observe_composition_focus();
+    observe_chinese_learning();
     const auto text = cjk_->finished();
     if (text.empty()) {
         return;
     }
-    const SwipedOutput committed_destination(
-        output_, composition_focus_ ? *composition_focus_ : output_.focus(), false);
+    const auto destination = composition_focus_ ? *composition_focus_ : output_.focus();
+    const SwipedOutput committed_destination(output_, destination, false);
     const auto table_delivery = begin_table_delivery();
+    const bool learn = (cjk_->phonetic_keys() || cjk_->syllables()) && !preview_output() &&
+                       learning_allowed() && !private_conversion_pending();
+    auto choice = learn ? cjk_->snapshot_finished_learning() : nullptr;
+    const auto field = host_.context;
+    const auto generation = chinese_learning_generation_;
+    auto receipt = choice && !local_text() && text_output_ == &output_
+                       ? std::make_shared<OutputController::Receipt>()
+                       : nullptr;
+    if (receipt) {
+        receipt->destination = destination;
+    }
+    const WordOutput delivery(output_, receipt);
     // Refused, it stays ahead of the open syllable, to go with the next commit.
     if (preview_output() || text_output_->commit_text(text)) {
+        observe_chinese_learning();
+        if (learn && learning_allowed() && generation == chinese_learning_generation_ &&
+            (local_text() || (destination == output_.focus() && field == host_.context)) &&
+            (!receipt || !receipt->invalid)) {
+            // Only choices carried by this prefix belong to its receipt. The
+            // editable tail can still be refused, changed or cancelled later.
+            if (choice) {
+                if (!receipt || !receipt->pending) {
+                    chinese_unsaved_ |= choice->confirm() && cjk_->chinese();
+                } else if (chinese_learning_.size() < OutputController::capacity) {
+                    chinese_learning_.push_back(
+                        {destination, field, generation, receipt, std::move(choice)});
+                }
+            }
+        }
         cjk_->drop_finished();
         finish_table_delivery(table_delivery, text);
     } else {
@@ -5087,6 +5495,19 @@ void App::sync_candidates() {
     int source = 0, selected = -1;
     // Out of sight in Settings and the shortcut editor, taking no press (R333).
     const bool shown = (japanese() || cjk_) && !emoji_open_ && !settings_open_ && !shortcut_editor_;
+    const bool more_available =
+        cjk_ && cjk_->set_candidate_list(shown && candidate_list_ && !dictation_open_);
+    const auto tone = cjk_ && shown && (candidate_list_ || candidate_tone_.selected) && !dictation_open_
+                          ? cjk_->pinyin_tone()
+                          : PinyinTone{};
+    if (candidate_tone_ != tone) {
+        // A held button belongs to the old reading, even at the same location.
+        std::erase_if(pressed_controls_, [](const auto& entry) {
+            return entry.second.action.kind == ControlKind::PinyinTone;
+        });
+        candidate_tone_ = tone;
+        dirty = true;
+    }
     if (shown && cjk_) {
         source = 1;
         owned = cjk_->candidates();
@@ -5118,15 +5539,17 @@ void App::sync_candidates() {
     if (candidate_sync_ && !dirty && candidate_sync_->frames == frames_ &&
         candidate_sync_->source == source && candidate_sync_->selected == selected &&
         candidate_sync_->list == candidate_list_ && candidate_sync_->shown == candidates_.shown() &&
-        candidate_sync_->texts == *texts) {
+        candidate_sync_->more_available == more_available && candidate_sync_->texts == *texts) {
         return;
     }
     auto given = *texts;
-    place_candidates(texts == &owned ? std::move(owned) : *texts, selected);
+    place_candidates(texts == &owned ? std::move(owned) : *texts, selected, more_available);
     candidate_sync_ =
-        CandidateSync{source, std::move(given), selected, candidate_list_, candidates_.shown(), frames_};
+        CandidateSync{source,         std::move(given), selected, candidate_list_, candidates_.shown(),
+                      more_available, frames_};
 }
-void App::place_candidates(std::vector<std::string> texts, int selected) {
+void App::place_candidates(std::vector<std::string> texts, int selected, bool more_available) {
+    candidate_tone_area_.reset();
     if (texts.empty()) {
         if (candidate_more_) {
             candidate_more_.reset();
@@ -5152,14 +5575,21 @@ void App::place_candidates(std::vector<std::string> texts, int selected) {
     if (area && band_more() && !dictation_open_) {
         if (const auto band = ime_band(geometry); band.more) {
             // The flick band's own, while there is more than its row shows.
-            if (candidates_.row_width_of(texts, measure) > area->width) {
+            if (more_available || candidates_.row_width_of(texts, measure) > area->width) {
                 more = band.more;
             }
-        } else if (const double width = candidates_.row_width_of(texts, measure); width <= area->width) {
+        } else if (const double width = candidates_.row_width_of(texts, measure);
+                   !more_available && width <= area->width) {
             row->width = width;
         } else {
             constexpr double button = 64, gap = 8;
             row->width = std::max(0.0, area->width - button - gap);
+            // Keep the button and first five chips stationary as more arrive.
+            // Additional candidates wrap onto the scrollable part of the menu.
+            if (more_available && texts.size() >= 5) {
+                const auto first = std::vector<std::string>(texts.begin(), texts.begin() + 5);
+                row->width = std::min(row->width, candidates_.row_width_of(first, measure));
+            }
             more = Rect{row->x + row->width + gap, row->y + 3, button, row->height - 6};
         }
     }
@@ -5178,6 +5608,16 @@ void App::place_candidates(std::vector<std::string> texts, int selected) {
     std::optional<Rect> list;
     if (candidate_list_) {
         list = candidate_list_area(geometry);
+        constexpr double gap = CandidateStrip::chip_spacing, height = CandidateStrip::chip_height;
+        if (candidate_tone_.mask && list->width >= 6 * CandidateStrip::min_chip + 5 * gap &&
+            list->height >= 2 * height + 2 * gap) {
+            candidate_tone_area_ = Rect{list->x, list->y + gap, list->width, height};
+            list->y += height + gap;
+            list->height -= height + gap;
+            if (candidates_.row_width_of(texts, measure) <= row->width) {
+                list->height = gap; // A tone-only menu needs no blank list below it.
+            }
+        }
     }
     // A full layout's list ends after its last line; the flick band's
     // takes the keys' place whole.
@@ -5185,12 +5625,15 @@ void App::place_candidates(std::vector<std::string> texts, int selected) {
                     geometry.language->input_method != "japanese-flick");
     dirty |= candidates_.view() != before;
 }
-void App::pick_candidate(int index) {
+void App::pick_candidate(int index, std::uint64_t press) {
     stop_shortcut_run("a candidate was picked"); // A commit stops a button's run, as a key does (R324).
     after_digit_ = false;                        // A candidate's text follows the digit (R137).
     try {
         if (cjk_) {
             choose_cjk(index);
+            if (cjk_->empty() || cjk_->has_reading()) {
+                confirmed_chip_ = press;
+            }
             candidate_list_ = false;
             follow_cursor();
             sync_candidates();
@@ -5305,6 +5748,7 @@ void App::observe_composition_focus(bool beginning) {
     if (cjk_) {
         cjk_->cancel();
     }
+    const bool interrupted_swipe = pinyin_swipe_was_open_.has_value();
     drop_held_input(true, false);
     drop_live_requests();
     const auto drop_pointer = [&](unsigned pointer) {
@@ -5324,7 +5768,7 @@ void App::observe_composition_focus(bool beginning) {
         drop_pointer(swipe_track_->pointer);
         swipe_track_.reset();
     }
-    if (cjk_ && swipe_waiting_) {
+    if (cjk_ && (swipe_waiting_ || interrupted_swipe)) {
         swipe_waiting_ = false;
         ++swipe_request_;
         status_ = tr("status.swipe-focus-moved");
@@ -5374,6 +5818,9 @@ bool App::cjk_key(const Key& key, bool execute, const std::set<int>& mods) {
     if (execute) {
         observe_table_context();
     }
+    return cjk_key_for_context(key, execute, mods);
+}
+bool App::cjk_key_for_context(const Key& key, bool execute, const std::set<int>& mods) {
     if (latin_toggle(key)) {
         if (execute) {
             commit_cjk(); // as the language button does
@@ -5394,6 +5841,28 @@ bool App::cjk_key(const Key& key, bool execute, const std::set<int>& mods) {
     }
     const auto& code = key.action;
     const bool composing = !cjk_->empty();
+    if (composing && cjk_->syllables() &&
+        (code == "ArrowLeft" || code == "ArrowRight" || code == "Home" || code == "End") &&
+        cjk_->has_reading()) {
+        if (execute) {
+            const int step = code == "Home"        ? -1000
+                             : code == "End"       ? 1000
+                             : code == "ArrowLeft" ? -1
+                                                   : 1;
+            const bool extend =
+                mods.contains(key_code("ShiftLeft")) || mods.contains(key_code("ShiftRight"));
+            candidates_.cancel();
+            cjk_->move_pinyin_segment(step, extend);
+        }
+        return true;
+    }
+    const bool pick_digit = code.size() == 6 && code.starts_with("Digit") && code.back() >= '1' &&
+                            code.back() <= '5' && (!cjk_->phonetic_keys() || cjk_->choosing());
+    if (execute && composing &&
+        (pick_digit || (code == "Space" && !cjk_->takes_space()) || code == "ArrowDown" ||
+         code == "ArrowUp" || (!cjk_->phonetic_keys() && (code == "Minus" || code == "Equal")))) {
+        cjk_->settle_ranking();
+    }
     if (execute && status_is(no_reading_status)) {
         status_.clear();
     }
@@ -5417,7 +5886,7 @@ bool App::cjk_key(const Key& key, bool execute, const std::set<int>& mods) {
             }
             return true;
         }
-        // An open syllable takes Space as its first tone (McBopomofo).
+        // An open syllable takes Space as its first tone.
         if (code == "Space" && cjk_->takes_space()) {
             if (execute) {
                 cjk_->type(' ');
@@ -5427,7 +5896,8 @@ bool App::cjk_key(const Key& key, bool execute, const std::set<int>& mods) {
         }
     } else if (cjk_->chinese() && composing && code.size() == 6 && code.starts_with("Digit") &&
                code.back() >= '1' && code.back() <= '5' && !mods.contains(key_code("ShiftLeft")) &&
-               !mods.contains(key_code("ShiftRight")) && !cjk_->candidates().empty()) {
+               !mods.contains(key_code("ShiftRight")) &&
+               (!cjk_->candidates().empty() || cjk_->ranking_pending())) {
         const int index = cjk_->selected() / 5 * 5 + code.back() - '1';
         if (execute && index < static_cast<int>(cjk_->candidates().size())) {
             choose_cjk(index);
@@ -5460,7 +5930,9 @@ bool App::cjk_key(const Key& key, bool execute, const std::set<int>& mods) {
                 choose_cjk(cjk_->selected());
             } else {
                 if (code != "Space") {
-                    cjk_->as_typed(); // Pinyin's Enter types the letters, as on a PC.
+                    // Ordinary Pinyin sends raw letters. During segment
+                    // correction Enter accepts the visible conversion.
+                    cjk_->as_typed();
                 }
                 commit_cjk();
             }
@@ -5497,6 +5969,7 @@ bool App::cjk_key(const Key& key, bool execute, const std::set<int>& mods) {
     if (cjk_->syllables() && code == "Quote" && composing && !shift) {
         if (execute) {
             cjk_->type('\'');
+            send_finished_syllables();
         }
         return true;
     }
@@ -5506,7 +5979,7 @@ bool App::cjk_key(const Key& key, bool execute, const std::set<int>& mods) {
             return true;
         }
         if (composing && cjk_->has_cursor()) {
-            // McBopomofo has no reading for it, or the open syllable can't
+            // The current engine has no reading for it, or the open syllable can't
             // finish. Typed now it would land after the whole reading, so
             // unless the cursor is at its end it waits for the reading to go
             // (R146); there it follows as text, which a refused commit
@@ -5522,7 +5995,7 @@ bool App::cjk_key(const Key& key, bool execute, const std::set<int>& mods) {
     }
     return false;
 }
-// Zhuyin's reading, as McBopomofo's and Microsoft's New Phonetic: the arrows,
+// Zhuyin's reading keeps its own cursor. The arrows,
 // Home and End move the cursor and never leave the reading; Space and ↓
 // start choosing for the phrase at the cursor, and while choosing they move
 // on, 1–5 and Enter pick, and Esc stops. Space never sends; Enter outside
@@ -5552,7 +6025,8 @@ bool App::zhuyin_key(const std::string& code, bool execute, const std::set<int>&
             }
             return true;
         }
-        return false; // Other keys go on typing; a change ends choosing.
+        // Movement and Delete still edit the reading below. Letting them
+        // reach the target here would commit the phrase before moving.
     }
     if (down || up) {
         if (code == "Space" && cjk_->takes_space()) {
@@ -5631,13 +6105,18 @@ void App::type_chinese_punctuation(const std::string& turn_key, const std::vecto
     }
     auto& turn = punctuation_turns_[turn_key];
     const auto& text = texts[turn % texts.size()];
+    const auto delivered = cjk_->engine() == "models" ? begin_table_delivery() : std::nullopt;
     if (preview_output() || text_output_->commit_text(text)) {
+        finish_table_delivery(delivered, text);
         turn = (turn + 1) % texts.size();
     } else {
         commit_failed();
     }
 }
 void App::page_cjk(int direction) {
+    if (cjk_->page_pinyin(direction)) {
+        return;
+    }
     const int count = static_cast<int>(cjk_->candidates().size());
     const int selected = cjk_->selected();
     const int target = std::clamp((selected / 5 + direction) * 5, 0, (count - 1) / 5 * 5);
@@ -5769,7 +6248,17 @@ void App::action(const ControlAction& command) {
     // Any button acted on stops a shortcut button's run, as a key does
     // (design, Macro; R324).
     stop_shortcut_run("a button was pressed");
-    if (japanese_holding() && !replaying_input_) {
+    const bool commits =
+        command.kind == ControlKind::LanguageCycle || command.kind == ControlKind::ImeToggle;
+    const bool waits_for_reading =
+        commits && cjk_ && options_.background_chinese && cjk_->ranking_pending();
+    if (const auto chip = chinese_chip_press(); commits && chip) {
+        waiting_chip_ = chip;
+    }
+    if (waits_for_reading) {
+        chinese_wait_ = true;
+    }
+    if (waiting_chip_ || waits_for_reading || (japanese_holding() && !replaying_input_)) {
         // A button pressed while Japanese input waits goes in its turn:
         // the language button or Settings after a 変換 and Enter still
         // pressed before it, which would otherwise type or drop the reading.
@@ -5806,10 +6295,18 @@ void App::action(const ControlAction& command) {
             ++swipe_request_;
             pressed_controls_.clear();
             emoji_key_pointer_.reset();
-            dictation_key_pointer_.reset();
+            dictation_press_.reset();
         }
         sync_candidates();
         dirty = true;
+        return;
+    }
+    if (kind == ControlKind::PinyinTone) {
+        if (cjk_ && candidate_list_ && candidate_tone_area_ && !candidates_.pressing() &&
+            !chinese_wait_ && cjk_->select_pinyin_tone(command.index)) {
+            dirty = true;
+            sync_candidates();
+        }
         return;
     }
     if (kind == ControlKind::ImeToggle) {
@@ -6587,7 +7084,7 @@ void App::reopen_phrase() {
     // The mic and emoji keys act on release; that goes with their press, or
     // letting go of the mic later would commit the reading coming back.
     emoji_key_pointer_.reset();
-    dictation_key_pointer_.reset();
+    dictation_press_.reset();
     reopening_ = Reopening{phrase.reading, output_.completed() + count, output_.failures(),
                            output_.cancels(), phrase.destination};
     const SwipedOutput destination(output_, phrase.destination);
@@ -7186,6 +7683,7 @@ bool App::swipe_down(unsigned pointer, const Key& key, double x, double y, doubl
         }
     }
     SwipeTrack track;
+    track.private_conversion = private_conversion_press();
     track.pointer = pointer;
     track.key = key.id;
     track.bounds = key.bounds;
@@ -7199,7 +7697,7 @@ bool App::swipe_down(unsigned pointer, const Key& key, double x, double y, doubl
         return false;
     }
     const auto [lx, ly] = renderer.layout_point(geometry(), x, y);
-    track.points.push_back({lx, ly, monotonic_seconds()});
+    track.points.push_back({lx, ly, swipe_sample_time()});
     track.trail.emplace_back(x, y);
     swipe_track_ = std::move(track);
     dirty = true;
@@ -7208,7 +7706,7 @@ bool App::swipe_down(unsigned pointer, const Key& key, double x, double y, doubl
 void App::swipe_move(double x, double y) {
     auto& track = *swipe_track_;
     const auto [lx, ly] = renderer.layout_point(geometry(), x, y);
-    const double now = monotonic_seconds();
+    const double now = swipe_sample_time();
     // A pointer at rest keeps reporting its position. Keep only when it
     // arrived and the latest time: the decoder resamples by time, so it sees
     // the same pause, and history stays bounded however long the rest.
@@ -7278,10 +7776,10 @@ bool App::swipe_up(unsigned pointer, double x, double y) {
     auto track = std::move(*swipe_track_);
     swipe_track_.reset();
     if (!track.swiping) {
-        type_swipe_tap(track);
+        finish_swipe_tap(track);
     } else {
         const auto [lx, ly] = renderer.layout_point(geometry(), x, y);
-        track.points.push_back({lx, ly, monotonic_seconds()});
+        track.points.push_back({lx, ly, swipe_sample_time()});
         swipe_shifted_ = track.shifted;
         // A locked Shift holds for every letter, so the word is all capitals, as with Caps Lock.
         swipe_caps_ =
@@ -7291,6 +7789,9 @@ bool App::swipe_up(unsigned pointer, double x, double y) {
         // Where it was swiped: the word goes only there (apply_swipe).
         swipe_decode_target_ = output_.focus();
         swipe_waiting_ = true;
+        if (cjk_) {
+            candidates_.cancel();
+        }
         swipe_detached_ = false;
     }
     move(pointer, x, y);
@@ -7362,7 +7863,8 @@ bool App::key_flick_composes(const Key& key, const std::set<int>& modifiers) {
            !punctuation_key(key, modifiers);
 }
 bool App::key_flick_down(unsigned pointer, const Key& key, double x, double y, double now,
-                         const std::set<int>& modifiers, bool after_swipe) {
+                         const std::set<int>& modifiers, bool after_swipe,
+                         std::optional<std::string> candidate) {
     if ((!backend_ready_ && !local_text()) || keyboard_.pointer_pressed(pointer) || key_flick_) {
         return false;
     }
@@ -7371,7 +7873,7 @@ bool App::key_flick_down(unsigned pointer, const Key& key, double x, double y, d
     // only the pull would type (Zhuyin's ㄅ composes, pulled it is ，), the
     // release decides.
     const bool shifts = key_flick_shifts(key);
-    const bool tap_composes = key_flick_composes(key, modifiers);
+    const bool tap_composes = candidate.has_value() || key_flick_composes(key, modifiers);
     const bool pull_composes = !shifts || key_flick_composes(key, {key_code("ShiftLeft")});
     if (!tap_composes && !pull_composes && !local_text()) {
         refuse_without_target(now);
@@ -7382,6 +7884,16 @@ bool App::key_flick_down(unsigned pointer, const Key& key, double x, double y, d
         }
     }
     KeyFlickTrack track;
+    track.private_conversion = private_conversion_press();
+    track.candidate = std::move(candidate);
+    if (!track.candidate && tap_composes && cjk_ && !modifiers.contains(key_code("ShiftLeft")) &&
+        !modifiers.contains(key_code("ShiftRight")) &&
+        (cjk_->syllables() || (cjk_->phonetic_keys() && cjk_->choosing())) && key.action.size() == 6 &&
+        key.action.starts_with("Digit") && key.action.back() >= '1' && key.action.back() <= '5') {
+        const auto choices = cjk_->candidates();
+        const auto slot = static_cast<size_t>(cjk_->selected() / 5 * 5 + key.action.back() - '1');
+        track.candidate = slot < choices.size() ? choices[slot] : std::string{};
+    }
     track.admit_on_release = tap_composes != pull_composes && !local_text();
     track.pointer = pointer;
     track.key = key.id;
@@ -7424,10 +7936,32 @@ bool App::key_flick_move(double x, double y) {
     return flicked != std::exchange(track.flicked, flicked) && flicked;
 }
 void App::finish_key_flick() {
-    const auto track = std::move(*key_flick_);
+    auto track = std::move(*key_flick_);
     key_flick_.reset();
     keyboard_.up(track.pointer);
     dirty = true;
+    type_key_flick(std::move(track));
+}
+template <class Tap>
+bool App::defer_chinese_tap(Tap& tap, const Key& key, const std::set<int>& modifiers, bool selecting) {
+    if (!cjk_) {
+        return false;
+    }
+    // Recheck at release and replay. A new field policy or application
+    // identity can start another lookup after the original press.
+    observe_table_context();
+    if (!options_.background_chinese || !cjk_->ranking_pending() ||
+        (!selecting && edits_pending_reading(key, modifiers))) {
+        return false;
+    }
+    tap.private_conversion |= private_conversion_press();
+    pending_tap_ = std::move(tap);
+    chinese_wait_ = true;
+    dirty = true;
+    return true;
+}
+void App::type_key_flick(KeyFlickTrack track) {
+    ConversionPrivacy privacy(replay_private_conversion_, track.private_conversion);
     const auto& keys = geometry().layout->keys;
     const auto key =
         std::find_if(keys.begin(), keys.end(), [&](const Key& k) { return k.id == track.key; });
@@ -7438,7 +7972,11 @@ void App::finish_key_flick() {
     // Caps Lock do; a latched Shift went with the press, as for any key.
     const std::set<int> shift{key_code("ShiftLeft")};
     const auto& modifiers = track.flicked ? shift : track.modifiers;
-    if (track.admit_on_release && !key_flick_composes(*key, modifiers)) {
+    const bool bound_choice = !track.flicked && track.candidate.has_value();
+    if (defer_chinese_tap(track, *key, modifiers, bound_choice)) {
+        return;
+    }
+    if (!bound_choice && track.admit_on_release && !key_flick_composes(*key, modifiers)) {
         const auto now = monotonic_seconds();
         refuse_without_target(now);
         if (!output_.admit(true, now)) {
@@ -7449,12 +7987,41 @@ void App::finish_key_flick() {
     try {
         // Resolve decimal punctuation before consuming the previous digit's
         // context, just as the ordinary press path does.
-        const bool ime_local = japanese_key(*key, false, modifiers) || cjk_key(*key, false, modifiers);
+        const bool ime_local =
+            !bound_choice && (japanese_key(*key, false, modifiers) || cjk_key(*key, false, modifiers));
         after_digit_ = false;
-        if (ime_local) {
+        if (bound_choice) {
+            // A field policy change can close Zhuyin's chooser or reorder a
+            // Pinyin page. Never reinterpret the press as a phonetic key or
+            // commit a replacement that was not under the user's finger.
+            if (!cjk_ || track.candidate->empty()) {
+                return;
+            }
+            const auto choices = cjk_->candidates();
+            const auto match = std::find(choices.begin(), choices.end(), *track.candidate);
+            if (match == choices.end()) {
+                return;
+            }
+            const int index = static_cast<int>(match - choices.begin());
+            if (navigates_choice(key->action, cjk_->phonetic_keys())) {
+                // Rebuild the chooser only for a command that originally
+                // addressed it. A missing choice above leaves the text open.
+                if (cjk_->phonetic_keys()) {
+                    cjk_->set_choosing(true);
+                }
+                cjk_->cycle(index - cjk_->selected());
+                cjk_key_for_context(*key, true, modifiers);
+            } else {
+                const bool was_open = reading_open();
+                choose_cjk(index);
+                reading_replaces_selection(was_open);
+            }
+        } else if (ime_local) {
             const bool was_open = reading_open();
             japanese_key(*key, true, modifiers);
-            cjk_key(*key, true, modifiers);
+            if (cjk_) {
+                cjk_key_for_context(*key, true, modifiers);
+            }
             reading_replaces_selection(was_open);
         } else {
             // An unfinished reading goes first, so the text keeps its order;
@@ -7519,11 +8086,14 @@ void App::finish_key_flick() {
         follow_cursor();
     }
 }
-void App::type_swipe_tap(const SwipeTrack& track) {
+void App::finish_swipe_tap(SwipeTrack& track) {
     keyboard_.up(track.pointer);
-    if (track.gap) {
-        return; // Between keys only a swipe starts.
+    if (!track.gap) {
+        type_swipe_tap(track);
     }
+}
+void App::type_swipe_tap(SwipeTap& track) {
+    ConversionPrivacy privacy(replay_private_conversion_, track.private_conversion);
     // A key the composer leaves to the keymap, as a Chinese Shift or Caps Lock
     // letter, types its character as it does without swipe, after the reading.
     bool composed = cjk_ != nullptr;
@@ -7533,9 +8103,12 @@ void App::type_swipe_tap(const SwipeTrack& track) {
         const auto key =
             std::find_if(keys.begin(), keys.end(), [&](const Key& k) { return k.id == track.key; });
         if (key != keys.end()) {
+            if (defer_chinese_tap(track, *key, track.modifiers, false)) {
+                return;
+            }
             const bool was_open = reading_open();
             try {
-                composed = cjk_key(*key, true, track.modifiers);
+                composed = cjk_key_for_context(*key, true, track.modifiers);
                 if (!composed) {
                     commit_cjk();
                     composed = !cjk_->empty(); // Refused: the reading stays and the key isn't typed.
@@ -7615,6 +8188,28 @@ void App::finish_swipe(bool wait) {
     swipe_waiting_ = false;
     apply_swipe(*result);
 }
+void App::continue_pinyin_swipe(const char* word) {
+    dirty = true;
+    try {
+        if (!cjk_->type_pinyin_swipe(word)) {
+            chinese_wait_ = true;
+            return;
+        }
+    } catch (const std::exception& error) {
+        pinyin_swipe_was_open_.reset();
+        status_ = tr(error);
+        return;
+    }
+    const bool was_open = *pinyin_swipe_was_open_;
+    pinyin_swipe_was_open_.reset();
+    const SwipedOutput swiped(output_, swipe_decode_target_);
+    send_finished_syllables();
+    status_.clear();
+    reading_replaces_selection(was_open);
+    if (dictation_open_) {
+        follow_cursor();
+    }
+}
 void App::apply_swipe(const SwipeService::Result& result) {
     dirty = true;
     if (!result.error.empty()) {
@@ -7640,30 +8235,8 @@ void App::apply_swipe(const SwipeService::Result& result) {
         // The decoded Pinyin joins the composition; its own candidate row then
         // offers the characters. Separators only matter after a syllable. A
         // word that does not fit is removed again, so it goes in whole or not at all.
-        const auto before = cjk_->preedit();
-        const bool was_open = reading_open();
-        std::size_t typed = 0;
-        try {
-            for (const char c : result.words.front()) {
-                if (c != '\'' || !cjk_->empty()) {
-                    cjk_->type(c);
-                    ++typed;
-                }
-            }
-        } catch (const std::exception& error) {
-            for (std::size_t i = 0; i <= typed && cjk_->preedit() != before; ++i) {
-                cjk_->backspace();
-            }
-            status_ = tr(error);
-            return;
-        }
-        const SwipedOutput swiped(output_, swipe_decode_target_);
-        send_finished_syllables(); // A long reading's front.
-        status_.clear();
-        reading_replaces_selection(was_open);
-        if (dictation_open_) {
-            follow_cursor(); // The reading grows at the cursor.
-        }
+        pinyin_swipe_was_open_ = reading_open();
+        continue_pinyin_swipe(result.words.front().c_str());
         return;
     }
     if (std::exchange(swipe_detached_, false)) {
@@ -8280,13 +8853,18 @@ bool App::emoji_key(const std::string& id) const {
 }
 void App::open_emoji() {
     // A reading ↶ is bringing back would be given up with the input.
-    if (emoji_open_ || settings_open_ || !emoji_available() || reopening_) {
+    if (emoji_open_ || settings_open_ || !emoji_available() || reopening_ || chinese_input_pending()) {
         return;
     }
     // A swiped word or composition still in progress goes to the target
     // first; if it can't, the picker stays closed rather than losing it.
     finish_swipe(true);
     finish_held_taps(std::nullopt, false); // a held kana joins the reading
+    // Finishing the other hand's letter can itself start a lookup. Opening
+    // the picker would force a commit and discard any queued selection.
+    if (chinese_input_pending()) {
+        return;
+    }
     try {
         commit_japanese();
         commit_cjk();
@@ -8747,17 +9325,22 @@ bool App::dictation_down(unsigned pointer, const Key& key, double x, double y, d
     }
     // As on the keyboard, a flick held by the other hand types first, so the
     // reading keeps press order whichever hand lets go first.
+    const bool recheck = cjk_ && options_.background_chinese && (key_flick_ || swipe_track_);
     if (flick_track_ && flick_track_->pointer != pointer) {
         finish_flick();
         follow_cursor();
     }
     if (swipe_track_ && swipe_track_->pointer != pointer && !swipe_track_->swiping) {
-        const auto track = std::move(*swipe_track_);
+        auto track = std::move(*swipe_track_);
         swipe_track_.reset();
-        type_swipe_tap(track);
+        finish_swipe_tap(track);
     }
     if (key_flick_ && key_flick_->pointer != pointer) {
         finish_key_flick();
+    }
+    // Local editors use the same deferred Chinese presses as the main keys.
+    if (recheck && hold_press(pointer, x, y, now)) {
+        return true;
     }
     // Letters swipe here as on the keyboard, while the editor can be typed in.
     // Any other key ends the swiped word first, so its alternatives never
@@ -8796,14 +9379,7 @@ bool App::dictation_down(unsigned pointer, const Key& key, double x, double y, d
         return true;
     }
     if (key.action_kind == ActionKind::Dictation) {
-        // Mic, Send and Undo act on release, like toolbar buttons.
-        if (dictation_key_pointer_ || input_view().disabled_keys.contains(key.id) ||
-            !keyboard_.down(pointer, key, now, true, 0)) {
-            return false;
-        }
-        dictation_key_pointer_ = pointer;
-        dirty = true;
-        return true;
+        return !input_view().disabled_keys.contains(key.id) && dictation_key_down(pointer, key, now);
     }
     if (reveal_) {
         // Typing waits while a phrase appears; Esc finishes it at once and
@@ -8956,9 +9532,50 @@ void App::clear_editor_error() {
     }
 }
 
-void App::dictation_key_up(const Key& key) {
-    finish_reveal();      // The mode's keys act on the whole text,
-    commit_composition(); // including a reading still being composed.
+bool App::dictation_key_down(unsigned pointer, const Key& key, double now) {
+    // Coordinates alone cannot authorize a different action on replay or
+    // release. Keep a value snapshot because the layout can be rebuilt.
+    if (replaying_input_ && (!replay_dictation_ || !replay_dictation_->matches(key))) {
+        return false;
+    }
+    if (dictation_press_ || keyboard_.pointer_pressed(pointer) ||
+        !keyboard_.down(pointer, key, now, true, 0)) {
+        return false;
+    }
+    dictation_press_ = replaying_input_ ? std::move(*replay_dictation_)
+                                        : DictationPress{pointer, output_.focus(), key.id, key.action};
+    dirty = true;
+    return true;
+}
+
+void App::dictation_key_up(const Key& key, OutputFocus destination) {
+    if (key.action == "send" && output_.focus() != destination) {
+        // Do not even finalize the reading for a stale Send. The user can
+        // confirm the draft again once the intended target has focus.
+        send_status_ = status_ = tr("dictation.send-stopped-moved");
+        return;
+    }
+    // Send snapshots the draft before it waits for held keys to lift.
+    // A pressed candidate is still provisional until its own release,
+    // which can also end a drag without choosing anything.
+    if (key.action == "send" &&
+        (candidates_.pressing() || key_flick_ || flick_track_ || swipe_track_ || swipe_waiting_)) {
+        return;
+    }
+    // The other hand may have started a conversion since this press. The
+    // pointer is already released. Never snapshot or send a partial editor.
+    if (chinese_input_pending()) {
+        if (capturing_ && key.action == "mic") {
+            pause_capture();
+        }
+        return;
+    }
+    finish_reveal();
+    // A refused insertion keeps the draft, selection and undo history
+    // intact. The microphone must still be able to stop active capture.
+    if (!commit_composition() && !(capturing_ && key.action == "mic")) {
+        return;
+    }
     if (key.action == "mic") {
         // Start, pause, resume, pause; from the normal keyboard it opens the
         // mode and starts at once.
@@ -8981,7 +9598,7 @@ void App::dictation_key_up(const Key& key) {
             start_capture();
         }
     } else if (key.action == "send") {
-        send_destination_ = output_.focus();
+        send_destination_ = destination;
         if (capturing_ || phrases_pending()) {
             // Phrases still being spoken or recognized go in first.
             pause_capture();

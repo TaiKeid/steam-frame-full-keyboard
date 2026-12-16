@@ -3,6 +3,8 @@
 #include "framekeyboard/localization.hpp"
 #include "table_engine.hpp"
 
+#include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <dlfcn.h>
 #include <filesystem>
@@ -37,7 +39,19 @@ struct Module {
     PrepareCjkEngine prepare{};
     ReleasePreparedCjkEngine release{};
     SaveCjkLearning save{};
+    SetCjkRankCache set_rank_cache{};
+    SetCjkRankPolicy set_rank_policy{};
+    SetCjkSpeculation set_speculation{};
+    TypePinyinSwipe type_pinyin_swipe{};
+    MovePinyinSegment move_pinyin_segment{};
+    SetCandidateList set_candidate_list{};
+    PagePinyin page_pinyin{};
+    PinyinPageUnavailable page_unavailable{};
+    GetPinyinTone pinyin_tone{};
+    SelectPinyinTone select_pinyin_tone{};
+    SetCjkPersonalization set_personalization{};
     SnapshotCjkLearning snapshot{};
+    SnapshotCjkLearning snapshot_finished{};
     ClearCjkLearning clear{};
     explicit Module(const std::string& module) : name(module) {
         const auto executable = std::filesystem::read_symlink("/proc/self/exe").parent_path();
@@ -52,7 +66,7 @@ struct Module {
         if (!handle) {
             throw UiError(ui("ime.engine-unavailable", {{"engine", name}}));
         }
-        create = reinterpret_cast<CreateCjkEngine>(dlsym(handle, "framekeyboard_create_cjk_v3"));
+        create = reinterpret_cast<CreateCjkEngine>(dlsym(handle, "framekeyboard_create_cjk_v4"));
         if (!create) {
             dlclose(handle);
             throw UiError(ui("ime.engine-incompatible", {{"engine", name}}));
@@ -63,9 +77,32 @@ struct Module {
         if (!release) {
             prepare = nullptr;
         }
+        set_rank_cache =
+            reinterpret_cast<SetCjkRankCache>(dlsym(handle, "framekeyboard_set_cjk_rank_cache_v1"));
+        set_rank_policy =
+            reinterpret_cast<SetCjkRankPolicy>(dlsym(handle, "framekeyboard_set_cjk_rank_policy_v1"));
+        set_speculation =
+            reinterpret_cast<SetCjkSpeculation>(dlsym(handle, "framekeyboard_set_cjk_speculation_v1"));
+        type_pinyin_swipe =
+            reinterpret_cast<TypePinyinSwipe>(dlsym(handle, "framekeyboard_type_pinyin_swipe_v1"));
+        move_pinyin_segment =
+            reinterpret_cast<MovePinyinSegment>(dlsym(handle, "framekeyboard_move_pinyin_segment_v1"));
+        set_candidate_list =
+            reinterpret_cast<SetCandidateList>(dlsym(handle, "framekeyboard_set_candidate_list_v1"));
+        page_pinyin =
+            reinterpret_cast<PagePinyin>(dlsym(handle, "framekeyboard_page_pinyin_v1"));
+        page_unavailable = reinterpret_cast<PinyinPageUnavailable>(
+            dlsym(handle, "framekeyboard_pinyin_page_unavailable_v1"));
+        pinyin_tone = reinterpret_cast<GetPinyinTone>(dlsym(handle, "framekeyboard_pinyin_tone_v1"));
+        select_pinyin_tone =
+            reinterpret_cast<SelectPinyinTone>(dlsym(handle, "framekeyboard_select_pinyin_tone_v1"));
+        set_personalization = reinterpret_cast<SetCjkPersonalization>(
+            dlsym(handle, "framekeyboard_set_cjk_personalization_v1"));
         save = reinterpret_cast<SaveCjkLearning>(dlsym(handle, "framekeyboard_save_cjk_v1"));
         snapshot = reinterpret_cast<SnapshotCjkLearning>(
             dlsym(handle, "framekeyboard_snapshot_cjk_learning_v1"));
+        snapshot_finished = reinterpret_cast<SnapshotCjkLearning>(
+            dlsym(handle, "framekeyboard_snapshot_cjk_finished_learning_v1"));
         clear = reinterpret_cast<ClearCjkLearning>(dlsym(handle, "framekeyboard_clear_cjk_v1"));
     }
     ~Module() { dlclose(handle); }
@@ -79,14 +116,7 @@ std::string module_name(const std::string& method) {
     if (!pinyin && method != "chinese-zhuyin") {
         throw std::runtime_error("Unknown Chinese/Korean input method");
     }
-    if (const char* engine = std::getenv("FRAMEKEYBOARD_CHINESE_ENGINE"); engine && *engine) {
-        const std::string name = engine;
-        if (name != "libime" && name != "mcbopomofo") {
-            throw UiError(ui("ime.engine-unavailable", {{"engine", name}}));
-        }
-        return name;
-    }
-    return pinyin ? "libime" : "mcbopomofo";
+    return "models";
 }
 // Applying a profile briefly keeps old and new contexts alive together.
 // Share their module, then unload after its last context is destroyed.
@@ -147,20 +177,11 @@ struct CjkComposer::State {
     std::shared_ptr<Module> module;
     std::unique_ptr<CjkEngine> engine; // Reverse destruction keeps module code alive.
     std::string name = "table";
-    // Zhuyin's sentence experiment: libime proposing sentences (propose()),
-    // and the runs it last converted, which a key that finishes no syllable
-    // leaves as they were.
-    std::unique_ptr<State> sentences;
-    std::vector<std::string> proposed_for;
-    // An engine of a named module, for a method only it has.
-    State(const std::string& module_name, const std::string& method) {
-        module = load_module(module_name);
-        name = module->name;
-        engine.reset(create_engine(*module, method, ""));
-        if (!engine) {
-            throw std::runtime_error("Could not create composition engine");
-        }
-    }
+    std::optional<bool> rank_cache_enabled;
+    bool ranking_paused{};
+    std::optional<bool> personalization_enabled;
+    std::string personalization_app;
+    std::atomic<unsigned> speculation_mode{0};
     // A table method's table comes loaded (TableEngine::load()).
     State(const std::string& method, const std::filesystem::path& learning_dir,
           std::shared_ptr<const TableEngine::Table> table) {
@@ -207,13 +228,23 @@ bool CjkLearning::confirm() noexcept {
     }
 }
 std::unique_ptr<CjkLearning> CjkComposer::snapshot_learning() {
+    return snapshot_learning(false);
+}
+std::unique_ptr<CjkLearning> CjkComposer::snapshot_finished_learning() {
+    return snapshot_learning(true);
+}
+std::unique_ptr<CjkLearning> CjkComposer::snapshot_learning(bool finished) {
     std::lock_guard lock(engine_mutex());
-    if (!state_->module || !state_->module->snapshot) {
+    if (!state_->module) {
+        return {};
+    }
+    const auto hook = finished ? state_->module->snapshot_finished : state_->module->snapshot;
+    if (!hook) {
         return {};
     }
     std::function<void()> action;
     try {
-        state_->module->snapshot(state_->engine.get(), &action);
+        hook(state_->engine.get(), &action);
     } catch (...) {
         return {}; // Reject optional learning while its module still owns the exception.
     }
@@ -273,58 +304,157 @@ CjkComposer::CjkComposer(const std::string& method, const std::filesystem::path&
               throw;
           }
       }()),
-      phonetic_keys_(method == "chinese-zhuyin"), syllables_(method.starts_with("chinese-pinyin-")) {
-    // Being compared: Zhuyin through libime's sentences, the tones choosing.
-    const char* sentences = std::getenv("FRAMEKEYBOARD_ZHUYIN_SENTENCES");
-    if (method == "chinese-zhuyin" && state_->name == "mcbopomofo" && sentences &&
-        std::string(sentences) == "1") {
-        std::lock_guard lock(engine_mutex());
-        try {
-            state_->sentences =
-                std::make_unique<State>("libime", "chinese-pinyin-traditional-sentences");
-        } catch (const std::exception&) {
-            // Without libime, McBopomofo converts alone.
-        }
-    }
-}
-// libime's Traditional sentences for each run of the reading, for Zhuyin to
-// keep the best that fits its tones (CjkEngine::prefer()). Under the lock.
-void CjkComposer::propose() {
-    if (!state_->sentences) {
-        return;
-    }
-    auto runs = state_->engine->pinyin_runs();
-    if (runs == state_->proposed_for) {
-        return;
-    }
-    std::vector<std::vector<std::string>> sentences;
-    for (const auto& run : runs) {
-        state_->sentences->engine->type_reading(run);
-        sentences.push_back(state_->sentences->engine->candidates());
-    }
-    state_->engine->prefer(sentences);
-    state_->proposed_for = std::move(runs);
+      phonetic_keys_(method == "chinese-zhuyin"), syllables_(method.starts_with("chinese-pinyin-")),
+      traditional_phonetic_(phonetic_keys_ || method == "chinese-pinyin-traditional") {
 }
 CjkComposer::~CjkComposer() {
     std::lock_guard lock(engine_mutex());
     state_.reset();
 }
+void CjkComposer::enable_background_ranking() {
+    std::lock_guard lock(engine_mutex());
+    if (state_->name == "models") {
+        state_->engine->enable_background_ranking();
+    }
+}
+void CjkComposer::set_rank_cache_enabled(bool enabled, bool paused) {
+    if (!state_->module || (!state_->module->set_rank_policy && !state_->module->set_rank_cache)) {
+        return;
+    }
+    std::lock_guard lock(engine_mutex());
+    if (state_->rank_cache_enabled != enabled || state_->ranking_paused != paused) {
+        if (state_->module->set_rank_policy) {
+            state_->module->set_rank_policy(state_->engine.get(), enabled, paused);
+        } else {
+            state_->module->set_rank_cache(state_->engine.get(), enabled);
+        }
+        state_->rank_cache_enabled = enabled;
+        state_->ranking_paused = paused;
+    }
+}
+void CjkComposer::set_speculation_mode(unsigned mode) {
+    mode = mode <= 2 ? mode : 0;
+    // App polls field policy each tick. Unaffected methods and an unchanged
+    // policy do not acquire the process-wide engine lock.
+    if (!phonetic_keys_ || !state_->module || !state_->module->set_speculation ||
+        state_->speculation_mode.load(std::memory_order_relaxed) == mode) {
+        return;
+    }
+    std::lock_guard lock(engine_mutex());
+    if (state_->speculation_mode.load(std::memory_order_relaxed) != mode) {
+        state_->module->set_speculation(state_->engine.get(), mode);
+        state_->speculation_mode.store(mode, std::memory_order_relaxed);
+    }
+}
+bool CjkComposer::set_candidate_list(bool open) {
+    if (!state_->module || !state_->module->set_candidate_list) {
+        return false;
+    }
+    std::lock_guard lock(engine_mutex());
+    return state_->module->set_candidate_list(state_->engine.get(), open);
+}
+bool CjkComposer::page_pinyin(int direction) {
+    if (!syllables_ || !state_->module->page_pinyin) {
+        return false;
+    }
+    std::lock_guard lock(engine_mutex());
+    state_->module->page_pinyin(state_->engine.get(), direction);
+    return true;
+}
+PinyinTone CjkComposer::pinyin_tone() const {
+    PinyinTone result;
+    if (traditional_phonetic_ && syllables_ && state_->module->pinyin_tone &&
+        state_->module->select_pinyin_tone) {
+        std::lock_guard lock(engine_mutex());
+        state_->module->pinyin_tone(state_->engine.get(), &result);
+    }
+    return result;
+}
+bool CjkComposer::select_pinyin_tone(int tone) {
+    if (!traditional_phonetic_ || !syllables_ || tone < 0 || tone > 5 || !state_->module->pinyin_tone ||
+        !state_->module->select_pinyin_tone) {
+        return false;
+    }
+    std::lock_guard lock(engine_mutex());
+    return state_->module->select_pinyin_tone(state_->engine.get(), tone);
+}
+bool CjkComposer::set_personalization(const std::string& app, bool enabled,
+                                      CjkComposer::NumberedRow* previous_row) {
+    if ((!syllables_ && !phonetic_keys_) || !state_->module || !state_->module->set_personalization) {
+        return false;
+    }
+    std::lock_guard lock(engine_mutex());
+    if (state_->personalization_enabled == enabled && state_->personalization_app == app) {
+        return false;
+    }
+    // A number pressed during a page request belongs to the requested page,
+    // not the compact row that's still on screen. Only bind settled choices.
+    if (previous_row && !state_->engine->ranking_pending() &&
+        (syllables_ || state_->engine->choosing())) {
+        const auto choices = state_->engine->candidates();
+        const auto selected = static_cast<size_t>(std::max(0, state_->engine->selected()));
+        const auto page = selected / 5 * 5;
+        previous_row->highlighted = selected - page;
+        previous_row->zhuyin_chooser = phonetic_keys_;
+        for (size_t i = page; i < std::min(page + 5, choices.size()); ++i) {
+            previous_row->choices.push_back(choices[i]);
+        }
+    }
+    state_->module->set_personalization(state_->engine.get(), app.c_str(), enabled);
+    state_->personalization_enabled = enabled;
+    state_->personalization_app = app;
+    return true;
+}
+bool CjkComposer::poll_ranking(bool* page_unavailable) {
+    std::lock_guard lock(engine_mutex());
+    const bool changed = state_->name == "models" && state_->engine->poll_ranking();
+    if (page_unavailable) {
+        *page_unavailable = changed && state_->module->page_unavailable &&
+                            state_->module->page_unavailable(state_->engine.get());
+    }
+    return changed;
+}
+bool CjkComposer::ranking_pending() const {
+    std::lock_guard lock(engine_mutex());
+    return state_->name == "models" && state_->engine->ranking_pending();
+}
+bool CjkComposer::reading_full() const {
+    std::lock_guard lock(engine_mutex());
+    return state_->name == "models" && state_->engine->reading_full();
+}
+void CjkComposer::settle_ranking() {
+    std::lock_guard lock(engine_mutex());
+    if (state_->name == "models") {
+        state_->engine->settle_ranking();
+    }
+}
 void CjkComposer::type(char key) {
     std::lock_guard lock(engine_mutex());
     if (state_->engine) {
         engine_call([&] { state_->engine->type(key); });
-        propose();
+    }
+}
+bool CjkComposer::type_pinyin_swipe(const char* word) {
+    std::lock_guard lock(engine_mutex());
+    if (!syllables_ || !state_->module || !state_->module->type_pinyin_swipe) {
+        throw UiError(ui("ime.engine-incompatible", {{"engine", state_->name}}));
+    }
+    return engine_call([&] { return state_->module->type_pinyin_swipe(state_->engine.get(), word); });
+}
+void CjkComposer::move_pinyin_segment(int direction, bool extend) {
+    std::lock_guard lock(engine_mutex());
+    if (syllables_ && state_->module && state_->module->move_pinyin_segment) {
+        engine_call(
+            [&] { state_->module->move_pinyin_segment(state_->engine.get(), direction, extend); });
     }
 }
 void CjkComposer::backspace() {
     std::lock_guard lock(engine_mutex());
     state_->engine->backspace();
-    propose();
 }
 void CjkComposer::cancel() {
     std::lock_guard lock(engine_mutex());
     state_->engine->cancel();
-    state_->proposed_for.clear(); // The engine dropped what it was given.
 }
 void CjkComposer::cycle(int direction) {
     std::lock_guard lock(engine_mutex());
@@ -379,7 +509,6 @@ void CjkComposer::drop_finished() {
 void CjkComposer::cancel_open() {
     std::lock_guard lock(engine_mutex());
     state_->engine->cancel_open();
-    propose();
 }
 void CjkComposer::committed(bool learn) {
     std::lock_guard lock(engine_mutex());
@@ -389,18 +518,23 @@ void CjkComposer::committed(bool learn) {
 }
 bool CjkComposer::table_context_enabled() const {
     std::lock_guard lock(engine_mutex());
-    return state_->table_engine && state_->table_engine->context_enabled();
+    return state_->table_engine ? state_->table_engine->context_enabled()
+                                : state_->engine->context_enabled();
 }
 void CjkComposer::set_table_context(const std::string& previous) {
     std::lock_guard lock(engine_mutex());
     if (state_->table_engine) {
         state_->table_engine->set_context(previous);
+    } else {
+        state_->engine->set_context(previous);
     }
 }
 void CjkComposer::clear_table_context() {
     std::lock_guard lock(engine_mutex());
     if (state_->table_engine) {
         state_->table_engine->clear_context();
+    } else {
+        state_->engine->clear_context();
     }
 }
 bool CjkComposer::takes_space() const {
@@ -427,7 +561,6 @@ void CjkComposer::delete_forward() {
     std::lock_guard lock(engine_mutex());
     if (state_->engine) {
         state_->engine->delete_forward();
-        propose();
     }
 }
 bool CjkComposer::choosing() const {
@@ -444,9 +577,6 @@ bool CjkComposer::insert_symbol(char symbol, const std::string& text) {
     std::lock_guard lock(engine_mutex());
     const bool inserted =
         state_->engine && engine_call([&] { return state_->engine->insert_symbol(symbol, text); });
-    if (inserted) {
-        propose();
-    }
     return inserted;
 }
 std::optional<CjkComposer::Highlight> CjkComposer::highlight() const {

@@ -115,6 +115,25 @@ struct Sink final : KeySink {
     }
 };
 void delivery_ledger() {
+    {
+        DeliveredContext model_context(40);
+        const DeliveredContext::Snapshot before{},
+            after{(46 + OutputController::commit_limit - 1) / OutputController::commit_limit, 0, 0, 0};
+        const auto ticket = model_context.begin(before);
+        const std::string text = std::string(45, 'a') + "中";
+        model_context.admitted(ticket, after, text);
+        require(g_utf8_strlen(model_context.text().c_str(), -1) == 40 &&
+                    model_context.text().ends_with("中"),
+                "model context retains only the last forty acknowledged Unicode characters");
+        model_context.observe(after);
+        require(g_utf8_strlen(model_context.text().c_str(), -1) == 40,
+                "the model tail does not duplicate an acknowledgement");
+        model_context.set_limit(2);
+        require(model_context.text() == "a中",
+                "table context keeps its independent two-character limit");
+        model_context.observe({after.completed + 1, 0, 0, 0});
+        require(!model_context.active(), "foreign output clears model context like table context");
+    }
     Sink sink;
     sink.available = sink.delayed = true;
     OutputController output(sink);
@@ -441,8 +460,7 @@ void contextual_tables(const fs::path& directory) {
         f.sink.window = 2;
         f.app->down(9, old.x + old.width / 2, old.y + old.height / 2, f.now);
         f.app->up(9, old.x + old.width / 2, old.y + old.height / 2);
-        require(f.sink.delivered() == "日",
-                "an old candidate cannot commit into another target");
+        require(f.sink.delivered() == "日", "an old candidate cannot commit into another target");
     }
     for (const auto* action : {"Space", "Digit2"}) {
         for (const bool cancel : {false, true}) {

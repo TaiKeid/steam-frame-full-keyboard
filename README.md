@@ -156,6 +156,8 @@ For Japanese, pick **Romaji**, **Kana**, or **JIS** from the Language dropdown i
 
 Chinese and Korean compose locally and can be selected alongside English and integrated Japanese without a system layout change. Korean uses two-set Hangul and types each syllable as the next one starts, as on a PC; 한/영 in right Alt's place switches to Latin letters. [The language guide](docs/languages.md#chinese-and-korean-composition) explains candidates, Hangul, and input limitations.
 
+Both Pinyin methods and Traditional Zhuyin work offline from first launch. Tap ∨ to expand the first five choices to as many as 50. In Pinyin, use the arrow keys to [correct a character or word](docs/languages.md#correcting-a-character-or-word-in-either-pinyin-method) without retyping the whole phrase.
+
 Copy a bundled JSON profile from `~/.local/share/framekeyboard/current/share/framekeyboard/` into the matching folder below, edit it, then use the **Reload config** icon in Settings:
 
 ```text

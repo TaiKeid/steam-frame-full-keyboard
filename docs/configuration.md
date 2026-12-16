@@ -130,6 +130,8 @@ The keyboard updates its word counts only after delivery is confirmed. A cancele
 
 **Clear learned words**, the last row of the Languages and Layouts card, is always there, and can't be pressed while nothing is learned or while Japanese learning is being cleared. It opens a list of the languages with something learned, each with a switch, all off: a word list's language by name, such as English (US) or German, with how many words you typed, Japanese, with "Conversions you chose", and Chinese, likewise, once its Pinyin or Zhuyin engine has learned something ([Chinese engines](languages.md#chinese-engines)). **Clear** is enabled once a switch is on and forgets those languages' records; Cancel keeps them. Up to four languages show in one column, more in two or three. It clears Full Keyboard's own records only: the words you typed, for Japanese its own Anthy record, Mozc profile, phrase choices, completions and next phrases ([Japanese learning](japanese.md#learning)), and for Chinese the `chinese/` folder in the config folder. Steam's keyboard keeps its own. It can't be undone.
 
+The optional [Traditional Chinese vocabulary file](languages.md#personal-vocabulary-in-traditional-pinyin-and-zhuyin) is separate from learned selections. Clearing Chinese history leaves your vocabulary file intact.
+
 ## Pull for Shift
 
 Under **Typing suggestions**, the Languages and Layouts card has **Pull for Shift**, saved as the optional global boolean `key_flicks` and defaulting to false; on a first install the [installer](installer.md) asks, Yes preselected. Its second line reads "Pull a key down to type its Shift character". Apply and save turns it on or off; Back discards it. Shells don't see it in the settings they can read and change.
@@ -139,6 +141,13 @@ While it is on, **Pull distance** follows it: how far a key is pulled for its Sh
 With it on, the toolbar shows a Pull for Shift button, a key with a downward chevron under it, saved as the optional global boolean `key_flicks_switch`, true by default. It is a switch of its own, as the swipe button is: it pauses and resumes Pull for Shift, survives restarts, and leaves the option as it is. Paused, the icon is crossed, keys no longer show the Shift characters they pull to, and they act on press and repeat as they do with the option off. With the option off the button is hidden.
 
 With Pull for Shift on and not paused, a key that types a character types it on release instead of press, and a key pulled down by Pull distance before release types its Shift character instead: 6 then ^, ; then :. While it is pulled, the Shift character slides from the key's corner into its middle and grows as the key's own shrinks away; pulled far enough, the key fills, and VR ticks once. Pulled back up, it types the key itself. The character is the one the key shows, whatever Shift or Caps Lock do; a latched Shift goes with the press, as for any key. Character keys don't repeat while held, whether they are pulled or not. Space, the numpad and keys that edit or move, such as Backspace, Enter, Tab and the arrows, act on press and repeat as before.
+
+When picking a numbered Pinyin or Zhuyin candidate, a tap selects the choice shown when you pressed the key. If the list changes and that choice disappears, the reading stays open for another selection. Pulling the key still types its Shift character.
+
+In Pinyin and Zhuyin, a tap can edit the reading while the keyboard is
+finding candidates. If you pull the same key to type a symbol that follows
+the conversion, the key releases immediately. The keyboard sends the
+conversion first, then the symbol, then any later keys.
 
 Which keys pull to a Shift character:
 

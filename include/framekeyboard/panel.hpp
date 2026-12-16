@@ -110,6 +110,7 @@ enum class ControlKind {
     ImeToggle,
     // The candidate row's ∨, which opens the candidate list over the keys (∧ closes it).
     CandidateList,
+    PinyinTone, // index: 1–5 tone, 0 restores the original order.
     SwipeTyping,
     TypingSuggestions,
     TypingSuggestion,
@@ -558,6 +559,8 @@ struct PanelView {
     // Where typing goes in `preedit`, before conversion: a byte offset.
     std::optional<std::size_t> preedit_cursor;
     std::optional<CandidateStripView> candidates;
+    // Pending initial conversion in the typing script. Never a selectable chip.
+    std::string conversion_label;
     std::map<std::string, std::string> key_labels;
     // Key flicks: the key pulled toward its Shift character, that character,
     // and how far, 0 to 1; at 1 a release types it.
@@ -992,7 +995,9 @@ class PanelRenderer {
     std::vector<Rect> damage_;
     double mic_phase_{1}; // How far the bars had slid when last drawn.
     double ring_time_{};
-    double busy_ring_{};                  // A busy button's ring, stepping like the mic's.
+    double busy_ring_{}; // A busy button's ring, stepping like the mic's.
+    std::optional<double> conversion_due_;
+    bool conversion_visible_{};
     double swipe_shake_{}, swipe_fade_{}; // The swipe icon's, and its alert color left.
     double focus_shake_{}; // The Focus mode icon's shake offset, when last drawn.  // The recognition
                            // ring's time, sampled at 30 fps, when last drawn.

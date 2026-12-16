@@ -49,6 +49,28 @@ Test a form that submits on Enter and a multiline field that inserts a newline. 
 - Test dead keys, Compose, right-to-left text and IME composition for every profile that advertises them. Unsupported methods must be identified before activation.
 - Reload edited profiles and simulate an unwritable settings directory. Preserve the usable runtime state and report failed persistence.
 
+## Chinese conversion
+
+Use a fresh test profile and a private receiver. Check the [input guide](languages.md#chinese-engines) with the network disconnected.
+
+- In both Pinyin modes, type `nihao`. In Zhuyin, use the physical keys `su3cl3`. Check the first row, then try `shi` in Pinyin and expand with ∨. Verify that the first choices stay in place and that a later choice delivers the displayed text.
+- In Pinyin, compare `=` then `1` with the sixth expanded choice. Let the application identity resolve without a field update while a number or Space waits for that page. Check two forward pages followed by `-`. In Traditional Pinyin, try tone 3 and reset on `mai''mai`.
+- With Pull for Shift on, pull Quote in a Pinyin reading and Digit2 in Zhuyin during conversion. Confirm that input stays responsive and that the symbol follows the conversion once. Change targets before the result arrives and verify that neither reaches the new field.
+- Use Home and the arrows to correct a character in Pinyin and Zhuyin. Confirm that neighboring characters stay in place. Try Traditional Pinyin tone selection and reset.
+- Check long input at the 72-key Pinyin and 30-unit Zhuyin limits. Include a refused prefix, then retry. At Home in a full Zhuyin reading, check that an unsafe insertion leaves the cursor and reading intact.
+- Hold a Chinese choice with the second controller and let the first laser leave the panel without clicking. Lift the second controller and check the exact choice in both the compact and expanded lists. A genuine off-panel click must still clear typing context.
+- Hold 2 on a numbered row, then tap a shortcut or While held macro with the other controller. Check the exact choice and one balanced shortcut. Repeat with the last Pinyin letter held, with a pulled digit, and after moving focus before release.
+- In the dictation editor, queue a Pinyin candidate and hold Send. Move the panel or switch pointers before releasing. Verify that the draft and the choice stay in the editor. Repeat after deliberately releasing Send and check a single complete delivery to the dedicated receiver.
+- Hold the second candidate and Send with different hands. Try both release orders. If Send lifts first, check that nothing reaches the receiver until a fresh Send. Otherwise verify the draft includes the second choice.
+- With one free character in the editor and a two-character conversion open, try tapping elsewhere, Shift with a tap, Paste and Undo. Verify the draft, selection and caret stay put. Shorten the reading and check insertion at the original position.
+- In each Pinyin mode and Zhuyin, hold a candidate directly and tap a shortcut, a While held macro, F5 or Tab. Verify that the selected text arrives before the command, with no delivery on drag or cancellation. Check that Emoji and editor taps leave the held choice in place.
+- With a candidate held, try Shift+1 and Shift+Minus, including Shift pressed after the candidate. Compare the results with downward pulls. In the Zhuyin chooser, verify that 6–0 still enter phonetic symbols. A second plain candidate number must not appear as a digit in the receiver.
+- During a slow initial conversion, check that the indicator appears after 200 ms without covering the reading. Cancel and verify that it clears. Check that a quick conversion skips it.
+- In a hosted field, hide and reopen a reading. Verify that the settled list remains expandable. Repeat a selection with a terminal hint and change the hint before releasing the key. Check that no terminal choice was saved.
+- In Traditional Pinyin and Zhuyin, let the app identity arrive just before tapping 2 on a settled numbered row. Check the displayed choice with Pull for Shift on and off. Repeat after highlighting the second choice with ↓. Use Space in Pinyin or Enter and Numpad Enter in Zhuyin. The first Zhuyin Enter must leave the pick editable and the second must send it once.
+- With choice two highlighted, have the app identity resolve before navigation. Check that ↓ advances to three, Pinyin Home edits the highlighted phrase and Zhuyin Esc closes only the chooser. Verify Left, Right, Home and End keep the Zhuyin reading in the keyboard.
+- With Pull for Shift on, hold 2 on a personalized Pinyin row or a numbered Zhuyin row. Switch the same field to terminal mode or resolve its application identity. Release before and after the new row appears. Check that the original choice survives a reorder, an unavailable choice leaves the reading open and Zhuyin never adds a phonetic symbol.
+
 ## Lifecycle and recovery
 
 - Full Keyboard launches independently; the existing system keyboard button still opens the stock keyboard.

@@ -197,6 +197,7 @@ Simulator::Simulator(const Setup& setup)
     options.clipboard = &sink_;
     options.japanese_converter = setup.japanese_converter;
     options.wait_for_japanese = setup.wait_for_japanese;
+    options.background_chinese = !setup.wait_for_japanese;
     // The App button's names; nothing of the computer's own is read.
     options.app_names = simulated_name;
     app_ = std::make_unique<App>(options, sink_);

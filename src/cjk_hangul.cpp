@@ -69,6 +69,6 @@ class HangulEngine final : public CjkEngine {
 
 // The module and host are built together. Hangul keeps no learned history.
 extern "C" __attribute__((visibility("default"))) framekeyboard::CjkEngine*
-framekeyboard_create_cjk_v3(const char* method, const char*) {
+framekeyboard_create_cjk_v4(const char* method, const char*) {
     return new framekeyboard::HangulEngine(method);
 }

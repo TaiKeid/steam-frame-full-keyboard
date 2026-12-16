@@ -89,6 +89,7 @@ struct FakeEncoder : SwipeEncoder {
     std::shared_ptr<std::vector<int>> path;
     std::shared_ptr<int> calls;
     std::shared_ptr<std::atomic<bool>> hold; // While set, decoding waits.
+    std::shared_ptr<std::atomic<bool>> bent;
     std::vector<float> encode(const float* features, const float*, const unsigned char* mask,
                               int& steps) override {
         while (hold && *hold) {
@@ -97,6 +98,10 @@ struct FakeEncoder : SwipeEncoder {
         ++*calls;
         for (int i = 0; i < 2 * swipe_points; ++i) {
             require(std::isfinite(features[i]), "features are finite");
+        }
+        if (bent) {
+            *bent = *std::min_element(features, features + swipe_points) <
+                    std::min(features[0], features[swipe_points - 1]) - .2f;
         }
         require(mask[0] == 1, "key mask marks letters");
         return emissions(*path, steps);
@@ -293,8 +298,8 @@ struct TextSink : KeySink {
     // stays pending; it fails once `polls_until_failure` more checks reach 0.
     bool hold{}, held_pending{};
     int polls_until_failure{-1};
-    bool offline{};        // The input connection is lost.
-    bool keys_known{true}; // SteamOS's Desktop hasn't said which app is active yet.
+    bool offline{};         // The input connection is lost.
+    bool keys_known{true};  // SteamOS's Desktop hasn't said which app is active yet.
     std::uint32_t window{}; // The window with the keys.
     std::uint32_t focused_window() const override { return window; }
     std::uint64_t serial{}; // SteamOS Desktop's activations inside one window.
@@ -1424,6 +1429,89 @@ void loading_does_not_block() {
     settle(app, [&] { return app.swipe_ready(); });
     require(app.swipe_ready(), "swipe becomes ready after loading");
 }
+// A press that never leaves its letter is a tap even when Swipe typing is ready.
+void pinyin_swipe_taps(Options options) {
+    options.background_chinese = true;
+    options.hosted_fd = 1;
+    enum class End { Settled, Release, OtherHand, Focus };
+    for (auto language : {"zh-cn-pinyin", "zh-tw-pinyin"}) {
+        TemporaryDirectory directory;
+        Settings settings;
+        settings.swipe_typing = true;
+        settings.active = {"en-us-full", language, "graphite"};
+        options.config_dir = directory.path;
+        save_settings(options.config_dir, settings);
+        for (bool full : {false, true}) {
+            std::vector<std::string> expected;
+            std::string residual;
+            for (auto end : {End::Settled, End::Release, End::OtherHand, End::Focus}) {
+                TextSink target;
+                target.window = 8;
+                App app(options, target);
+                App::HostHints terminal;
+                terminal.purpose = "terminal";
+                app.set_context("field");
+                settle(app, [&] { return app.swipe_ready(); });
+                require(app.swipe_ready(), "Pinyin tap test has a ready swipe service");
+                const auto press = [&](const char* code, unsigned pointer = 1) {
+                    const auto [x, y] = key_point(app, code);
+                    app.down(pointer, x, y, monotonic_seconds());
+                    app.up(pointer, x, y);
+                };
+                for (int i = 0; i < (full ? 14 : 1); ++i) {
+                    for (auto key : {"KeyN", "KeyI", "KeyH", "KeyA", "KeyO"}) {
+                        press(key);
+                    }
+                }
+                if (full) {
+                    press("KeyN");
+                    press("KeyI");
+                }
+                settle(app, [&] { return app.view().candidates.has_value(); }, 6000);
+                require(app.view().candidates && target.text.empty(), "the initial reading settles");
+                if (!full) {
+                    press("ShiftLeft");
+                }
+                const auto [x, y] = key_point(app, "KeyA");
+                app.down(1, x, y, monotonic_seconds());
+                require(target.text.empty() && app.pointer_pressed(1), "the tap waits for release");
+                if (end != End::Settled) {
+                    app.set_context("field", terminal);
+                }
+                if (end == End::OtherHand) {
+                    // Shift can act before conversion and finishes the earlier tap.
+                    press("ShiftLeft", 2);
+                    require(!app.pointer_pressed(1), "the other hand retired the earlier pointer");
+                }
+                app.up(1, x, y);
+                require(!app.pointer_pressed(1), "release leaves no visual key hold");
+                if (end != End::Settled) {
+                    require(target.text.empty(), "the callback does not settle the new lookup");
+                }
+                if (end == End::Focus) {
+                    ++target.serial;
+                    app.tick(monotonic_seconds());
+                    require(target.text.empty() && app.view().preedit.empty(),
+                            "a delayed swipe tap cannot follow focus");
+                    continue;
+                }
+                settle(app, [&] { return target.text.size() >= (full ? 1u : 2u); }, 6000);
+                app.tick(monotonic_seconds());
+                if (end == End::Settled) {
+                    expected = target.text;
+                    residual = app.view().preedit;
+                    require(full ? expected.size() == 1 && !expected.front().empty() && !residual.empty()
+                                 : expected == std::vector<std::string>{"你好", "A"} && residual.empty(),
+                            "control delivers a prefix or the conversion followed by Shift+A");
+                } else {
+                    require(target.text == expected && app.view().preedit == residual &&
+                                !app.pointer_pressed(2),
+                            "deferred tap preserves delivery order, modifiers and remaining spelling");
+                }
+            }
+        }
+    }
+}
 int chinese_flow() {
     if (!CjkComposer::supported("chinese-pinyin-simplified")) {
         std::cout << "Pinyin engine not built\n";
@@ -1447,11 +1535,124 @@ int chinese_flow() {
         encoder->calls = calls;
         return encoder;
     };
+    pinyin_swipe_taps(options);
     TextSink sink;
     sink.window = 3;
     App app(options, sink);
     settle(app, [&] { return app.swipe_ready(); });
     require(app.selection().language == "zh-cn-pinyin", "Pinyin profile is active");
+    {
+        auto async_options = options;
+        async_options.background_chinese = true;
+        auto bent = std::make_shared<std::atomic<bool>>(false);
+        async_options.swipe_encoder = [path, calls, bent] {
+            auto encoder = std::make_unique<FakeEncoder>();
+            encoder->path = path;
+            encoder->calls = calls;
+            encoder->bent = bent;
+            return encoder;
+        };
+        TextSink target;
+        target.window = 8;
+        App live(async_options, target);
+        live.set_context("swipe-field");
+        settle(live, [&] { return live.swipe_ready(); });
+        *path = path_of(keyboard_for("en-us-full", "zh-cn-pinyin"), U"nihao");
+        const auto press = [&](const std::string& action) {
+            const auto [x, y] = key_point(live, action);
+            live.down(0, x, y, monotonic_seconds());
+            live.up(0, x, y);
+        };
+        press("KeyN");
+        press("KeyI");
+        settle(live, [&] { return live.view().candidates.has_value(); });
+        const auto settled = live.view();
+        require(settled.candidates && !settled.candidates->chips.empty(), "a chip before a swipe");
+        const auto old = settled.candidates->chips.front().bounds;
+        *path = path_of(keyboard_for("en-us-full", "zh-cn-pinyin"), U"hao");
+        swipe(live, {"KeyH", "KeyA", "KeyO"}, monotonic_seconds());
+        live.down(1, old.x + old.width / 2, old.y + old.height / 2, monotonic_seconds());
+        live.up(1, old.x + old.width / 2, old.y + old.height / 2);
+        settle(live, [&] {
+            const auto view = live.view();
+            return view.preedit != settled.preedit && view.candidates.has_value();
+        });
+        live.tick(monotonic_seconds());
+        require(!live.view().preedit.empty() && target.text.empty(),
+                "a chip from before the swipe never selects a new row at the old coordinates");
+        press("Escape");
+        *path = path_of(keyboard_for("en-us-full", "zh-cn-pinyin"), U"nihao");
+        // Both swipes finish before the next tick can take the first word.
+        swipe(live, {"KeyN", "KeyI", "KeyH", "KeyA", "KeyO"}, monotonic_seconds());
+        const auto [nx, ny] = key_point(live, "KeyN");
+        const auto [ax, ay] = key_point(live, "KeyA");
+        const auto [ox, oy] = key_point(live, "KeyO");
+        live.down(0, nx, ny, monotonic_seconds());
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        live.move(0, ax, ay);
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        live.move(0, ox, oy);
+        live.up(0, ox, oy);
+        const auto both_words = [&] {
+            auto reading = live.view().preedit;
+            std::erase(reading, ' ');
+            return reading == "nihaonihao";
+        };
+        settle(live, both_words);
+        require(both_words() && *bent, "a deferred second swipe preserves the bend through the A key");
+        press("Escape");
+        for (bool change_focus : {true, false}) {
+            for (int i = 0; i < 35; ++i) {
+                press("KeyN");
+                press("KeyI");
+            }
+            settle(live, [&] { return live.view().candidates.has_value(); });
+            const auto before = live.view().preedit;
+            swipe(live, {"KeyN", "KeyI", "KeyH", "KeyA", "KeyO"}, monotonic_seconds());
+            settle(live, [&] { return live.view().preedit != before; });
+            require(live.view().preedit != before && target.text.empty(),
+                    "the swipe yields a tick at the full, still undelivered reading");
+            if (change_focus) {
+                target.window = 9;
+                live.tick(monotonic_seconds());
+                require(live.view().preedit.empty() && target.text.empty(),
+                        "a target change discards the deferred suffix and its prefix");
+            } else {
+                App::HostHints terminal;
+                terminal.purpose = "terminal";
+                live.set_context("swipe-field", terminal);
+                press("KeyX");
+                const auto appended = [&] {
+                    auto reading = live.view().preedit;
+                    std::erase(reading, ' ');
+                    return reading.ends_with("haox");
+                };
+                settle(live, appended);
+                require(target.text.size() == 1, "a resumed swipe sends exactly one prefix");
+                require(appended(), "the resumed swipe precedes a subsequent tap");
+            }
+        }
+    }
+    {
+        const auto press = [&](const std::string& action) {
+            const auto [x, y] = key_point(app, action);
+            app.down(0, x, y, monotonic_seconds());
+            app.up(0, x, y);
+        };
+        press("KeyN");
+        press("KeyI");
+        for (int i = 2; i < 72; ++i) {
+            press("KeyZ");
+        }
+        const auto original = app.view().preedit;
+        *path = path_of(keyboard_for("en-us-full", "zh-cn-pinyin"), U"shi");
+        swipe(app, {"KeyS", "KeyH", "KeyI"}, 0.5);
+        settle(app, [&] { return !app.view().status.empty(); });
+        require(!app.view().status.empty() && app.view().preedit == original && sink.text.empty(),
+                "a refused swipe restores the raw prefix and every previously typed key");
+        press("Escape");
+        press("Escape");
+    }
     *path = path_of(keyboard_for("en-us-full", "zh-cn-pinyin"), U"nihao");
     swipe(app, {"KeyN", "KeyI", "KeyH", "KeyA", "KeyO"}, 1);
     settle(app, [&] { return !app.view().preedit.empty(); });
@@ -1479,15 +1680,23 @@ int chinese_flow() {
     require(app.view().preedit == before, "a Pinyin tap waits for release");
     app.up(0, x, y);
     require(app.view().preedit != before && sink.text.empty(), "a Pinyin tap types into the composer");
-    // Past 30 keys the reading sends its converted front and goes on, as a PC
+    // Past 72 keys the reading sends its converted front and goes on, as a PC
     // input method does: no swiped word or tap is refused, and none ends the process.
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 15; ++i) {
         const auto before_swipe = app.view().preedit;
         swipe(app, {"KeyN", "KeyI", "KeyH", "KeyA", "KeyO"}, 3 + i);
-        settle(app, [&] { return app.view().preedit != before_swipe || !app.view().status.empty(); });
+        // An earlier focus notice can remain until the next decoded word.
+        // Wait for this swipe to change the reading before testing delivery.
+        settle(app, [&] { return app.view().preedit != before_swipe && app.view().status.empty(); });
+        require(app.view().preedit != before_swipe && app.view().status.empty(),
+                "all Pinyin swipes in the long reading are accepted");
+        if (i < 14) {
+            require(sink.text.empty(), "the initial tap and fourteen swipes stay editable");
+        }
     }
-    require(!sink.text.empty() && app.view().status.empty(),
-            "a swipe past 30 keys sends the reading's front and goes on");
+    settle(app, [&] { return !sink.text.empty(); });
+    require(sink.text.size() == 1 && app.view().status.empty(),
+            "a swipe past 72 keys sends the reading's front and goes on");
     for (int i = 0; i < 10; ++i) {
         const auto before_tap = app.view().preedit;
         app.down(0, x, y, 20 + i);
@@ -1532,12 +1741,12 @@ int chinese_flow() {
         app.down(0, tx, ty, 50);
         app.up(0, tx, ty);
         require(sink.held_pending, "Tab holds the output queue");
-        for (int i = 0; i < 7; ++i) {
+        for (int i = 0; i < 15; ++i) {
             swipe_through(app, nihao, 51 + i);
         }
         // Starting the next letter settles the last decode without committing
         // the whole reading. Its release is an ordinary Pinyin tap.
-        app.down(0, x, y, 58);
+        app.down(0, x, y, 66);
         require(sink.text.empty(), "the prefix is still queued");
         App::HostHints hints;
         hints.purpose = purpose;
@@ -4527,7 +4736,11 @@ void chinese_learning_waits_for_delivery() {
     for (const std::string language : {"zh-cn-pinyin", "zh-tw-pinyin", "zh-tw-zhuyin"}) {
         const bool zhuyin = language == "zh-tw-zhuyin";
         const auto history_file =
-            zhuyin ? "chinese/mcbopomofo/picks.tsv" : "chinese/libime/user.history";
+            ("chinese/models-v1/" +
+             std::string(zhuyin                       ? "chinese-zhuyin"
+                         : language == "zh-cn-pinyin" ? "chinese-pinyin-simplified"
+                                                      : "chinese-pinyin-traditional") +
+             ".tsv");
         std::string control_history, control_dictionary;
         for (const auto finish :
              {Finish::Sync, Finish::Success, Finish::Reject, Finish::Refuse, Finish::Cancel,
@@ -4643,9 +4856,6 @@ void chinese_learning_waits_for_delivery() {
             }
             const auto history_path = directory.path / history_file;
             auto history = fs::exists(history_path) ? read_file(history_path) : std::string{};
-            if (zhuyin && !history.empty()) {
-                history.erase(0, history.find('\t') + 1); // Only the confirmation timestamp differs.
-            }
             const auto dictionary_path = directory.path / "chinese/libime/user.dict";
             const auto dictionary =
                 fs::exists(dictionary_path) ? read_file(dictionary_path) : std::string{};
@@ -4673,23 +4883,12 @@ void chinese_learning_waits_for_delivery() {
 // Admission of a new choice can confirm an older one before the next tick.
 // Compare native history to the two exact choices learned in delivery order.
 void chinese_learning_confirmation_order() {
-    const auto normalized = [](std::string text, bool zhuyin) {
-        if (!zhuyin) {
-            return text;
-        }
-        std::istringstream lines(text);
-        std::string line, result;
-        while (std::getline(lines, line)) {
-            result += line.substr(line.find('\t') + 1) + "\n";
-        }
-        return result;
-    };
     for (const std::string language : {"zh-cn-pinyin", "zh-tw-pinyin", "zh-tw-zhuyin"}) {
         const bool zhuyin = language == "zh-tw-zhuyin";
         const std::string method = zhuyin                       ? "chinese-zhuyin"
                                    : language == "zh-cn-pinyin" ? "chinese-pinyin-simplified"
                                                                 : "chinese-pinyin-traditional";
-        const std::string history_file = zhuyin ? "mcbopomofo/picks.tsv" : "libime/user.history";
+        const std::string history_file = "models-v1/" + method + ".tsv";
         TemporaryDirectory directory;
         struct Receiver : TextSink {
             bool blocked{true}, pending{};
@@ -4728,8 +4927,8 @@ void chinese_learning_confirmation_order() {
         }
         require(app.view().preedit.empty() && sink.pending && sink.text.empty(),
                 "the first exact choice is owned by pending delivery: " + language +
-                    " preedit=" + std::to_string(!app.view().preedit.empty()) +
-                    " pending=" + std::to_string(sink.pending) + " text=" + std::to_string(sink.text.size()));
+                    " preedit=" + std::to_string(!app.view().preedit.empty()) + " pending=" +
+                    std::to_string(sink.pending) + " text=" + std::to_string(sink.text.size()));
         read();
         sink.blocked = false;
         tap(app, "Digit3");
@@ -4765,8 +4964,8 @@ void chinese_learning_confirmation_order() {
         // still owns all code/data, and is single-use even without a next tick.
         require(last->confirm() && !last->confirm(), "detached native learning confirms exactly once");
         last.reset();
-        const auto actual = normalized(read_file(directory.path / "chinese" / history_file), zhuyin);
-        const auto expected = normalized(read_file(expected_dir / history_file), zhuyin);
+        const auto actual = read_file(directory.path / "chinese" / history_file);
+        const auto expected = read_file(expected_dir / history_file);
         require(!actual.empty() && actual == expected,
                 "new synchronous confirmation follows newly acknowledged older learning: " + language);
     }

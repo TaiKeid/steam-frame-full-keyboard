@@ -164,8 +164,7 @@ Streaming support, a game Steam streams from a Windows PC.
 Traditional Chinese also offers Zhuyin, Cangjie and Quick, whose keys show their
 symbols or radicals. Zhuyin uses the standard keyboard, including the digit and
 punctuation keys, and converts phrases as you type; finish a syllable with a tone
-key, or Space for the first tone. With McBopomofo (below) it works as McBopomofo's
-defaults do:
+key, or Space for the first tone. The following keys edit the reading.
 
 - The reading has a cursor, which starts at the end. ←/→ move it a syllable,
   Home and End to the ends, and none of them leave the reading.
@@ -173,9 +172,9 @@ defaults do:
   highlights. Space or ↓ starts choosing: the five around the highlighted
   candidate are numbered, Space and ↓/↑ move on, 1–5 or Enter pick, and Esc
   stops. A tap picks at any time.
-- A pick replaces that phrase and the reading stays open, with the cursor where
-  it was, to fix others. Space never sends: only Enter, outside choosing, sends
-  the whole line.
+- A pick replaces only the highlighted text. The surrounding characters stay
+  as displayed, and the cursor stays in place for further corrections.
+  Enter outside choosing sends the whole line.
 - New syllables and punctuation (Shift+`,` for ，) go in at the cursor and
   convert with the rest. Backspace takes the syllable before the cursor and
   Delete the one after it. Esc takes one step at a time: choosing, then a
@@ -224,20 +223,37 @@ rest, with no Commit or Cancel buttons.
 
 For Chinese, type Pinyin without tone numbers. Use `v` for ü and an apostrophe
 for syllable separation where needed; the reading line shows the syllables
-apart, as `ni hao`. Arrow Up/Down change the highlighted candidate, and `-` and
-`=` move five back or on (not in Zhuyin, whose `-` is ㄦ). Space, number keys 1–5, or tapping a candidate selects it; the five
+apart, as `ni hao`. Arrow Up/Down change the highlighted candidate. In Pinyin,
+Cangjie and Quick, `=` moves forward five choices and `-` moves back five.
+In Zhuyin, `-` types ㄦ.
+Space, number keys 1–5, or tapping a candidate selects it. The five
 around the highlighted one are numbered (in Zhuyin, whose digits are tones, only
 while choosing). If it covers the whole reading, selection commits the text (not in Zhuyin, below). Otherwise
-the remaining reading stays available for the next selection. In Pinyin, Enter
+the remaining reading stays available for the next selection. In ordinary Pinyin, Enter
 types what is left of the reading as the letters typed, after any characters
 chosen, as on a PC (`steam`, `gg`); in Zhuyin, Cangjie and Quick it submits the
 current conversion. Escape discards it. A second Enter sends an ordinary Enter.
 Letters typed with Shift or Caps Lock type themselves, a capital at once, after
-any reading. A reading longer than 30 keys (Pinyin) or syllables (Zhuyin) sends
-its converted front ahead and goes on, so no key is lost. A front the field
-refuses stays in the reading line to go with the next commit; Esc discards
-the reading after it first, and the front only with nothing else left. Both script profiles
-use Pinyin; Traditional here does not mean a Zhuyin layout.
+any reading. Both Pinyin methods keep up to 72 raw keys editable, counting
+apostrophes and selected prefixes. Zhuyin keeps 30 completed syllables.
+Typing past the limit sends a converted prefix and continues. Simplified Pinyin
+tries to free 48 keys and Traditional Pinyin tries to free 24, always at
+a complete syllable boundary. Pinyin can send a shorter
+prefix when the displayed alternatives disagree. For dense readings, it
+also sends a prefix before another key could exceed 48 composing syllables,
+normally leaving at most 32 keys before the new key.
+With no safe prefix or a full retry buffer, the new
+key is refused until the reading is corrected or committed. In Zhuyin, punctuation
+also completes an open first-tone syllable. Both units must fit before either is
+inserted. Overflow only sends old units to the left of the cursor. At Home,
+commit or shorten a full reading before inserting there. If making room would
+send text to the right of the cursor, or a two-unit insertion's conversion is
+still pending, the key asks you to commit first and keeps the open syllable and
+reading intact. A refused tone key also leaves the open syllable unchanged.
+
+If the field refuses a prefix, it stays in the reading line for the next
+commit. Esc discards the editable tail first. Another Esc discards the
+retained prefix when nothing else is left.
 
 In Traditional Pinyin, a candidate you select keeps exactly the characters
 displayed. Later suffix choices, more typing and committing the reading do not
@@ -298,10 +314,13 @@ the composition before admission, the preedit stays visible and the forwarding
 action is blocked. An admitted long batch uses the output retry behavior above.
 The toolbar's language button commits the current reading before switching;
 if the field refuses it, the reading and language stay. Applying a different
-profile in Settings, hiding and closing discard unfinished preedit, as with Japanese; moving,
-resizing, pinning and recentring the panel, and opening Settings, keep it. A held Backspace repeats on the preedit after 0.5 s, every 40 ms. With Chinese it stops once the preedit is empty; the press stays local, so it never goes on to delete the target's text. Korean's goes on, as on a PC: at the open syllable's end it pauses for a fresh 0.5 s, then deletes in the field every 40 ms until you let go. Other composition keys do not repeat.
+profile in Settings or closing the keyboard discards unfinished input. Hiding
+the standalone keyboard also discards it. In [hosted mode](integration.md#presentation),
+hiding pauses ranking and preserves the reading for the same field. Changing
+fields discards it. Moving, resizing, pinning and recentring the panel, and
+opening Settings, keep the reading. A held Backspace repeats on the preedit after 0.5 s, every 40 ms. With Chinese it stops once the preedit is empty; the press stays local, so it never goes on to delete the target's text. Korean's goes on, as on a PC: at the open syllable's end it pauses for a fresh 0.5 s, then deletes in the field every 40 ms until you let go. Other composition keys do not repeat.
 
-Chinese uses bundled libime/OpenCC for Pinyin and McBopomofo for Zhuyin;
+Chinese phonetic conversion uses the bundled offline models.
 Korean uses the Frame's libhangul. Engines load only while their language is
 selected or added. Missing libraries or data disable that composition profile,
 not the whole keyboard. No IBus daemon configuration, system language setting,
@@ -313,37 +332,70 @@ at launch with an error message.
 
 ### Chinese engines
 
-The retained engines are built from the revisions pinned in
-`tools/chinese-pins.sh` ([building](building.md#dependencies)):
+Full Keyboard ships both Q8_0 model packs in the keyboard bundle. The [official build](building.md#offline-chinese-models) includes the license and notices beside the weights in each model directory. Simplified Pinyin uses `zh-cn-15m` with its toneless Pinyin and pronunciation tables. Traditional Pinyin and Zhuyin share the adapted `zh-tw-15m` model and its Taiwan reading table. Zhuyin uses the tones you type. Traditional Pinyin considers the possible tones for each Pinyin syllable. An apostrophe fixes a syllable boundary, as in `xi'an`. The model ranks conversions using the reading and preceding text delivered to the current field.
 
-| Engine | Module | Input methods |
-|---|---|---|
-| libime, with Fcitx 5's n-gram model, pruned by 40% to fit the download | `framekeyboard-libime` | Pinyin; Traditional through OpenCC's Taiwan phrases (`s2twp`) |
-| McBopomofo's engine, with its Taiwan phrase data | `framekeyboard-mcbopomofo` | Zhuyin |
+The row starts with up to five choices. If the first choices take longer
+than 200 ms, a ring appears in the candidate row with 转换中 or 轉換中
+when space permits. It clears when the choices arrive or you cancel.
+Tap ∨ to request up to 50 in total. The first choices stay available while
+the rest load. Closing the list returns to the first five.
 
-Each method requires its module and data. `FRAMEKEYBOARD_CHINESE_ENGINE`
-can name `libime` or `mcbopomofo` for receiver-free comparisons where that
-engine supports the method. Hanyu Pinyin through McBopomofo is not offered,
-because it needs tone numbers, and 1–5 choose candidates here.
+In either Pinyin method you can also keep the keyboard visible and page
+through the choices with `=` and `-`. Each page starts its numbering at 1.
+For example, type `shi`, then press `=` and `1` to choose the sixth entry.
+The keyboard waits for the requested page before acting on the number.
+Once you have pressed a number or Space to select from the next page,
+the keyboard ignores taps on the previous row while that choice is pending.
 
-Zhuyin converts a syllable as soon as its tone is typed, and takes the tones
-as written in the dictionary or as spoken (不客氣 with ㄅㄨˋ or ㄅㄨˊ). The
-first candidate is the conversion as it stands; the others are the phrases
-starting there, longest first, with characters from
-Extension A and later last. The engines' dictionaries stay
-loaded while a Chinese language is added, main or additional, and are freed
-when it is removed, as Mozc's server is. Traditional Pinyin's OpenCC needs
-about 50 MB more than Simplified while it is added.
+The keyboard learns confirmed selections when the whole commit reaches its original field. Learning is disabled in previews, fields marked as password, PIN or terminal, and recognized desktop terminals. **Clear learned words** clears Chinese learning. Upgrading leaves earlier engines' learning files in the configuration folder. The new models start their own history. A choice made under a terminal hint stays excluded from learning if the hint changes while the choice is waiting for conversion.
 
-Both engines wait until the whole commit reaches its original field before learning a choice. A canceled conversion or an uncertain delivery adds nothing to the learning record. Learning is disabled in previews, fields marked as password, PIN or terminal, and terminals the keyboard recognizes on the desktop. libime
-learns the words you choose and the sentences you commit, with the Pinyin
-each was picked with, and writes them once typing pauses for 3 s, the panel
-hides, Settings opens or the keyboard quits. McBopomofo learns the candidates
-you pick over its conversion, as McBopomofo does, and keeps them across
-restarts, each fading over weeks. What they learn stays in Full Keyboard's
-config folder, in `chinese/libime` and `chinese/mcbopomofo`, owner-only.
-**Clear learned words** lists it as Chinese; the engines forget it at once,
-keeping a reading left open, and the folder is deleted.
+In Zhuyin, learning applies separately to each selected group. For example,
+if a terminal field switches to ordinary text, confirming the same character
+again keeps it private. Choosing a different character can teach the new
+choice once the field accepts it.
+
+#### Correcting a character or word in either Pinyin method
+
+While the spelling is still open, press **Left** to start at the last character
+or **Right** to start at the first. **Home** and **End** go to either end.
+The reading line shows the conversion and highlights the part you can replace.
+Move with the arrows or hold **Shift** while moving to select several characters.
+The candidate row now offers replacements just for that part. Tap ∨ for up
+to 50 choices. Already delivered text must be edited in the receiving app.
+
+Tap a replacement, press its number or use **Space**. The surrounding characters
+and any incomplete spelling stay in place. Move again to fix another part.
+**Space** on the resulting whole phrase confirms it. **Enter** in correction
+mode sends the displayed conversion. **Esc** or **Backspace** leaves the
+selection, returning first to any previous corrections and then to the
+original spelling. Ordinary Enter still sends the unconverted letters.
+
+For example, type `zhiming`, press Home and choose 志, then press Right
+and choose 明. Confirm 志明 as one phrase to teach that spelling when
+learning is allowed. The keyboard can recall a dictionary-compatible
+correction of 2–12 Han characters even if it was missing from the expanded
+list. Separate commits are never automatically joined into a learned name.
+
+#### Correcting a tone in Traditional Pinyin
+
+Consecutive apostrophes count as one syllable boundary. For example,
+`mai''mai` keeps both apostrophes and can show `mai''mǎi` when you choose
+the third tone for the second syllable.
+
+Type the spelling as usual and open the candidate list with ∨. When two choices differ at a syllable with distinct tones, the keyboard highlights that syllable and offers numbered tone buttons above the list. Choose 1 through 4 for a marked tone or 5 for the neutral tone. A disabled tone has no matching choice. Matching conversions move to the front. The reset arrow restores the previous order. Closing the list keeps the correction until you edit the reading. The number keys still select candidates. Outside segment correction, Enter sends the letters you typed.
+
+#### Personal vocabulary in Traditional Pinyin and Zhuyin
+
+When the keyboard can identify an application, confirmed selections are learned separately for that application. Unidentified targets use the shared history. Previously learned names and phrases can appear inside a longer conversion in the second slot. Personal suggestions must match the typed reading. A previously chosen conversion for the exact reading can still become the first choice.
+
+To add or remove words yourself, edit `chinese-vocabulary.tsv` in the keyboard's configuration folder (normally `~/.config/framekeyboard`). Save as UTF-8 and restart the keyboard. Each line contains the method, reading and text separated by **tabs**. For example, these lines add the same name in both methods.
+
+```tsv
+chinese-pinyin-traditional	zhiming	志明
+chinese-zhuyin	ㄓˋ ㄇㄧㄥˊ	志明
+```
+
+Use lowercase toneless letters for Pinyin and separate Zhuyin syllables with spaces. Entries must match the dictionary and contain 1–12 Han characters. Single-character entries apply only to standalone readings. The file may contain up to 512 lines and 128 KiB. Blank lines and lines beginning with `#` are ignored. The keyboard never writes this file. **Clear learned words** leaves your manual entries intact.
 
 Automated tests cover profile legends, sample letters, AltGr levels and dead
 keys of every national keymap, Chinese script conversion/candidates,

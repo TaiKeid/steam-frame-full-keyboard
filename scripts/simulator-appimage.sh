@@ -16,10 +16,8 @@
 #                                   the host build (docs/building.md)
 #   FRAMEKEYBOARD_MOZC_HOST         optional: Mozc's server, so Japanese
 #                                   converts with Mozc (docs/building.md)
-#   FRAMEKEYBOARD_CHINESE_HOST      optional: the Chinese engines' host
-#                                   prefix, so Pinyin and Zhuyin convert with
-#                                   libime and McBopomofo
-#                                   (docs/building.md)
+#   FRAMEKEYBOARD_MODEL_PACK_DIR    pinned Chinese 15M archives (docs/building.md)
+#   FRAMEKEYBOARD_WHISPER_HOST      pinned CPU GGML for Chinese conversion
 set -euo pipefail
 shopt -s nullglob
 project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -45,6 +43,10 @@ cmake --preset simulator
 cmake --build --preset simulator
 build=build/simulator
 source "$build/simulator-engines.conf"
+if [[ $pack_chinese != 1 ]]; then
+    echo "Simulator releases require both offline Chinese model packs (docs/building.md)." >&2
+    exit 1
+fi
 version=$(sed -n 's/^project(framekeyboard VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)
 out=out/simulator
 appdir=$out/FullKeyboardSimulator.AppDir
@@ -56,12 +58,9 @@ mkdir -p "$appdir/usr/bin" "$appdir/usr/lib/framekeyboard" "$appdir/usr/share/li
 install -m 755 "$build/framekeyboard-simulator" "$appdir/usr/bin/"
 strip "$appdir/usr/bin/framekeyboard-simulator"
 # Composition engines and swipe typing load from lib/framekeyboard beside bin.
-engines=()
+engines=("$build/engines/framekeyboard-models.so")
 if [[ $pack_hangul == 1 ]]; then
     engines+=("$build/engines/framekeyboard-hangul.so")
-fi
-if [[ $pack_chinese == 1 ]]; then
-    engines+=("$build/engines/framekeyboard-libime.so" "$build/engines/framekeyboard-mcbopomofo.so")
 fi
 if [[ $pack_swipe == 1 ]]; then
     engines+=("$build/engines/framekeyboard-swipe.so")
@@ -77,16 +76,9 @@ if [[ $pack_swipe == 1 ]]; then
 else
     echo 'Packing without the swipe engine: swipe typing will stay off.' >&2
 fi
-# The Chinese engines' libraries and data sit in chinese/ beside their modules;
-# the build tree links them to the prefix, so they are copied as files.
-if [[ $pack_chinese == 1 ]]; then
-    cp -rL "$build/engines/chinese" "$appdir/usr/lib/framekeyboard/"
-    for library in "$appdir"/usr/lib/framekeyboard/chinese/*.so.*; do
-        strip --strip-unneeded "$library"
-    done
-else
-    echo 'Packing without Chinese engines: Pinyin and Zhuyin profiles are unavailable.' >&2
-fi
+mkdir -p "$appdir/usr/lib/framekeyboard/chinese"
+cp -r "$build/engines/chinese/zh-cn-15m.v1.q8_0" "$build/engines/chinese/zh-tw-15m.v1.q8_0" \
+    "$appdir/usr/lib/framekeyboard/chinese/"
 # Japanese converts with Mozc's server where the build has it, Anthy otherwise.
 if [[ $pack_mozc == 1 ]]; then
     install -m 755 "$build/engines/framekeyboard-mozc" "$appdir/usr/lib/framekeyboard/"
@@ -126,7 +118,7 @@ bundle_libraries() {
         while read -r name arrow path _; do
             [[ $arrow == '=>' && $path == /* ]] || continue
             name=${name##*/} # the loader shows as a path
-            # Libraries the image already carries, such as the Chinese engines' own.
+            # Skip libraries already bundled.
             if system_library "$name" || [[ -e $appdir/usr/lib/$name || $path == "$project_dir/$appdir"/* ]]; then
                 continue
             fi
@@ -151,11 +143,8 @@ fi
 mkdir -p "$appdir/usr/share/licenses/framekeyboard/third_party"
 cp LICENSE third_party/README.md "$appdir/usr/share/licenses/framekeyboard/"
 cp -r third_party/libei third_party/gamescope third_party/wlr-protocols third_party/wayland-protocols \
-    third_party/unicode third_party/mozc third_party/chinese-ranks \
+    third_party/unicode third_party/mozc third_party/chinese-ranks third_party/whisper.cpp \
     "$appdir/usr/share/licenses/framekeyboard/third_party/"
-if [[ $pack_chinese == 1 ]]; then
-    cp -r third_party/chinese-engines "$appdir/usr/share/licenses/framekeyboard/third_party/"
-fi
 if [[ -f $appdir/usr/lib/framekeyboard/framekeyboard-swipe.so ]]; then
     cp -r third_party/futo-swipe third_party/executorch "$appdir/usr/share/licenses/framekeyboard/third_party/"
     rm -f "$appdir/usr/share/licenses/framekeyboard/third_party/futo-swipe/model_fp32.pte"

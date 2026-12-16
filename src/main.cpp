@@ -60,6 +60,7 @@ int main(int argc, char** argv) {
         fk::UpdateStartup startup;
         fk::Updates updates(FRAMEKEYBOARD_VERSION, std::vector<std::string>(argv + 1, argv + argc));
         fk::Options options;
+        options.background_chinese = true;
         options.config_dir = fk::default_config_dir();
         // The interface follows Steam's language, else LANG (docs/localization-design.md).
         const char* home = std::getenv("HOME");

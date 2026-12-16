@@ -156,6 +156,8 @@ Pour le japonais, choisissez **Romaji**, **Kana** ou **JIS** dans la liste Langu
 
 Le chinois et le coréen se composent localement et peuvent être choisis à côté de l'anglais et du japonais intégré sans changer la disposition du système. Le coréen utilise le hangeul à deux jeux et tape chaque syllabe dès que la suivante commence, comme sur un PC ; 한/영 à la place de l'Alt droit bascule vers les lettres latines. [Le guide des langues](docs/languages.md#chinese-and-korean-composition) explique les candidats, le hangeul et les limites de saisie.
 
+Les deux variantes du pinyin et le zhuyin pour le chinois traditionnel fonctionnent hors ligne dès le premier démarrage. Appuyez sur ∨ pour passer des cinq premières propositions à une liste de 50 choix au maximum. En pinyin, utilisez les flèches pour [corriger un caractère ou un mot](docs/languages.md#correcting-a-character-or-word-in-either-pinyin-method) sans retaper toute la phrase.
+
 Copiez un profil JSON fourni depuis `~/.local/share/framekeyboard/current/share/framekeyboard/` dans le dossier correspondant ci-dessous, modifiez-le, puis utilisez l'icône **Recharger la config** (Reload config) dans les paramètres :
 
 ```text

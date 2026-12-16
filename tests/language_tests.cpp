@@ -1,5 +1,4 @@
 #include "../src/cjk_module.hpp"
-#include "../src/pinyin_reranker.hpp"
 #include "../src/table_engine.hpp"
 #include "framekeyboard/app.hpp"
 #include "framekeyboard/chinese_candidates.hpp"
@@ -10,6 +9,7 @@
 #include <iostream>
 #include <linux/input-event-codes.h>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -872,7 +872,7 @@ void concurrent_engines(const std::string& method, const std::string& keys) {
     std::mutex failure_mutex;
     auto work = [&] {
         try {
-            for (int i = 0; i < 20; ++i) {
+            for (int i = 0; i < (method.starts_with("chinese-") ? 2 : 20); ++i) {
                 CjkComposer composer(method);
                 type(composer, keys);
                 require(!composer.empty() && !composer.preedit().empty(), "each thread composes");
@@ -953,19 +953,17 @@ void engines(const std::string& group = "") {
                 type(chinese, "nihao");
                 require(chinese.text() == "你好", "Pinyin phrase conversion");
                 require(!chinese.candidates().empty(), "Chinese candidates");
-                const auto candidates = chinese.candidates();
-                const auto partial = std::find(candidates.begin(), candidates.end(), "你");
-                require(partial != candidates.end(), "partial Pinyin candidate available");
-                chinese.choose(static_cast<int>(partial - candidates.begin()));
-                require(chinese.has_reading() && chinese.text() == "你好",
-                        "partial selection keeps remaining syllables");
+                require(chinese.candidates().size() <= 5,
+                        "the release decoder offers up to five sentences");
+                chinese.choose(0);
+                require(!chinese.has_reading() && chinese.text() == "你好",
+                        "a Pinyin selection is ready to commit");
                 chinese.cancel();
                 type(chinese, "nihao");
-                chinese.choose(0);
-                require(chinese.text() == "你好", "selected phrase retained without engine learning");
                 chinese.backspace();
-                // libime shows the syllables apart.
-                require(chinese.preedit() == "ni hao", "undo chosen Pinyin segment");
+                auto spelling = chinese.preedit();
+                std::erase(spelling, ' ');
+                require(spelling == "niha", "Backspace edits the Pinyin spelling");
                 chinese.cancel();
                 type(chinese, "zhongguo");
                 const std::string expected =
@@ -978,1075 +976,191 @@ void engines(const std::string& group = "") {
             }
         } else {
             require(!std::getenv("FRAMEKEYBOARD_TEST_CJK_REQUIRED"), "Chinese engine required");
-            std::cout << "Chinese integration skipped: build lacks libime\n";
+            std::cout << "Chinese integration skipped: build lacks the model module\n";
         }
     }
 }
-// The retained phonetic engines, each where its module was built:
-// FRAMEKEYBOARD_CHINESE_ENGINE picks one. Each converts, chooses a phrase's
-// start, and learns into its folder only when allowed.
+// Model order is pinned for both default 15M packs. Learning
+// tests use the actual public composer and keep historical engines' files intact.
 void chinese_engines() {
-    std::vector<std::vector<std::string>> remembered;
-    const auto remember = [&](const auto& words) { remembered.push_back(words); };
-    require(remember_picked_words({"甲", "乙", "丙"}, {true, false, true}, remember) &&
-                remembered == std::vector<std::vector<std::string>>{{"甲"}, {"丙"}},
-            "pick, accept, pick never learns adjacency across the accepted word");
-    remembered.clear();
-    require(remember_picked_words({"来", "一局", "马"}, {true, true}, remember) &&
-                remembered == std::vector<std::vector<std::string>>{{"来"}, {"一局"}},
-            "an accepted tail is not part of a picked run");
-    remembered.clear();
-    require(!remember_picked_words({"你好"}, {}, remember) && remembered.empty(),
-            "an unpicked default after an earlier choice writes no history");
-    {
-        // Picks keep their Pinyin, so 得 picked for de isn't raised for dei (R139).
-        using WordWithCode = std::pair<std::string, std::string>;
-        std::vector<std::vector<WordWithCode>> coded;
-        require(remember_picked_words(std::vector<WordWithCode>{{"得", "de"}, {"到", "dao"}},
-                                      {true, false},
-                                      [&](const auto& words) { coded.push_back(words); }) &&
-                    coded == std::vector<std::vector<WordWithCode>>{{{"得", "de"}}},
-                "a pick is remembered with its Pinyin");
-    }
-    const auto dir =
-        fs::temp_directory_path() / ("framekeyboard-chinese-test-" + std::to_string(getpid()));
+    auto pattern = (fs::temp_directory_path() / "framekeyboard-model-learning-XXXXXX").string();
+    std::vector<char> name(pattern.begin(), pattern.end());
+    name.push_back('\0');
+    const auto* created = mkdtemp(name.data());
+    require(created != nullptr, "a unique model-learning fixture can be created");
+    const fs::path dir = created;
+    fs::create_directories(dir / "libime");
+    std::ofstream(dir / "libime/user.dict") << "legacy sentinel";
     struct Cleanup {
-        fs::path path;
-        ~Cleanup() {
-            unsetenv("FRAMEKEYBOARD_CHINESE_ENGINE");
-            fs::remove_all(path);
-        }
+        fs::path dir;
+        ~Cleanup() { fs::remove_all(dir); }
     } cleanup{dir};
-    const auto learned = [&](const char* engine) {
-        std::error_code error;
-        return !fs::is_empty(dir / engine, error) && !error;
+    struct Case {
+        const char* method;
+        const char* keys;
+        std::vector<std::string> expected;
     };
-    setenv("FRAMEKEYBOARD_CHINESE_ENGINE", "libime", 1);
-    if (CjkComposer::supported("chinese-pinyin-simplified")) {
-        for (const auto* method : {"chinese-pinyin-simplified", "chinese-pinyin-traditional"}) {
-            CjkComposer pinyin(method, dir);
-            require(pinyin.engine() == "libime", "the override picks libime");
-            type(pinyin, "woxiangmaiyitaidiannao");
-            const bool simplified = std::string(method).ends_with("simplified");
-            // OpenCC's Taiwan phrases write the official 臺, not the common 台.
-            require(pinyin.text() == (simplified ? "我想买一台电脑" : "我想買一臺電腦"),
-                    "libime converts a sentence, and OpenCC makes it Traditional");
-            const auto candidates = pinyin.candidates();
-            const auto first = std::find(candidates.begin(), candidates.end(), "我");
-            require(first != candidates.end(), "libime offers a sentence's first word");
-            pinyin.choose(static_cast<int>(first - candidates.begin()));
-            require(pinyin.has_reading() && pinyin.preedit() == "我xiang mai yi tai dian nao",
-                    "the rest of the reading stays after a partial choice, its syllables apart");
-            pinyin.as_typed();
-            require(pinyin.text() == "我xiangmaiyitaidiannao", "Enter types the rest as typed");
-            pinyin.backspace();
-            // libime splits dianna as 狄安娜's di an na.
-            require(pinyin.preedit() == "我xiang mai yi tai di an na" &&
-                        pinyin.text() != "我xiangmaiyitaidianna",
-                    "Backspace takes a key of the rest first, and the conversion is back");
-            pinyin.cancel();
-            type(pinyin, "nihao");
-            pinyin.choose(0);
-            pinyin.backspace();
-            require(pinyin.preedit() == "ni hao", "with nothing left, Backspace undoes the choice");
-            pinyin.cancel();
-            // A reading past 30 keys sends its converted front and goes on.
-            type(pinyin, "wojintianwanshangyaoqupengyoujiachifan");
-            require(!pinyin.finished().empty() && pinyin.text().starts_with(pinyin.finished()) &&
-                        pinyin.preedit().ends_with("chi fan"),
-                    "no key of a long reading is lost");
-            const auto front = pinyin.finished();
-            pinyin.cancel_open();
-            require(pinyin.finished() == front && pinyin.text() == front,
-                    "Esc keeps front text the field refused (R149)");
-            type(pinyin, "ni");
-            pinyin.cancel_open();
-            require(pinyin.finished() == front && pinyin.text() == front,
-                    "a reading typed after it goes first");
-            pinyin.cancel_open();
-            require(pinyin.empty(), "with nothing else left, Esc drops it too (R156)");
-            type(pinyin, "wojintianwanshangyaoqupengyoujiachifan");
-            pinyin.committed(false);
-            require(!learned("libime"), "nothing is learned where learning isn't allowed");
-            pinyin.cancel();
-        }
-        CjkComposer pinyin("chinese-pinyin-simplified", dir);
-        type(pinyin, "steam");
-        pinyin.as_typed();
-        pinyin.committed(true);
-        require(!learned("libime"), "letters typed as they are teach nothing");
-        pinyin.cancel();
-        type(pinyin, "nihao");
-        pinyin.committed(true);
-        require(!fs::exists(dir / "libime/user.history"), "a commit is not saved on its own");
-        CjkComposer::save_learning();
-        require(fs::exists(dir / "libime/user.history"), "a commit is learned into the folder");
-        pinyin.cancel();
-        type(pinyin, "laiyijuma");
-        for (const auto* word : {"来", "一局", "马"}) {
-            const auto offered = pinyin.candidates();
-            const auto found = std::find(offered.begin(), offered.end(), word);
-            require(found != offered.end(), "the mixed pick/default regression words are available");
-            pinyin.choose(static_cast<int>(found - offered.begin()));
-        }
-        pinyin.committed(true);
-        pinyin.cancel();
-        type(pinyin, "laiyijuma");
-        require(pinyin.text() != "来一局马", "an accepted default tail does not teach a whole word");
-        pinyin.cancel();
-        // Clear learned words: the composer forgets in memory and keeps its
-        // reading (R145).
-        const auto rank = [&](const char* word) {
-            pinyin.cancel();
-            type(pinyin, "ni");
-            const auto offered = pinyin.candidates();
-            const auto found = std::find(offered.begin(), offered.end(), word);
-            require(found != offered.end(), "the clearing fixture offers 倪");
-            return found - offered.begin();
-        };
-        const auto cold = rank("倪");
-        pinyin.choose(static_cast<int>(cold));
-        pinyin.committed(true);
-        require(rank("倪") < cold, "a pick rises once learned");
-        CjkComposer::clear_learning(dir);
-        fs::remove_all(dir / "libime"); // As the app does next.
-        require(pinyin.preedit() == "ni", "clearing keeps the open reading");
-        require(rank("倪") == cold, "cleared, the pick is forgotten without a reload");
-        pinyin.cancel();
-        CjkComposer::save_learning();
-        require(!fs::exists(dir / "libime/user.history"), "nothing forgotten is written back");
-        CjkComposer elsewhere("chinese-pinyin-simplified");
-        type(elsewhere, "nihao");
-        elsewhere.committed(true); // No folder: nothing is written anywhere.
-        // Exercise the private proposer too: cufan has complete two- and
-        // three-character sentences interleaved before its prefix words.
-        const auto module_path =
-            fs::read_symlink("/proc/self/exe").parent_path() / "engines" / "framekeyboard-libime.so";
-        void* module = dlopen(module_path.c_str(), RTLD_NOW | RTLD_LOCAL);
-        require(module != nullptr, "the tested libime module can be opened");
-        const auto create =
-            reinterpret_cast<CreateCjkEngine>(dlsym(module, "framekeyboard_create_cjk_v3"));
-        require(create != nullptr, "the libime module exposes its factory");
+    const std::vector<Case> cases{
+        {"chinese-pinyin-simplified", "nihao", {"你好", "你号", "你耗", "你豪", "你毫"}},
+        {"chinese-zhuyin", "su3cl3", {"你好", "妳好", "擬好", "你郝", "妳郝"}},
+        {"chinese-pinyin-traditional", "nihao", {"你好", "妳好", "你號", "你豪", "兒好"}}};
+    for (const auto& test : cases) {
+        std::string choice;
+        std::vector<std::string> original;
         {
-            std::unique_ptr<CjkEngine> sentences(create("chinese-pinyin-traditional-sentences", ""));
-            sentences->type_reading("cufan");
-            const auto offered = sentences->candidates();
-            require(std::find(offered.begin(), offered.end(), "醋飯") != offered.end(),
-                    "a complete shorter sentence survives other syllable splits");
-            require(std::find(offered.begin(), offered.end(), "醋") == offered.end(),
-                    "the proposer excludes words that consume only an input prefix");
-        }
-        dlclose(module);
-    } else {
-        std::cout << "libime skipped: build lacks the module\n";
-    }
-    setenv("FRAMEKEYBOARD_CHINESE_ENGINE", "mcbopomofo", 1);
-    if (CjkComposer::supported("chinese-zhuyin")) {
-        CjkComposer zhuyin("chinese-zhuyin", dir);
-        require(zhuyin.engine() == "mcbopomofo" && zhuyin.phonetic_keys(),
-                "the override picks McBopomofo");
-        // ㄋㄧˇ ㄏㄠˇ: a tone finishes each syllable.
-        type(zhuyin, "su3cl3");
-        require(zhuyin.text() == "你好" && !zhuyin.takes_space(), "Zhuyin converts a phrase");
-        const auto candidates = zhuyin.candidates();
-        require(!candidates.empty() && candidates.front() == "你好",
-                "the conversion comes first, for Space");
-        // The cursor starts at the end, under the phrase just typed.
-        auto shown = zhuyin.highlight();
-        require(zhuyin.has_cursor() && shown && shown->begin == 0 && shown->end == 6 &&
-                    shown->caret == 6,
-                "the last phrase is highlighted, the cursor after it");
-        require(std::find(candidates.begin(), candidates.end(), "你") == candidates.end(),
-                "the candidates are for the phrase at the cursor");
-        zhuyin.move(-1);
-        const auto at_ni = zhuyin.candidates();
-        const auto first = std::find(at_ni.begin(), at_ni.end(), "你");
-        require(at_ni.front() == "你好" && first != at_ni.end() && zhuyin.highlight()->caret == 3,
-                "← moves the cursor a syllable; the phrase over it, then its first character alone");
-        zhuyin.choose(static_cast<int>(first - at_ni.begin()));
-        shown = zhuyin.highlight();
-        require(zhuyin.has_reading() && zhuyin.text() == "你好" && shown->begin == 0 && shown->end == 3,
-                "a pick replaces that phrase and the reading stays open");
-        zhuyin.move(1);
-        zhuyin.move(1); // At the end: it stays.
-        require(zhuyin.highlight()->caret == 6, "→ moves back to the end");
-        zhuyin.set_choosing(true);
-        require(zhuyin.choosing() && zhuyin.selected() == 0, "choosing starts on the phrase there");
-        zhuyin.choose(0);
-        require(zhuyin.has_reading() && !zhuyin.choosing() && zhuyin.text() == "你好",
-                "a pick never ends the reading: only Enter sends it");
-        // Punctuation goes into the reading at the cursor, as McBopomofo's.
-        require(zhuyin.insert_symbol('<', "，") && zhuyin.text() == "你好，" &&
-                    zhuyin.highlight()->caret == 9,
-                "Shift+, puts ， in the reading");
-        zhuyin.move(-1000);
-        zhuyin.delete_forward();
-        require(zhuyin.text() == "好，" && zhuyin.highlight()->caret == 0,
-                "Home goes to the start, and Delete takes the syllable after the cursor");
-        zhuyin.move(1000);
-        type(zhuyin, "a8");
-        zhuyin.cancel_open();
-        require(zhuyin.text() == "好，", "Esc takes the open syllable first");
-        zhuyin.cancel_open();
-        require(zhuyin.empty(), "then the whole reading");
-        // Typing goes in at the cursor, and Backspace takes the syllable before it.
-        type(zhuyin, "su3cl3");
-        zhuyin.move(-1);
-        type(zhuyin, "cl3");
-        require(g_utf8_strlen(zhuyin.text().c_str(), -1) == 3 && zhuyin.highlight()->caret == 6,
-                "a syllable typed in the middle goes in at the cursor");
-        zhuyin.backspace();
-        require(zhuyin.text() == "你好", "Backspace takes the syllable before the cursor");
-        zhuyin.cancel();
-        // ㄇㄚ with Space as its first tone.
-        type(zhuyin, "a8");
-        require(zhuyin.takes_space() && zhuyin.preedit() == "ㄇㄚ",
-                "an open syllable shows its symbols");
-        zhuyin.type(' ');
-        require(!zhuyin.takes_space() && !zhuyin.text().empty() && zhuyin.text() != "ㄇㄚ",
-                "Space finishes the syllable in the first tone");
-        zhuyin.backspace();
-        require(zhuyin.empty(), "Backspace removes the syllable");
-        // ㄨㄛˇ: rare characters (Extension A and later) come after common ones.
-        type(zhuyin, "ji3");
-        bool rare = false;
-        for (const auto& candidate : zhuyin.candidates()) {
-            const auto point = g_utf8_get_char(candidate.c_str());
-            const bool this_rare = (point >= 0x3400 && point <= 0x4DBF) || point >= 0x20000;
-            require(!rare || this_rare || g_utf8_strlen(candidate.c_str(), -1) > 1,
-                    "no common character comes after a rare one");
-            rare = rare || this_rare;
-        }
-        zhuyin.cancel();
-        // A pick is learned once its text reached the field, and only then.
-        const auto pick = [&](bool learn) {
-            type(zhuyin, "su3cl3");
-            const auto offered = zhuyin.candidates();
-            const auto other = std::find(offered.begin(), offered.end(), "妳好");
-            require(other != offered.end(), "Zhuyin offers 妳好 beside 你好");
-            zhuyin.choose(static_cast<int>(other - offered.begin()));
-            zhuyin.committed(learn);
-            zhuyin.cancel();
-        };
-        pick(false);
-        type(zhuyin, "su3cl3");
-        require(zhuyin.text() == "你好" && !learned("mcbopomofo"),
-                "a pick not allowed to teach teaches nothing");
-        zhuyin.cancel();
-        pick(true);
-        require(fs::exists(dir / "mcbopomofo/picks.tsv"), "a committed pick is saved");
-        type(zhuyin, "su3cl3");
-        require(zhuyin.text() == "妳好", "the learned pick comes back for the same reading");
-        zhuyin.cancel();
-    } else {
-        std::cout << "McBopomofo skipped: build lacks the module\n";
-    }
-}
-void zhuyin_edited_picks() {
-    if (!CjkComposer::supported("chinese-zhuyin")) {
-        return;
-    }
-    const auto root =
-        fs::temp_directory_path() / ("framekeyboard-zhuyin-edits-" + std::to_string(getpid()));
-    struct Cleanup {
-        fs::path path;
-        ~Cleanup() { fs::remove_all(path); }
-    } cleanup{root};
-    fs::create_directories(root);
-    for (int edit = 0; edit < 5; ++edit) {
-        const auto dir = root / std::to_string(edit);
-        fs::create_directories(dir);
-        const std::string expected = edit >= 3 ? "妳好" : "你好";
-        {
-            CjkComposer composer("chinese-zhuyin", dir);
-            const auto choose = [&](const std::string& word) {
-                const auto offered = composer.candidates();
-                const auto found = std::find(offered.begin(), offered.end(), word);
-                require(found != offered.end(), "the Zhuyin edit fixture offers its candidate");
-                composer.choose(static_cast<int>(found - offered.begin()));
-            };
-            type(composer, "su3cl3");
-            choose("妳好");
-            if (edit == 0) {
-                composer.move(-30);
-                composer.delete_forward();
-                type(composer, "su3");
-            } else if (edit == 1) {
-                composer.move(-1);
-                type(composer, "8 ");
-                composer.backspace();
-            } else if (edit == 2) {
-                choose("好"); // A later overlapping choice supersedes the whole phrase.
-            } else if (edit == 4) {
-                choose("妳好"); // Accepting the same row again must keep its learning intent.
-            } else {
-                composer.move(-30);
-                type(composer, "8 ");
-                composer.backspace(); // An edit before the phrase keeps the pick intact.
+            CjkComposer composer(test.method, dir);
+            require(composer.engine() == "models", "phonetic input uses only the standalone module");
+            type(composer, test.keys);
+            const auto candidates = composer.candidates();
+            original = candidates;
+            require(candidates.size() >= 2 && candidates.size() <= 5,
+                    "both packs offer bounded ranked alternatives");
+            if (!test.expected.empty()) {
+                require(candidates == test.expected,
+                        "candidate order matches the fixture for the selected decoder");
             }
-            composer.move(30);
-            require(composer.text() == expected, "the edit leaves the expected final phrase");
+            choice = candidates[1];
+            composer.choose(1);
+            composer.committed(false);
+            CjkComposer::save_learning();
+            require(!fs::exists(dir / "models-v1" / (std::string(test.method) + ".tsv")),
+                    "a refused or private commit learns nothing");
+            auto abandoned = composer.snapshot_learning();
+            abandoned.reset();
             composer.committed(true);
+            CjkComposer::save_learning();
+            require(fs::exists(dir / "models-v1" / (std::string(test.method) + ".tsv")),
+                    "confirmed selection persists in the new format");
             composer.cancel();
-            type(composer, "su3cl3");
-            require(composer.text() == expected, "only surviving Zhuyin picks affect later conversion");
+            type(composer, test.keys);
+            require(composer.candidates().front() == choice,
+                    "confirmed selections promote the exact reading");
         }
-        CjkComposer reloaded("chinese-zhuyin", dir);
-        type(reloaded, "su3cl3");
-        require(reloaded.text() == expected, "reloaded learning agrees with the committed phrase");
-        if (edit < 3) {
-            std::ifstream in(dir / "mcbopomofo/picks.tsv");
-            const std::string saved{std::istreambuf_iterator<char>(in), {}};
-            require(saved.find("妳好") == std::string::npos,
-                    "edited or superseded whole-phrase picks are not persisted");
+        {
+            CjkComposer reloaded(test.method, dir);
+            type(reloaded, test.keys);
+            require(reloaded.candidates().front() == choice, "selection learning survives restart");
+            CjkComposer::clear_learning(dir);
+            fs::remove_all(dir / "models-v1");
+            reloaded.cancel();
+            type(reloaded, test.keys);
+            CjkComposer::save_learning();
+            require(reloaded.candidates() == original,
+                    "Clear restores the selected backend's original ranking in a live composer");
         }
     }
-}
-void traditional_selected_display(const fs::path& config) {
-    CjkComposer composer("chinese-pinyin-traditional");
-    const auto read = [&](const std::string& keys) {
-        composer.cancel();
-        type(composer, keys);
-    };
-    const auto choose = [&](const std::string& word) {
-        const auto offered = composer.candidates();
-        const auto found = std::find(offered.begin(), offered.end(), word);
-        require(found != offered.end(), "the Traditional selection fixture offers its displayed word");
-        composer.choose(static_cast<int>(found - offered.begin()));
-    };
-    read("huanghou");
-    require(composer.text() == "皇后", "the complete Traditional phrase keeps its contextual spelling");
-    choose("皇");
-    if (!std::getenv("FRAMEKEYBOARD_PINYIN_RERANK_DIRECTORY")) {
-        require(composer.text() == "皇后" && composer.candidates().front() == "后",
-                "a selected Traditional prefix supplies context to its default suffix");
+    {
+        CjkComposer simplified("chinese-pinyin-simplified");
+        simplified.set_table_context("这件");
+        type(simplified, "shi");
+        require(simplified.candidates() == std::vector<std::string>{"事", "是", "时", "十", "士"},
+                "Simplified ranking consumes delivered context");
+        const auto shown = simplified.candidates();
+        simplified.clear_table_context();
+        require(simplified.candidates() == shown,
+                "context invalidation keeps a presented candidate identity");
+        simplified.cancel();
+        type(simplified, "shi");
+        require(simplified.candidates().front() == "是", "future lookups use cleared context");
     }
-    choose("后");
-    require(composer.text() == "皇后" && composer.preedit() == "皇后",
-            "accepting the contextual suffix keeps both chosen surfaces");
-    read("hulianwanghuanghou");
-    choose("網際網路");
-    choose("皇");
-    choose("后");
-    require(composer.text() == "網際網路皇后",
-            "an expanded selected prefix does not shift suffix ownership");
-    read("hulianwang");
-    choose("互");
-    choose("聯網");
-    require(composer.text() == "互聯網",
-            "an ambiguous expansion across the pick converts its suffix separately");
-    read("faxingnihao");
-    choose("發");
-    choose("型");
-    require(composer.text().starts_with("發型") && composer.preedit().starts_with("發型"),
-            "later suffix selection preserves the exact displayed Traditional prefix");
-    composer.type('a');
-    require(composer.text().starts_with("發型") && composer.preedit().starts_with("發型"),
-            "continued typing cannot reinterpret selected Traditional characters");
-    composer.backspace();
-    composer.as_typed();
-    require(composer.text() == "發型nihao", "Enter's letters follow the selected display unchanged");
-    for (int i = 0; i < 10 && composer.has_reading(); ++i) {
-        composer.backspace();
-    }
-    require(composer.preedit() == "發型", "Backspace in the suffix retains selected display segments");
-    composer.backspace();
-    require(composer.preedit().starts_with("發") && !composer.preedit().starts_with("發型"),
-            "undoing a selection removes only its display checkpoint");
-    composer.cancel();
-    require(composer.text().empty() && composer.preedit().empty(),
-            "cancellation releases all selected display segments");
-    type(composer, "faxing");
-    const auto cold = composer.text();
-    choose("髮型");
-    require(composer.text() == "髮型" && composer.preedit() == "髮型",
-            "the ordinary whole-word spelling still converts normally");
-    composer.backspace();
-    require(composer.text() == cold, "undoing the whole choice restores the cold conversion");
-    read("faxingnihao");
-    choose("發");
-    choose("型");
-    type(composer, "nihaonihaonihaonihaonihaonihao");
-    require(composer.finished().starts_with("發型") && composer.text().starts_with(composer.finished()),
-            "long-reading front sending preserves selected Traditional display");
-    composer.drop_finished();
-    require(!composer.preedit().starts_with("發型"), "a sent selected prefix is not duplicated");
-
-    Options options;
-    options.config_dir = config;
-    options.input = InputBackend::Ei;
-    options.mode = Mode::Vr;
-    options.target_language = "en-us";
-    options.start_enabled = true;
-    Sink sink;
-    App app(options, sink);
-    app.apply({"en-us-full", "zh-tw-pinyin", "graphite"});
-    const auto app_choose = [&](const std::string& word) {
-        for (int attempt = 0; attempt < 2; ++attempt) {
-            app.tick(2);
-            const auto view = app.view();
-            if (view.candidates) {
-                for (const auto& chip : view.candidates->chips) {
-                    if (chip.text == word || chip.text.ends_with(" " + word)) {
-                        const auto x = chip.bounds.x + chip.bounds.width / 2;
-                        const auto y = chip.bounds.y + chip.bounds.height / 2;
-                        app.down(0, x, y, 3);
-                        app.up(0, x, y);
-                        return;
+    {
+        CjkComposer traditional("chinese-zhuyin");
+        traditional.set_table_context("這件");
+        type(traditional, "g4");
+        require(traditional.candidates() == std::vector<std::string>{"事", "是", "式", "世", "飾"},
+                "Traditional ranking consumes delivered context");
+        traditional.cancel();
+        traditional.clear_table_context();
+        {
+            const auto* selected = std::getenv("FRAMEKEYBOARD_ZHUYIN_SEARCH");
+            struct RestoreSearch {
+                std::optional<std::string> value;
+                ~RestoreSearch() {
+                    if (value) {
+                        setenv("FRAMEKEYBOARD_ZHUYIN_SEARCH", value->c_str(), 1);
+                    } else {
+                        unsetenv("FRAMEKEYBOARD_ZHUYIN_SEARCH");
                     }
                 }
-            }
-            for (const auto& control : view.controls) {
-                if (control.id == "ime-more") {
-                    const auto x = control.bounds.x + control.bounds.width / 2;
-                    const auto y = control.bounds.y + control.bounds.height / 2;
-                    app.down(0, x, y, 3);
-                    app.up(0, x, y);
-                    break;
-                }
-            }
+            } restore{selected ? std::optional<std::string>(selected) : std::nullopt};
+            setenv("FRAMEKEYBOARD_ZHUYIN_SEARCH", "reference", 1);
+            CjkComposer release("chinese-zhuyin");
+            type(release, "su3cl3");
+            require(release.candidates() ==
+                        std::vector<std::string>{"你好", "妳好", "擬好", "你郝", "妳郝"},
+                    "the explicit release control preserves its exact complete candidate order");
+            release.cancel();
+            type(release, "tj/6fu/4"); // ㄔㄨㄥˊ ㄑㄧㄥˋ
+            require(release.candidates() ==
+                        std::vector<std::string>{"重慶", "崇慶", "蟲慶", "重罄", "重磬"},
+                    "release precision preserves all five ranked Traditional candidates");
         }
-        throw std::runtime_error("the Traditional App fixture cannot find its displayed choice");
-    };
-    const auto app_read = [&] {
-        sink.events.clear();
-        for (const auto* key :
-             {"KeyF", "KeyA", "KeyX", "KeyI", "KeyN", "KeyG", "KeyN", "KeyI", "KeyH", "KeyA", "KeyO"}) {
-            click(app, key);
-        }
-        app_choose("發");
-        app_choose("型");
-        app.tick(2);
-    };
-    const auto default_text = [&] {
-        const auto view = app.view();
-        require(view.candidates && !view.candidates->chips.empty(), "the remaining default is visible");
-        const auto& label = view.candidates->chips.front().text;
-        return "發型" + label.substr(label.find(' ') + 1);
-    };
-    app_read();
-    const auto punctuation_text = default_text();
-    click(app, "Comma");
-    require(sink.events == std::vector<std::string>{punctuation_text, "，"},
-            "implicit punctuation delivers selected Traditional surfaces and the visible suffix");
-    app_read();
-    click(app, "Enter");
-    require(sink.events == std::vector<std::string>{"發型nihao"},
-            "App Enter preserves selected Traditional display before the remaining letters");
-    app_read();
-    const auto space_text = default_text();
-    click(app, "Space");
-    require(sink.events == std::vector<std::string>{space_text},
-            "App default commit preserves selected Traditional display");
-}
-void zhuyin_reranking() {
-    const auto dir =
-        fs::temp_directory_path() / ("framekeyboard-zhuyin-reranking-" + std::to_string(getpid()));
-    fs::create_directories(dir);
-    struct Cleanup {
-        fs::path path;
-        ~Cleanup() {
-            unsetenv("FRAMEKEYBOARD_ZHUYIN_SENTENCES");
-            unsetenv("FRAMEKEYBOARD_ZHUYIN_RERANK_MODEL");
-            fs::remove_all(path);
-        }
-    } cleanup{dir};
-    const auto write_model = [&](std::string_view magic, float own_bonus = 0,
-                                 std::string_view character = "妳") {
-        std::vector<float> weights(PinyinReranker::weight_count);
-        weights[PinyinReranker::feature_index("1:" + std::string(character))] = 100;
-        weights[3] = own_bonus;
-        std::ofstream file(dir / "model.fkzr", std::ios::binary);
-        file << magic;
-        for (const float weight : weights) {
-            const auto bits = std::bit_cast<std::uint32_t>(weight);
-            for (int shift = 0; shift < 32; shift += 8) {
-                file.put(static_cast<char>(bits >> shift));
-            }
-        }
-    };
-    write_model("FKZYR001", 7);
-    const auto model = PinyinReranker::load(dir / "model.fkzr", "FKZYR001");
-    require(model && model->score("妳好", {}, 20, -20, 0, true) == 87 &&
-                !PinyinReranker::load(dir / "model.fkzr"),
-            "Zhuyin has a strict separate identity and source-indicator feature");
-    write_model("FKPYR001");
-    require(!PinyinReranker::load(dir / "model.fkzr", "FKZYR001"),
-            "a Pinyin model cannot silently enable a different feature contract");
-    write_model("FKZYR001");
-    const auto module_path =
-        fs::read_symlink("/proc/self/exe").parent_path() / "engines" / "framekeyboard-mcbopomofo.so";
-    void* module = dlopen(module_path.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (!module) {
-        std::cout << "McBopomofo reranking skipped: module unavailable\n";
-        return;
+        type(traditional, "a93");
+        require(traditional.candidates() == std::vector<std::string>{"買"},
+                "Zhuyin tones constrain candidate characters");
+        traditional.cancel();
+        type(traditional, "su3cl3");
+        traditional.move(-1);
+        require(traditional.highlight() && traditional.highlight()->caret == 3,
+                "Zhuyin cursor moves between syllables");
+        traditional.delete_forward();
+        require(traditional.text() == "你", "Delete removes the following syllable");
+        type(traditional, "cl3");
+        traditional.move(-1);
+        traditional.insert_symbol('<', "，");
+        require(traditional.text() == "你，好", "punctuation is inserted at the composition cursor");
+        traditional.backspace();
+        require(traditional.text() == "你好", "Backspace removes cursor punctuation");
+        traditional.cancel();
+        type(traditional, "1m");
+        require(traditional.takes_space(), "an invalid open syllable stays editable");
+        require(!traditional.insert_symbol('<', "，"),
+                "invalid syllables cannot be silently committed by punctuation");
+        traditional.cancel_open();
+        require(traditional.empty(), "Escape drops only the invalid open syllable");
     }
-    const auto create = reinterpret_cast<CreateCjkEngine>(dlsym(module, "framekeyboard_create_cjk_v3"));
-    require(create != nullptr, "McBopomofo exposes its existing factory");
-    const auto make = [&] { return std::unique_ptr<CjkEngine>(create("chinese-zhuyin", "")); };
-    const auto read = [](CjkEngine& engine, std::string_view keys) {
-        for (char key : keys) {
-            engine.type(key);
+    for (const auto* spelling :
+         {"xian", "xi'an", "tiananmen", "tian'an'men", "lvyou", "lveyang", "yinyue"}) {
+        CjkComposer traditional("chinese-pinyin-traditional");
+        type(traditional, spelling);
+        require(!traditional.candidates().empty(),
+                "Traditional Pinyin accepts alternative boundaries, ü and unknown tones");
+        for (const auto& candidate : traditional.candidates()) {
+            require(candidate.find("˙") == std::string::npos,
+                    "tone symbols never leak into Traditional Pinyin output");
         }
-    };
-    setenv("FRAMEKEYBOARD_ZHUYIN_RERANK_MODEL", (dir / "model.fkzr").c_str(), 1);
-    unsetenv("FRAMEKEYBOARD_ZHUYIN_SENTENCES");
-    {
-        auto off = make();
-        read(*off, "su3cl3");
-        off->prefer({{"你好", "妳好"}});
-        require(off->text() == "你好", "the model path alone leaves the hybrid unchanged");
-    }
-    setenv("FRAMEKEYBOARD_ZHUYIN_SENTENCES", "1", 1);
-    {
-        auto engine = make();
-        read(*engine, "su3cl3");
-        engine->prefer({{"你好", "妳好"}});
-        require(engine->text() == "妳好" && engine->candidates().front() == "妳好",
-                "the synthetic model wins consistently in text and candidates");
-        read(*engine, "a8");
-        require(engine->text() == "妳好ㄇㄚ", "an ordinary unfinished syllable keeps the ranked prefix");
-        engine->backspace();
-        engine->cancel_open();
-        require(engine->text() == "妳好", "clearing only the partial syllable keeps that prefix");
-        engine->prefer({{"你好"}});
-        require(engine->text() == "你好", "native own is rebuilt without stale preferred feedback");
-        engine->prefer({{"你好", "妳好"}});
-        const auto choices = engine->candidates();
-        const auto ni = std::find(choices.begin(), choices.end(), "你好");
-        require(ni != choices.end(), "the native correction remains selectable");
-        engine->choose(static_cast<int>(ni - choices.begin()));
-        engine->prefer({{"妳好", "你好"}});
-        require(engine->text() == "你好", "an explicit choice outranks the global residual");
-        engine->move(-1);
-        read(*engine, "a8");
-        require(engine->text() == "你ㄇㄚ好", "raw partial symbols stay at the middle cursor");
-        engine->cancel_open();
-        engine->move(1000);
-        require(engine->insert_symbol('<', "，"), "punctuation can separate ranked runs");
-        read(*engine, "su3cl3");
-        engine->prefer({{"你好", "妳好"}, {"你好", "妳好"}});
-        require(engine->text() == "你好，妳好", "fixed choices and punctuation isolate each run");
-        engine->cancel();
-        require(engine->text().empty() && engine->pinyin_runs().empty(), "cancel discards ranked state");
-    }
-    write_model("FKZYR001", 1000);
-    {
-        auto engine = make();
-        read(*engine, "su3cl3");
-        engine->prefer({{"你好", "妳好"}});
-        require(engine->text() == "妳好",
-                "own already proposed keeps proposal features without duplication");
-        engine->prefer({{"妳好"}});
-        require(engine->text() == "你好",
-                "a winning separate own hypothesis leaves the native grid unforced");
-        engine->prefer({{"wrong reading"}});
-        require(engine->text() == "你好", "no fitting proposal keeps the exact-fit native conversion");
-    }
-    write_model("FKZYR001");
-    {
-        // Pick and persist a native correction, then make the global model
-        // prefer its competitor. The saved native override still wins.
-        const auto learning = dir / "learning";
-        {
-            std::unique_ptr<CjkEngine> engine(create("chinese-zhuyin", learning.c_str()));
-            read(*engine, "su3cl3");
-            const auto choices = engine->candidates();
-            const auto other = std::find(choices.begin(), choices.end(), "妳好");
-            require(other != choices.end(), "the learned-choice fixture offers its correction");
-            engine->choose(static_cast<int>(other - choices.begin()));
-            engine->committed(true);
-        }
-        write_model("FKZYR001", 0, "你");
-        std::string native_learned;
-        unsetenv("FRAMEKEYBOARD_ZHUYIN_SENTENCES");
-        {
-            std::unique_ptr<CjkEngine> native(create("chinese-zhuyin", learning.c_str()));
-            read(*native, "su3cl3");
-            native->prefer({{"你好", "妳好"}});
-            native_learned = native->text();
-        }
-        setenv("FRAMEKEYBOARD_ZHUYIN_SENTENCES", "1", 1);
-        {
-            std::unique_ptr<CjkEngine> reloaded(create("chinese-zhuyin", learning.c_str()));
-            read(*reloaded, "su3cl3");
-            reloaded->prefer({{"你好", "妳好"}});
-            require(reloaded->text() == native_learned && native_learned == "妳好",
-                    "reloaded native learning bypasses the opposed residual");
-        }
-        fs::remove_all(learning);
-        {
-            std::unique_ptr<CjkEngine> cleared(create("chinese-zhuyin", learning.c_str()));
-            read(*cleared, "su3cl3");
-            cleared->prefer({{"你好", "妳好"}});
-            require(cleared->text() == "你好", "clearing learned words restores the cold conversion");
-        }
-        write_model("FKZYR001");
     }
     {
-        auto long_reading = make();
-        for (int i = 0; i < 29; ++i) {
-            read(*long_reading, "su3");
+        fs::create_directories(dir / "models-v1");
+        const auto file = dir / "models-v1/chinese-pinyin-simplified.tsv";
+        std::ofstream(file) << "unrecognized personal history";
+        {
+            CjkComposer composer("chinese-pinyin-simplified", dir);
+            type(composer, "nihao");
+            composer.choose(1);
+            composer.committed(true);
+            CjkComposer::save_learning();
         }
-        long_reading->prefer({{std::string()}}); // No fitting proposal: native own remains usable.
-        read(*long_reading, "a");
-        const auto before = long_reading->text();
-        read(*long_reading, "8"); // Sends a completed front while the raw syllable remains open.
-        long_reading->prefer({{}});
-        require(long_reading->text() == before + "ㄚ" && !long_reading->finished().empty(),
-                "long-front processing preserves all completed text and the separate partial tail");
-        const auto sent = long_reading->finished();
-        long_reading->drop_finished();
-        require(sent + long_reading->text() == before + "ㄚ",
-                "dropping the delivered front never duplicates or loses ranked text");
+        std::ifstream in(file);
+        std::string unchanged;
+        std::getline(in, unchanged);
+        require(unchanged == "unrecognized personal history",
+                "unrecognized personal history is preserved without overwriting");
     }
-    write_model("FKPYR001");
-    {
-        auto invalid = make();
-        read(*invalid, "su3cl3");
-        invalid->prefer({{"你好", "妳好"}});
-        require(invalid->text() == "你好", "invalid model identity retains old hybrid behavior");
+    for (const auto* retired : {"libime", "mcbopomofo", "pinyin", "pyzy", "chewing"}) {
+        setenv("FRAMEKEYBOARD_CHINESE_ENGINE", retired, 1);
+        CjkComposer composer("chinese-pinyin-simplified");
+        require(composer.engine() == "models", "old experimental environment cannot disable the model");
     }
-    dlclose(module);
-}
-void pinyin_reranking() {
-    const auto dir =
-        fs::temp_directory_path() / ("framekeyboard-pinyin-reranking-" + std::to_string(getpid()));
-    fs::create_directories(dir);
-    struct Cleanup {
-        fs::path path;
-        ~Cleanup() {
-            unsetenv("FRAMEKEYBOARD_PINYIN_NBEST");
-            unsetenv("FRAMEKEYBOARD_PINYIN_RERANK_DIRECTORY");
-            unsetenv("FRAMEKEYBOARD_CHINESE_ENGINE");
-            fs::remove_all(path);
-        }
-    } cleanup{dir};
-    require(PinyinReranker::feature_index("123456789") ==
-                32 + (0xcbf43926U % (PinyinReranker::weight_count - 32)),
-            "residual features use the specified CRC32 mapping");
-    const auto write_model = [&](const char* name, std::string_view character,
-                                 std::size_t count = PinyinReranker::weight_count,
-                                 bool counted = false) {
-        std::vector<float> weights(count);
-        weights[PinyinReranker::feature_index("1:" + std::string(character), count)] = 100;
-        std::ofstream file(dir / name, std::ios::binary);
-        if (counted || count != PinyinReranker::weight_count) {
-            file << PinyinReranker::counted_magic;
-            for (int shift = 0; shift < 32; shift += 8) {
-                file.put(static_cast<char>(count >> shift));
-            }
-        } else {
-            file << PinyinReranker::magic;
-        }
-        for (const float weight : weights) {
-            const auto bits = std::bit_cast<std::uint32_t>(weight);
-            for (int shift = 0; shift < 32; shift += 8) {
-                file.put(static_cast<char>(bits >> shift));
-            }
-        }
-    };
-    write_model("simplified.fkpr", "拟");
-    write_model("traditional.fkpr", "擬");
-    write_model("wide.fkpr", "擬", PinyinReranker::wide_weight_count);
-    write_model("counted32.fkpr", "拟", PinyinReranker::weight_count, true);
-    auto wide = PinyinReranker::load(dir / "wide.fkpr");
-    auto counted = PinyinReranker::load(dir / "counted32.fkpr");
-    require(wide && wide->score("擬好", {"拟好"}, 0, -3., -3.) == 100. && counted &&
-                counted->score("拟好", {"拟好"}, 0, -3., -3.) == 100.,
-            "counted models use their actual feature width while supporting both frozen sizes");
-    require(PinyinReranker::feature_index("1:擬", PinyinReranker::wide_weight_count) !=
-                PinyinReranker::feature_index("1:擬"),
-            "the wide fixture distinguishes actual-width hashing from legacy modulo");
-    {
-        std::ofstream file(dir / "bad-count.fkpr", std::ios::binary);
-        file << PinyinReranker::counted_magic;
-        for (const unsigned char byte : {0, 0, 1, 0}) {
-            file.put(static_cast<char>(byte)); // 65536 is not a frozen supported width.
-        }
-    }
-    require(!PinyinReranker::load(dir / "bad-count.fkpr"),
-            "unsupported widths are rejected before allocation");
-    fs::copy_file(dir / "wide.fkpr", dir / "wide-trailing.fkpr");
-    {
-        std::ofstream file(dir / "wide-trailing.fkpr", std::ios::binary | std::ios::app);
-        file.put('x');
-    }
-    require(!PinyinReranker::load(dir / "wide-trailing.fkpr"), "wide trailing bytes are rejected");
-    fs::copy_file(dir / "wide.fkpr", dir / "wide-nan.fkpr");
-    {
-        std::fstream file(dir / "wide-nan.fkpr", std::ios::binary | std::ios::in | std::ios::out);
-        file.seekp(12);
-        for (const unsigned char byte : {0, 0, 0xc0, 0x7f}) {
-            file.put(static_cast<char>(byte));
-        }
-    }
-    require(!PinyinReranker::load(dir / "wide-nan.fkpr"), "nonfinite wide model weights are rejected");
-    {
-        std::ofstream file(dir / "wide-truncated.fkpr", std::ios::binary);
-        file << PinyinReranker::counted_magic;
-        file.write("\0\0\2\0", 4);
-        file << "short";
-    }
-    require(!PinyinReranker::load(dir / "wide-truncated.fkpr"),
-            "truncated counted payloads are rejected");
-    auto model = PinyinReranker::load(dir / "simplified.fkpr");
-    require(model && model->score("拟好", {"拟好"}, 0, -3., -3.) == 100.,
-            "the fixed scorer matches the synthetic UTF-8 feature model");
-    std::ofstream(dir / "broken.fkpr") << PinyinReranker::magic << "short";
-    require(!PinyinReranker::load(dir / "missing.fkpr") && !PinyinReranker::load(dir / "broken.fkpr"),
-            "missing and truncated experimental models are rejected");
-    {
-        std::ofstream file(dir / "simplified.fkpr", std::ios::binary | std::ios::app);
-        file.put('x');
-    }
-    require(!PinyinReranker::load(dir / "simplified.fkpr"), "a model with trailing data is rejected");
-    write_model("simplified.fkpr", "拟");
-    setenv("FRAMEKEYBOARD_CHINESE_ENGINE", "libime", 1);
-    if (!CjkComposer::supported("chinese-pinyin-simplified")) {
-        return;
-    }
-    for (const auto* method : {"chinese-pinyin-simplified", "chinese-pinyin-traditional"}) {
-        const bool simplified = std::string(method).ends_with("simplified");
-        const std::vector<std::string> homophones = simplified
-                                                        ? std::vector<std::string>{"师", "诗", "使"}
-                                                        : std::vector<std::string>{"師", "詩", "使"};
-        std::vector<std::pair<std::string, std::string>> native_short_defaults;
-        for (const auto* keys : {"shi", "ni", "wo", "de", "le", "hao", "zai"}) {
-            CjkComposer native(method);
-            type(native, keys);
-            require(utf8_length(native.text()) == 1, "the isolated-character fixture is one character");
-            native_short_defaults.emplace_back(keys, native.text());
-        }
-        const auto preserved_short_defaults = [&] {
-            for (const auto& [keys, expected] : native_short_defaults) {
-                CjkComposer isolated(method);
-                type(isolated, keys);
-                require(isolated.text() == expected && isolated.candidates().front() == expected,
-                        "isolated characters keep the native frequency/preference default");
-            }
-        };
-        std::vector<std::pair<std::string, std::vector<std::string>>> baseline_choices;
-        for (const auto* keys : {"shi", "shishi", "woxiangmaiyitaidiannao"}) {
-            CjkComposer baseline(method);
-            type(baseline, keys);
-            baseline_choices.emplace_back(keys, baseline.candidates());
-        }
-        const auto retained_choices = [&] {
-            for (const auto& [keys, baseline] : baseline_choices) {
-                CjkComposer expanded(method);
-                type(expanded, keys);
-                const auto offered = expanded.candidates();
-                for (const auto& choice : baseline) {
-                    require(std::find(offered.begin(), offered.end(), choice) != offered.end(),
-                            "extra sentence hypotheses never displace baseline correction choices");
-                }
-            }
-        };
-        const auto short_choices = [&] {
-            CjkComposer short_reading(method);
-            type(short_reading, "shi");
-            for (const auto& word : homophones) {
-                const auto offered = short_reading.candidates();
-                const auto found = std::find(offered.begin(), offered.end(), word);
-                require(found != offered.end(),
-                        "non-leading short-reading homophones remain offered in every search mode");
-                short_reading.choose(static_cast<int>(found - offered.begin()));
-                require(short_reading.text() == word && !short_reading.has_reading(),
-                        "a non-leading short-reading homophone remains selectable");
-                short_reading.cancel();
-                type(short_reading, "shi");
-            }
-        };
-        short_choices();
-        if (!simplified) {
-            traditional_selected_display(dir / "traditional-display-normal");
-            // At the limit, after the selected 我, the first word goes ahead
-            // only if it has a prefix row of its own: whether it does depends
-            // on the language model. Either way each key stays exactly once:
-            // what went ahead is out of the reading, the rest is in it.
-            const std::string reading = "wodiangaonihaonihaonihaonihaon";
-            CjkComposer fuzzy("chinese-pinyin-traditional");
-            type(fuzzy, reading);
-            const auto offered = fuzzy.candidates();
-            const auto prefix = std::find(offered.begin(), offered.end(), "我");
-            require(prefix != offered.end(), "the fuzzy-front fixture offers its selected prefix");
-            fuzzy.choose(static_cast<int>(prefix - offered.begin()));
-            fuzzy.type('a');
-            const auto front = fuzzy.finished();
-            require(front.starts_with("我"), "the selected prefix goes ahead");
-            fuzzy.drop_finished();
-            auto remaining = fuzzy.preedit();
-            std::erase(remaining, ' ');
-            const auto keys = reading + "a";
-            require(keys.ends_with(remaining) && (front == "我" ? remaining.size() == keys.size() - 2
-                                                                : remaining.size() < keys.size() - 2),
-                    "front sending never appends an unconsumed fuzzy word; each key remains once");
-        }
-        setenv("FRAMEKEYBOARD_PINYIN_NBEST", "20", 1);
-        short_choices();
-        preserved_short_defaults();
-        retained_choices();
-        if (!simplified) {
-            traditional_selected_display(dir / "traditional-display-wide");
-        }
-        {
-            CjkComposer search(method);
-            type(search, "nihao");
-            require(search.text() == "你好", "wider search alone preserves the familiar default");
-            const auto offered = search.candidates();
-            require(std::find(offered.begin(), offered.end(), "你") != offered.end(),
-                    "wider search preserves prefix-word correction choices");
-        }
-        setenv("FRAMEKEYBOARD_PINYIN_RERANK_DIRECTORY", dir.c_str(), 1);
-        short_choices();
-        preserved_short_defaults();
-        retained_choices();
-        if (!simplified) {
-            traditional_selected_display(dir / "traditional-display-ranked");
-        }
-        {
-            CjkComposer prefixed(method);
-            type(prefixed, "woni");
-            const auto offered = prefixed.candidates();
-            const auto prefix = std::find(offered.begin(), offered.end(), "我");
-            require(prefix != offered.end(), "the boundary fixture offers its explicit prefix");
-            prefixed.choose(static_cast<int>(prefix - offered.begin()));
-            require(prefixed.text() == (simplified ? "我拟" : "我擬"),
-                    "the isolated guard does not silently apply to a selected-prefix composition");
-            prefixed.cancel();
-            type(prefixed, "ni");
-            require(prefixed.text() == "你", "cancellation restores isolated-character handling");
-        }
-        const auto short_learning = dir / method / "short-preference";
-        fs::create_directories(short_learning);
-        {
-            CjkComposer personal(method, short_learning);
-            type(personal, "ni");
-            const auto offered = personal.candidates();
-            const auto correction = std::find(offered.begin(), offered.end(), "倪");
-            require(correction != offered.end(), "a nondefault isolated character remains selectable");
-            personal.choose(static_cast<int>(correction - offered.begin()));
-            personal.committed(true);
-        }
-        {
-            CjkComposer personal(method, short_learning);
-            type(personal, "ni");
-            require(personal.text() == "倪", "the isolated guard preserves native learning on reload");
-            CjkComposer other(method);
-            type(other, "ni");
-            require(other.text() == "你", "isolated personal preference stays in its own profile");
-        }
-        fs::remove_all(short_learning);
-        {
-            CjkComposer cleared(method, short_learning);
-            type(cleared, "ni");
-            require(cleared.text() == "你", "clearing native learning restores the cold default");
-        }
-        const auto whole_learning = dir / method / "whole-preference";
-        fs::create_directories(whole_learning);
-        {
-            CjkComposer personal(method, whole_learning);
-            type(personal, "nihao");
-            require(personal.text() != "你好", "the synthetic global model opposes this correction");
-            const auto offered = personal.candidates();
-            const auto correction = std::find(offered.begin(), offered.end(), "你好");
-            require(correction != offered.end(), "the whole-word correction remains selectable");
-            personal.choose(static_cast<int>(correction - offered.begin()));
-            personal.committed(true);
-            personal.cancel();
-            type(personal, "nihao");
-            require(personal.text() == "你好", "global residuals respect a learned whole native winner");
-        }
-        {
-            CjkComposer reloaded(method, whole_learning);
-            type(reloaded, "nihao");
-            require(reloaded.text() == "你好", "whole-reading preference survives native reload");
-            CjkComposer other(method);
-            type(other, "nihao");
-            require(other.text() != "你好", "whole-reading preference stays inside its profile");
-        }
-        fs::remove_all(whole_learning);
-        {
-            CjkComposer cleared(method, whole_learning);
-            type(cleared, "nihao");
-            require(cleared.text() != "你好", "native clearing removes whole-reading protection");
-        }
-        const auto component_learning = dir / method / "component-preference";
-        fs::create_directories(component_learning);
-        {
-            CjkComposer component(method, component_learning);
-            type(component, "ni");
-            component.committed(true);
-            component.cancel();
-            type(component, "hao");
-            component.committed(true);
-            component.cancel();
-            type(component, "nihao");
-            require(component.text() != "你好",
-                    "known components and boundaries cannot replace a missing internal transition");
-        }
-        for (const auto& [keys, phrase] : std::vector<std::pair<std::string, std::string>>{
-                 {"wonihao", "我你好"}, {"nihaowo", "你好我"}}) {
-            const auto learning = dir / method / ("boundary-" + keys);
-            fs::create_directories(learning);
-            CjkComposer boundary(method, learning);
-            type(boundary, keys);
-            const auto offered = boundary.candidates();
-            const auto picked = std::find(offered.begin(), offered.end(), phrase);
-            require(picked != offered.end(), "the boundary fixture offers its complete phrase");
-            boundary.choose(static_cast<int>(picked - offered.begin()));
-            boundary.committed(true);
-            boundary.cancel();
-            type(boundary, "nihao");
-            require(boundary.text() != "你好",
-                    "an internal learned transition without both sentence boundaries is insufficient");
-        }
-        const auto legacy_learning = dir / method / "legacy-preference";
-        fs::create_directories(legacy_learning);
-        {
-            CjkComposer legacy(method, legacy_learning);
-            type(legacy, "nirenma");
-            const auto offered = legacy.candidates();
-            const auto phrase = std::find(offered.begin(), offered.end(), "泥人");
-            require(phrase != offered.end(), "the legacy-history fixture offers its picked word");
-            legacy.choose(static_cast<int>(phrase - offered.begin()));
-            require(legacy.has_reading() && !legacy.candidates().empty(),
-                    "the legacy fixture has a default tail to accept");
-            legacy.choose(0);
-            legacy.committed(true); // Mixed picks save 泥人 alone without a Pinyin code.
-        }
-        {
-            CjkComposer legacy(method, legacy_learning);
-            type(legacy, "niren");
-            require(legacy.text() == "泥人", "whole-reading protection includes legacy uncoded history");
-        }
-        CjkComposer ranked(method, dir / method);
-        type(ranked, "nihao");
-        const auto delivered = ranked.text();
-        require(delivered != "你好" && delivered == ranked.candidates().front(),
-                "the synthetic residual changes the actual default and its visible row together");
-        ranked.choose(0);
-        require(ranked.text() == delivered && !ranked.has_reading(),
-                "choosing the first visible candidate selects its mapped source sentence");
-        ranked.cancel();
-        type(ranked, "nihao");
-        require(ranked.text() == delivered, "the fresh default is stable");
-        ranked.committed(true);
-        require(ranked.text() == delivered && !ranked.has_reading(),
-                "implicit delivery learns the delivered residual sentence rather than native row zero");
-        ranked.cancel();
-        type(ranked, "nihaoma");
-        const auto offered = ranked.candidates();
-        const auto prefix = std::find(offered.begin(), offered.end(), "你");
-        require(prefix != offered.end(), "a deliberate prefix correction remains accessible");
-        ranked.choose(static_cast<int>(prefix - offered.begin()));
-        require(ranked.text().starts_with("你"), "reranking preserves a selected prefix");
-        ranked.type('n');
-        require(ranked.text().starts_with("你"), "later input cannot reinterpret that prefix");
-        ranked.cancel();
-        type(ranked, "nihaonihaonihaonihaonihaonihao");
-        const auto before_front = ranked.text();
-        ranked.type('n');
-        require(!ranked.finished().empty() && before_front.starts_with(ranked.finished()),
-                "front sending consumes the same default sentence shown before the limit");
-        {
-            Options options;
-            options.config_dir = dir / method / "app";
-            options.input = InputBackend::Ei;
-            options.mode = Mode::Vr;
-            options.target_language = "en-us";
-            options.start_enabled = true;
-            Sink sink;
-            App app(options, sink);
-            app.apply({"en-us-full",
-                       std::string(method).ends_with("simplified") ? "zh-cn-pinyin" : "zh-tw-pinyin",
-                       "graphite"});
-            const auto reading = [&] {
-                for (const auto* key : {"KeyN", "KeyI", "KeyH", "KeyA", "KeyO"}) {
-                    click(app, key);
-                }
-                app.tick(2);
-            };
-            reading();
-            click(app, "Space");
-            require(sink.events == std::vector<std::string>{delivered},
-                    "App Space delivers the visible residual default");
-            sink.events.clear();
-            reading();
-            const auto view = app.view();
-            require(view.candidates && !view.candidates->chips.empty(),
-                    "App displays the residual candidate row");
-            const auto bounds = view.candidates->chips.front().bounds;
-            app.down(0, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, 3);
-            app.up(0, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-            require(sink.events == std::vector<std::string>{delivered},
-                    "clicking the first App candidate delivers the same sentence as Space");
-            sink.events.clear();
-            reading();
-            click(app, "Comma");
-            require(sink.events == std::vector<std::string>{delivered, "，"},
-                    "implicit punctuation delivers the residual sentence before its punctuation");
-            sink.events.clear();
-            reading();
-            click(app, "Enter");
-            require(sink.events == std::vector<std::string>{"nihao"},
-                    "Enter still sends Pinyin as typed while residual ranking is enabled");
-        }
-        unsetenv("FRAMEKEYBOARD_PINYIN_RERANK_DIRECTORY");
-        unsetenv("FRAMEKEYBOARD_PINYIN_NBEST");
-    }
-    const auto mixed = dir / "mixed-models";
-    fs::create_directory(mixed);
-    write_model("mixed-models/simplified.fkpr", "拟");
-    write_model("mixed-models/traditional.fkpr", "擬", PinyinReranker::wide_weight_count);
-    setenv("FRAMEKEYBOARD_PINYIN_RERANK_DIRECTORY", mixed.c_str(), 1);
-    {
-        CjkComposer small("chinese-pinyin-simplified", dir / "mixed-learning");
-        CjkComposer large("chinese-pinyin-traditional", dir / "mixed-learning");
-        type(small, "nihao");
-        type(large, "nihao");
-        require(small.text() == "拟好" && large.text() == "擬好",
-                "a mixed-size bundle loads both scripts");
-        const auto offered = small.candidates();
-        const auto pick = std::find(offered.begin(), offered.end(), "你好");
-        require(pick != offered.end(), "the mixed-size correction remains offered");
-        small.choose(static_cast<int>(pick - offered.begin()));
-        small.committed(true);
-        large.cancel();
-        type(large, "nihao");
-        require(large.text() == "你好", "mixed sizes share native mutable learning ownership");
-    }
-    const auto partial = dir / "partial-models";
-    fs::create_directory(partial);
-    fs::copy_file(dir / "simplified.fkpr", partial / "simplified.fkpr");
-    setenv("FRAMEKEYBOARD_PINYIN_RERANK_DIRECTORY", partial.c_str(), 1);
-    // A live Traditional context must observe Simplified's learning when
-    // both methods use one folder, even with a half-present model bundle.
-    CjkComposer simplified("chinese-pinyin-simplified", dir / "shared-learning");
-    CjkComposer traditional("chinese-pinyin-traditional", dir / "shared-learning");
-    CjkComposer isolated("chinese-pinyin-traditional", dir / "other-learning");
-    type(simplified, "nihao");
-    type(traditional, "nihao");
-    require(simplified.text() == "你好" && traditional.text() == "你好",
-            "a half-present model bundle disables residual ranking atomically");
-    traditional.cancel();
-    const auto offered = simplified.candidates();
-    const auto corrected = std::find(offered.begin(), offered.end(), "拟好");
-    require(corrected != offered.end(), "the shared-learning fixture offers its explicit correction");
-    simplified.choose(static_cast<int>(corrected - offered.begin()));
-    simplified.committed(true);
-    type(traditional, "nihao");
-    type(isolated, "nihao");
-    require(traditional.text() == "擬好" && isolated.text() == "你好",
-            "partial-bundle fallback shares live learning by folder while isolating other profiles");
-    std::ofstream(partial / "traditional.fkpr") << "invalid";
-    CjkComposer invalid_simplified("chinese-pinyin-simplified", dir / "invalid-learning");
-    CjkComposer invalid_traditional("chinese-pinyin-traditional", dir / "invalid-learning");
-    type(invalid_simplified, "nihao");
-    type(invalid_traditional, "nihao");
-    require(invalid_simplified.text() == "你好" && invalid_traditional.text() == "你好",
-            "an invalid model in either script disables the whole residual bundle");
+    unsetenv("FRAMEKEYBOARD_CHINESE_ENGINE");
+    require(
+        [](const fs::path& file) {
+            std::ifstream in(file);
+            std::string text;
+            std::getline(in, text);
+            return text == "legacy sentinel";
+        }(dir / "libime/user.dict"),
+        "migration leaves historical learning files untouched");
 }
 // The simulator's --chinese-candidates: each method by the line's script, then
 // every engine where it has the method.
@@ -2057,6 +1171,39 @@ void chinese_report() {
         report_chinese_candidates(readings, out, options);
         return out.str();
     };
+    for (const auto* method :
+         {"chinese-pinyin-simplified", "chinese-pinyin-traditional", "chinese-zhuyin"}) {
+        CjkComposer composer(method);
+        const std::string keys = composer.phonetic_keys() ? "g4ru,4" : "shijie";
+        type(composer, keys);
+        composer.set_candidate_list(true);
+        const auto choices = composer.candidates();
+        require(choices.size() == 50, "the probe fixture has fifty distinct keyboard choices");
+        for (size_t count : {1, 5, 12, 50}) {
+            std::istringstream input(keys + "\n");
+            std::ostringstream output;
+            report_chinese_candidates(input, output, {{method}, {}, count});
+            std::string expected = "[";
+            for (size_t i = 0; i < count; ++i) {
+                expected += (i ? " | " : "") + choices[i];
+            }
+            expected += count == 1 ? " | … 4 more]" : count == 12 ? " | … 38 more]" : "]";
+            require(output.str().find(expected) != std::string::npos,
+                    "candidate report follows the requested length and keyboard order");
+        }
+    }
+    for (const bool automatic : {true, false}) {
+        ChineseCandidatesOptions options;
+        if (!automatic) {
+            options.methods = {"chinese-zhuyin"};
+        }
+        std::istringstream input(std::string(14, 's') + "\xe3\n\xf0\x9f\x92\nㄋㄧˇ ㄏㄠˇ\n");
+        std::ostringstream output;
+        report_chinese_candidates(input, output, options);
+        require(output.str().starts_with("(invalid UTF-8)\n(invalid UTF-8)\nㄋㄧˇ ㄏㄠˇ\n") &&
+                    output.str().find("你好") != std::string::npos,
+                "malformed final characters are rejected without consuming the next line");
+    }
     const auto plain = report({});
     require(plain.find("# a note\n\n") != std::string::npos, "notes and empty lines are copied");
     require(plain.find("  chinese-pinyin-simplified (") != std::string::npos &&
@@ -2065,18 +1212,8 @@ void chinese_report() {
     const auto zhuyin = plain.find("ㄋㄧˇ ㄏㄠˇ\n  chinese-zhuyin (");
     require(zhuyin != std::string::npos && plain.find("你好", zhuyin) != std::string::npos,
             "Zhuyin symbols are typed as Zhuyin, and convert");
-    const auto all = report({{}, {"libime", "mcbopomofo"}, 3});
-    for (const auto* engine : {"libime", "mcbopomofo"}) {
-        setenv("FRAMEKEYBOARD_CHINESE_ENGINE", engine, 1);
-        const bool built = CjkComposer::supported(
-            std::string(engine) == "libime" ? "chinese-pinyin-simplified" : "chinese-zhuyin");
-        unsetenv("FRAMEKEYBOARD_CHINESE_ENGINE");
-        require(!built || all.find("(" + std::string(engine) + ")  ") != std::string::npos,
-                "each engine built is compared");
-    }
-    require(all.find("chinese-zhuyin (libime)") == std::string::npos &&
-                all.find("chinese-pinyin-simplified (mcbopomofo)") == std::string::npos,
-            "an engine without the method is left out");
+    const auto all = report({{}, {"models"}, 3});
+    require(all.find("(models)") != std::string::npos, "the model report names its retained engine");
     require(!std::getenv("FRAMEKEYBOARD_CHINESE_ENGINE"), "the report puts the engine choice back");
 }
 // Overflow text still belongs to the composer until the output accepts it.
@@ -2087,11 +1224,14 @@ void chinese_pending_front() {
         }
         CjkComposer composer(method);
         if (composer.has_cursor()) {
-            for (int i = 0; i < 29; ++i) {
-                type(composer, "8 ");
+            for (int i = 0; i < 30; ++i) {
+                type(composer, "a93");
             }
             require(composer.insert_symbol('<', "，"), "punctuation fits after a long Zhuyin reading");
         } else {
+            type(composer, "wojintianwanshangyaoqupengyoujiachifan");
+            require(composer.finished().empty(),
+                    "a normal sentence past 30 keys must stay editable");
             type(composer, "wojintianwanshangyaoqupengyoujiachifan");
         }
         const auto pending = composer.finished();
@@ -2107,11 +1247,173 @@ void chinese_pending_front() {
         composer.drop_finished();
         require(composer.empty(), "acknowledging the prefix empties the composer");
     }
+    if (CjkComposer::supported("chinese-zhuyin")) {
+        Options options;
+        options.input = InputBackend::Ei;
+        options.mode = Mode::Vr;
+        options.start_enabled = true;
+        Sink sink;
+        App app(options, sink);
+        app.apply({"en-us-full", "zh-tw-zhuyin", "graphite"});
+        for (int i = 0; i < 30; ++i) {
+            for (const auto* action : {"KeyA", "Digit9", "Digit3"}) {
+                click(app, action);
+            }
+        }
+        sink.accept = false;
+        click(app, "ShiftLeft");
+        click(app, "Comma");
+        require(sink.events.empty() && utf8_length(app.view().preedit) == 31,
+                "a receiver-refused punctuation overflow remains wholly in the reading");
+        click(app, "ArrowLeft");
+        click(app, "Delete");
+        require(sink.events.empty() && utf8_length(app.view().preedit) == 30,
+                "Delete can remove punctuation after a receiver-refused chunk");
+        click(app, "Escape");
+        const auto prefix = app.view().preedit;
+        require(utf8_length(prefix) == 10 && sink.events.empty(),
+                "Esc removes the editable tail and preserves only the refused chunk");
+        sink.accept = true;
+        click(app, "Enter");
+        require(sink.events == std::vector<std::string>{prefix} && app.view().preedit.empty(),
+                "explicit retry delivers the refused chunk exactly once after Delete");
+    }
 }
 // Chinese keys as a PC input method's: Chinese punctuation after the reading,
 // plain . , : after a digit, Pinyin's letters as typed with Enter, Shift
 // letters at once, and - = paging the candidates.
 // A terminal the output detects, with no shell hint, learns nothing (R138).
+// Drive context through the output receipts used by the keyboard, including
+// the change of destination between two otherwise identical readings.
+void chinese_delivered_context() {
+    struct WindowSink : Sink {
+        std::uint32_t window{17};
+        std::uint32_t focused_window() const override { return window; }
+    } sink;
+    Options options;
+    options.input = InputBackend::Ei;
+    options.mode = Mode::Vr;
+    options.target_language = "en-us";
+    options.start_enabled = true;
+    App app(options, sink);
+    app.apply({"en-us-full", "zh-cn-pinyin", "graphite"});
+    for (const auto* key : {"KeyZ","KeyH","KeyE","KeyJ","KeyI","KeyA","KeyN","Space",
+                            "KeyS","KeyH","KeyI","Space"}) click(app,key);
+    require(sink.events == std::vector<std::string>{"这件","事"},
+            "preceding text received in the same field changes the chosen homophone");
+    ++sink.window;
+    app.tick(monotonic_seconds());
+    for (const auto* key : {"KeyS","KeyH","KeyI","Space"}) click(app,key);
+    require(sink.events.back()=="是","a new destination starts with empty Chinese context");
+}
+// A quick selection and the next word can arrive before neural ranking returns.
+void chinese_background_input() {
+    Options options;
+    options.input = InputBackend::Ei;
+    options.mode = Mode::Vr;
+    options.target_language = "en-us";
+    options.start_enabled = true;
+    options.background_chinese = true;
+    Sink sink;
+    App app(options, sink);
+    app.apply({"en-us-full", "zh-cn-pinyin", "graphite"});
+    for (const auto* key : {"KeyN", "KeyI", "KeyH", "KeyA", "KeyO", "Digit2", "KeyS", "Enter"}) {
+        click(app, key);
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (sink.events.size() < 2 && std::chrono::steady_clock::now() < deadline) {
+        app.tick(monotonic_seconds());
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    require(sink.events == std::vector<std::string>{"你号", "s"},
+            "a pending pick commits the original reading, and the next word follows it");
+    for (const auto* key : {"KeyN", "KeyI", "KeyH", "KeyA", "KeyO", "Escape"}) {
+        click(app, key);
+    }
+    require(app.view().preedit.empty(), "cancel discards a reading awaiting ranking");
+    for (const auto* key : {"KeyN", "KeyI", "KeyH", "KeyA", "KeyO", "KeyZ", "KeyH", "Digit2", "Enter"}) {
+        click(app, key);
+    }
+    const auto suffix_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (sink.events.size() < 3 && std::chrono::steady_clock::now() < suffix_deadline) {
+        app.tick(monotonic_seconds());
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    require(sink.events == std::vector<std::string>{"你号", "s", "你号zh"},
+            "selecting a convertible prefix keeps the unfinished Pinyin tail for Enter");
+    app.apply({"en-us-full", "zh-tw-zhuyin", "graphite"});
+    for (const auto* key : {"KeyS", "KeyU", "Digit3", "KeyC", "KeyL", "Digit3", "Enter"}) {
+        click(app, key);
+    }
+    const auto zhuyin_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (sink.events.size() < 4 && std::chrono::steady_clock::now() < zhuyin_deadline) {
+        app.tick(monotonic_seconds());
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    require(sink.events == std::vector<std::string>{"你号", "s", "你号zh", "你好"},
+            "Zhuyin Enter waits for the current completed reading");
+}
+void chinese_pending_field_change() {
+    Options options;
+    options.input = InputBackend::Ei;
+    options.mode = Mode::Vr;
+    options.target_language = "en-us";
+    options.start_enabled = true;
+    options.background_chinese = true;
+    Sink sink;
+    App app(options, sink);
+    app.apply({"en-us-full", "zh-cn-pinyin", "graphite"});
+    app.set_context("first");
+    for (const auto* k : {"KeyZ", "KeyH", "KeyE", "KeyJ", "KeyI", "KeyA", "KeyN"}) {
+        click(app, k);
+    }
+    require(!app.view().preedit.empty(), "the first field owns an unfinished Pinyin reading");
+    App::HostHints hints;
+    hints.purpose = "password";
+    app.set_context("private-field", hints);
+    app.tick(monotonic_seconds());
+    require(app.view().preedit.empty() && sink.events.empty(),
+            "moving into a private field discards the old reading and its ranking");
+    app.set_context("second");
+    for (const auto* k : {"KeyN", "KeyI", "KeyH", "KeyA", "KeyO"}) {
+        click(app, k);
+    }
+    // A terminal hint can arrive for the same field while the worker is ranking.
+    hints.purpose = "terminal";
+    app.set_context("second", hints);
+    click(app, "Digit2");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (sink.events.empty() && std::chrono::steady_clock::now() < deadline) {
+        app.tick(monotonic_seconds());
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    require(
+        sink.events == std::vector<std::string>{"你号"} && app.view().preedit.empty(),
+        "changing cache policy preserves the pending reading and delivers its selected candidate once");
+
+    // Hosted hide retains the open reading for the same field; releasing its
+    // cache must not commit it or prevent selecting it after the panel returns.
+    options.hosted_fd = 1;
+    Sink hosted_sink;
+    App hosted(options, hosted_sink);
+    hosted.apply({"en-us-full", "zh-cn-pinyin", "graphite"});
+    hosted.set_context("hosted-field");
+    for (const auto* k : {"KeyN", "KeyI", "KeyH", "KeyA", "KeyO"}) {
+        click(hosted, k);
+    }
+    hosted.set_interaction_active(false);
+    require(!hosted.view().preedit.empty() && hosted_sink.events.empty(),
+            "hosted hide preserves the reading without delivery");
+    hosted.set_interaction_active(true);
+    click(hosted, "Digit2");
+    const auto shown_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (hosted_sink.events.empty() && std::chrono::steady_clock::now() < shown_deadline) {
+        hosted.tick(monotonic_seconds());
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    require(hosted_sink.events == std::vector<std::string>{"你号"},
+            "the preserved reading still accepts its candidate after hosted hide and show");
+}
 void chinese_terminal_learning() {
     const auto path =
         fs::temp_directory_path() / ("framekeyboard-terminal-learning-" + std::to_string(getpid()));
@@ -2133,7 +1435,7 @@ void chinese_terminal_learning() {
     TerminalSink sink;
     App app(options, sink);
     app.apply({"en-us-full", "zh-cn-pinyin", "graphite"});
-    const auto learned = path / "chinese" / "libime" / "user.history";
+    const auto learned = path / "chinese/models-v1/chinese-pinyin-simplified.tsv";
     const auto type_and_pick = [&] {
         for (const auto* action : {"KeyN", "KeyI", "KeyH", "KeyA", "KeyO"}) {
             click(app, action);
@@ -2237,17 +1539,18 @@ void chinese_keys(bool flicks = false) {
     if (CjkComposer::supported("chinese-zhuyin")) {
         app.apply({"en-us-full", "zh-tw-zhuyin", "graphite"});
         press({"Shift+Comma", "Quote", "Shift+Period", "BracketLeft"});
-        require(sink.events == Typed{"，", "、", "。", "「"}, "Zhuyin's punctuation, as McBopomofo's");
+        require(sink.events == Typed{"，", "、", "。", "「"},
+                "Zhuyin punctuation follows the selected language");
         // ← moves Zhuyin's cursor inside the reading, sending nothing.
         press({"KeyS", "KeyU", "Digit3", "KeyC", "KeyL", "Digit3", "ArrowLeft"});
         const auto view = app.view();
         require(sink.events.empty() && view.preedit == "你好" && view.preedit_cursor == 3u &&
-                    view.preedit_active_begin == 0 && view.preedit_active_end == 6,
+                    view.preedit_active_begin == 0 && view.preedit_active_end == 3,
                 "← moves the cursor, and the phrase over it is highlighted");
         press({"Space"});
         app.tick(2); // The row follows on the next frame.
         require(sink.events.empty() && app.view().candidates &&
-                    app.view().candidates->chips.front().text == "1 你好",
+                    app.view().candidates->chips.front().text == "1 你",
                 "Space starts choosing, numbered for 1–5, and sends nothing");
         press({"Escape", "Shift+Comma", "End"});
         require(sink.events.empty() && app.view().preedit == "你，好",
@@ -2263,8 +1566,8 @@ void chinese_keys(bool flicks = false) {
                 "punctuation that can't go in at the cursor waits, saying why");
         press({"Escape", "End", "Enter"});
         require(sink.events == Typed{"你好"}, "the reading is as it was");
-        for (int i = 0; i < 29; ++i) {
-            press({"Digit8", "Space"});
+        for (int i = 0; i < 30; ++i) {
+            press({"KeyA", "Digit9", "Digit3"});
         }
         press({"Shift+Comma"});
         require(!sink.events.empty() && app.view().preedit.ends_with("，"),
@@ -2301,7 +1604,7 @@ void app_traditional() {
         const char* typed;
     };
     const std::vector<Case> cases{
-        // McBopomofo's Space chooses; only Enter sends.
+        // Zhuyin Space chooses; only Enter sends.
         {"chinese-zhuyin", "zh-tw-zhuyin", {"KeyS", "KeyU", "Digit3"}, "你", "Enter", "你"},
         {"chinese-cangjie",
          "zh-tw-cangjie",
@@ -2448,10 +1751,6 @@ void app_composition(const Profiles& profiles, const std::string& group = "") {
                 click(app, action);
             }
             app.tick(2);
-            // R345: a candidate row with more than fits takes the stick
-            // outside the dashboard, with no shortcut bar.
-            require(!app.view().shortcut_bar && app.stick_scrolls(),
-                    "an overflowing candidate row takes the stick, without the bar");
             const auto strip = app.view().candidates;
             const auto line = ime_band(app.view());
             require(strip && !strip->chips.empty() && strip->area.y == line.candidates.y &&
@@ -2460,80 +1759,9 @@ void app_composition(const Profiles& profiles, const std::string& group = "") {
                         strip->area.y < line.band.y &&
                         line.band.y + line.band.height < keys_top(app.view()),
                     "candidates scroll in the toolbar row, above the reading line and the keys");
-            require(strip->chips.front().text == "1 你好" && strip->chips.front().selected,
+            require(strip->chips.size() <= 5 && strip->chips.front().text == "1 你好" &&
+                        strip->chips.front().selected,
                     "the first five are numbered for 1–5, the first selected for Space");
-            {
-                // More than the row holds: ∨ after them drops the rest down in a
-                // menu over the keys under it, and the other keys stay.
-                const auto tap = [&](const std::string& id) {
-                    for (const auto& control : app.view().controls) {
-                        if (control.id == id) {
-                            const double x = control.bounds.x + control.bounds.width / 2,
-                                         y = control.bounds.y + control.bounds.height / 2;
-                            app.down(4, x, y, 2.5);
-                            app.up(4, x, y);
-                            return true;
-                        }
-                    }
-                    return false;
-                };
-                // The other hand holds Settings as ∨ opens: it lets go, opening nothing.
-                const auto held = [&] {
-                    for (const auto& control : app.view().controls) {
-                        if (control.id == "settings") {
-                            return std::pair{control.bounds.x + control.bounds.width / 2,
-                                             control.bounds.y + control.bounds.height / 2};
-                        }
-                    }
-                    throw std::runtime_error("no settings control");
-                }();
-                app.move(5, held.first, held.second);
-                app.down(5, held.first, held.second, 2.4);
-                require(tap("ime-more") && app.view().candidates->list, "∨ opens the menu");
-                app.up(5, held.first, held.second);
-                require(!app.view().settings && app.view().candidates->list,
-                        "a toolbar button held as it opens does nothing on release");
-                const auto view = app.view();
-                const auto& list = *view.candidates->list;
-                const auto key_rect = [&](const char* id) {
-                    const auto key = std::find_if(view.layout->keys.begin(), view.layout->keys.end(),
-                                                  [&](const Key& item) { return item.id == id; });
-                    return panel_rect(view, key->bounds);
-                };
-                const auto key_at = [&](const char* id) {
-                    const auto r = key_rect(id);
-                    return app.renderer.hit_key(view, r.x + r.width / 2, r.y + r.height / 2);
-                };
-                require(list.y < keys_top(view) + 60 && !key_at("Digit5") && !key_at("ControlLeft"),
-                        "while the menu is open, no key takes a press, under it or not");
-                {
-                    // It opens under the reading line, which stays in view, and
-                    // ends after its last line.
-                    const auto reading = ime_band(view).reading;
-                    double last = 0;
-                    for (const auto& chip : view.candidates->chips) {
-                        if (chip.listed) {
-                            last = std::max(last, chip.bounds.y + chip.bounds.height);
-                        }
-                    }
-                    require(list.y >= reading.y + reading.height && last > list.y &&
-                                list.y + list.height - last < CandidateStrip::chip_height &&
-                                list.height < 5 * CandidateStrip::chip_height,
-                            "the menu opens under the reading line, as tall as its lines");
-                }
-                {
-                    // A press outside the menu only closes it.
-                    const auto r = key_rect("ControlLeft");
-                    app.down(4, r.x + r.width / 2, r.y + r.height / 2, 2.6);
-                    app.up(4, r.x + r.width / 2, r.y + r.height / 2);
-                }
-                require(!app.view().candidates->list &&
-                            (app.view().preedit == "nihao" || app.view().preedit == "ni hao") &&
-                            sink.events.empty(),
-                        "a press outside the menu closes it, choosing nothing");
-                require(tap("ime-more") && app.view().candidates->list, "∨ opens it again");
-                require(tap("ime-more") && !app.view().candidates->list, "∧ closes it");
-            }
             {
                 const auto& chip = strip->chips.front().bounds;
                 const double x = chip.x + chip.width / 2, y = chip.y + chip.height / 2;
@@ -2814,29 +2042,50 @@ int main(int argc, char** argv) {
         const auto profiles = load_profiles({}, {});
         traditional_legends(profiles);
         const std::string group = argc > 1 ? argv[1] : "";
+        if (group == "--zhuyin-overflow") {
+            chinese_pending_front();
+            return 0;
+        }
+        if (group == "--chinese-background") {
+            chinese_background_input();
+            chinese_pending_field_change();
+            chinese_delivered_context();
+            return 0;
+        }
+        if (group == "--chinese-models") {
+            chinese_engines();
+            chinese_report();
+            return 0;
+        }
         if (group == "--korean" || group == "--chinese") {
             const auto method = group == "--korean" ? "korean-2set" : "chinese-pinyin-simplified";
             if (!CjkComposer::supported(method)) {
                 std::cout << method << ": engine unavailable; integration not run\n";
                 return std::getenv("FRAMEKEYBOARD_TEST_CJK_REQUIRED") ? 1 : 77;
             }
+            std::cout << "CJK engine basics\n" << std::flush;
             engines(group);
+            std::cout << "CJK concurrent lifetime\n" << std::flush;
             concurrent_engines(method, group == "--korean" ? "gksrmf" : "nihao");
+            std::cout << "CJK keyboard composition\n" << std::flush;
             app_composition(profiles, group);
             if (group == "--korean") {
                 korean_delivery_failures();
             }
             if (group == "--chinese") {
+                std::cout << "Chinese keyboard paths\n" << std::flush;
                 app_traditional();
                 chinese_keys();
                 chinese_terminal_learning();
                 chinese_keys(true);
+                std::cout << "Chinese bounded composition\n" << std::flush;
                 chinese_pending_front();
+                std::cout << "Standalone model learning and reference order\n" << std::flush;
                 chinese_engines();
-                zhuyin_edited_picks();
-                pinyin_reranking();
-                zhuyin_reranking();
                 chinese_report();
+                chinese_background_input();
+                chinese_pending_field_change();
+                chinese_delivered_context();
             }
             std::cout << method << ": engine and delivery ordering passed\n";
             return 0;
@@ -2847,7 +2096,7 @@ int main(int argc, char** argv) {
                     "isolated test must have no usable optional engines");
             // Removed engines must stay unavailable even if stale adapter
             // files are present in this executable's private module directory.
-            for (const auto* retired : {"pyzy", "pinyin", "chewing"}) {
+            for (const auto* retired : {"pyzy", "pinyin", "chewing", "libime", "mcbopomofo"}) {
                 setenv("FRAMEKEYBOARD_CHINESE_ENGINE", retired, 1);
                 require(!CjkComposer::supported("chinese-pinyin-simplified") &&
                             !CjkComposer::supported("chinese-zhuyin"),

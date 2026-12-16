@@ -3,6 +3,7 @@
 #include "glide.hpp"
 #include "layout.hpp"
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
@@ -76,6 +77,9 @@ class CandidateStrip {
     void cancel();
     bool pressed(unsigned pointer) const { return press_ && press_->pointer == pointer; }
     bool pressing() const { return press_.has_value(); }
+    // Only a press that began on a selectable chip can own a later command.
+    // Gaps and caught glides still own the pointer for scrolling.
+    std::uint64_t press_id() const { return press_ && press_->chip >= 0 ? press_id_ : 0; }
     bool gliding() const { return glide_.active(); }
     CandidateStripView view() const;
     double scroll_offset() const { return scroll_; }
@@ -119,6 +123,7 @@ class CandidateStrip {
     double width_{};                      // The whole row.
     int selected_{-1};
     double scroll_{};
+    std::uint64_t press_id_{};
     std::optional<Press> press_;
     Glide glide_;
     std::map<unsigned, int> hovered_;

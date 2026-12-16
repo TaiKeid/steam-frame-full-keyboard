@@ -1,6 +1,6 @@
 # Desktop simulator
 
-The simulator runs Full Keyboard in a window on a Linux PC, typing into a text field above it. It is for trying the keyboard without a Steam Frame: for native speakers checking Japanese and Korean input, and for AI agents that drive it through computer use. It runs the keyboard's own code, the same as on the headset, but everything it types stays in its own field. The on-screen keyboard uses a private clipboard; the sequence editor below it supports explicit desktop Copy, Cut and Paste. A shortcut bar Run button made in it starts a real program on the PC, as on the headset. Only learning keeps typed words on disk, in the simulator's own settings folder: Japanese and Chinese conversions and typing suggestions' words.
+The simulator runs Full Keyboard in a window on a Linux PC, typing into a text field above it. It is for trying the keyboard without a Steam Frame: for native speakers checking Chinese, Japanese and Korean input, and for AI agents that drive it through computer use. It runs the keyboard's own code, the same as on the headset, but everything it types stays in its own field. The on-screen keyboard uses a private clipboard; the sequence editor below it supports explicit desktop Copy, Cut and Paste. A shortcut bar Run button made in it starts a real program on the PC, as on the headset. Only learning keeps typed words on disk, in the simulator's own settings folder: Japanese and Chinese conversions and typing suggestions' words.
 
 It runs on Linux x86-64. Windows and browser versions may follow.
 
@@ -60,7 +60,6 @@ An explicit desktop paste removes one terminal LF or CRLF, as a code block's Cop
 | `--duration SECONDS` | Quit after this time |
 | `--japanese-candidates` | Print what Japanese input offers for phrases read from standard input, without a window; see [Japanese candidates](#japanese-candidates) |
 | `--chinese-candidates` | Print the conversion and candidates of Pinyin or Zhuyin readings read from standard input, without a window; see [Chinese candidates](#chinese-candidates) |
-| `--chinese-engine NAME` | With `--chinese-candidates`, compare this engine too: `libime`, `mcbopomofo`, or `all`; give it again for more |
 | `--chinese-method ID` | With `--chinese-candidates`, type the readings with this input method only, such as `chinese-zhuyin`; give it again for more |
 | `--candidates N` | How many candidates it lists for each phrase and segment, 12 live and 6 a segment by default, 12 for each Chinese reading |
 | `--mozc-server PATH` | With `--japanese-candidates`, convert with this `mozc_server` rather than the bundled one, Anthy only while it can't answer |
@@ -108,91 +107,36 @@ kyouhaiitenkidane → きょうはいいてんきだね
 
 ### Chinese candidates
 
-`--chinese-candidates` does the same for Chinese: it reads readings from standard input, one a line, and prints, for each input method, the conversion and the candidates for its start. Each output line names the engine. A line in Zhuyin symbols is typed on the standard Zhuyin keys. A space gives a syllable written without a tone mark the first tone, as one left open at the end gets; after a tone mark it only separates. A Latin line is typed as Pinyin, Simplified and Traditional, without its spaces and tone digits; with `--chinese-method chinese-zhuyin` it is the Zhuyin keys themselves instead, and with `chinese-cangjie` or `chinese-quick` those methods' keys. By default each method converts with the engine the keyboard uses ([Chinese engines](languages.md#chinese-engines)). `--chinese-engine` lists each engine named that has the method and is built. Nothing is learned, and the report writes no settings. Empty lines and lines starting with `#` are copied as they are.
+`--chinese-candidates` does the same for Chinese: it reads readings from standard input, one a line, and prints, for each input method, the conversion and the candidates for its start. Each output line names the engine. A line in Zhuyin symbols is typed on the standard Zhuyin keys. A space gives a syllable written without a tone mark the first tone, as one left open at the end gets; after a tone mark it only separates. A Latin line is typed as Pinyin, Simplified and Traditional, without its spaces and tone digits; with `--chinese-method chinese-zhuyin` it is the Zhuyin keys themselves instead, and with `chinese-cangjie` or `chinese-quick` those methods' keys. The phonetic methods use the two model packs bundled with the keyboard. The report writes no settings and learns nothing.
 
 ```sh
-printf 'nihao\nㄋㄧˇ ㄏㄠˇ\n' | ./Full_Keyboard_simulator-*.AppImage --chinese-candidates --chinese-engine all --candidates 5
+printf 'nihao\nㄋㄧˇ ㄏㄠˇ\n' | ./Full_Keyboard_simulator-*.AppImage --chinese-candidates --candidates 5
 ```
 
-```text
-nihao
-  chinese-pinyin-simplified (libime)  你好  [你好 | 拟好 | 你毫 | 你 | 拟 | … 45 more]
-  chinese-pinyin-traditional (libime)  你好  [你好 | 擬好 | 你毫 | 你 | 擬 | … 45 more]
-ㄋㄧˇ ㄏㄠˇ
-  chinese-zhuyin (mcbopomofo)  你好  [你好 | 妳好 | 你 | 妳 | 擬 | … 26 more]
+For Pinyin and Zhuyin, a report requesting more than five choices expands the active reading. For example, to check the full list without typing into another application, run the following from the repository root.
+
+```sh
+printf 'shi\n' | ./build/host/framekeyboard-simulator --chinese-candidates --candidates 50
 ```
 
-#### Experimental Pinyin ranking
+For a developer comparison, start the simulator with
+`FRAMEKEYBOARD_PINYIN_SEARCH=reference` to use the full-width FP32 reference
+decoder for Simplified Pinyin. Its default uses the same weights with native
+Q8 inference and a narrower search. Traditional Pinyin has an independent
+`FRAMEKEYBOARD_TRADITIONAL_PINYIN_SEARCH=reference` override for its full-width
+floating-point search; its default uses a separate native-Q8 TP instance.
+Candidate order can differ between search modes. Neither TP setting changes
+Zhuyin's independent instance. Zhuyin defaults to native-Q8 inference with
+128 partial conversions, a 12-natural-log-unit cutoff and one reusable beam
+within 32 MiB. If the newest checkpoint cannot fit, it keeps the last fitting
+one. Reuse still requires the exact syllable prefix and context; otherwise it
+recomputes. `FRAMEKEYBOARD_ZHUYIN_SEARCH=reference`
+selects its full-width floating-point reference decoder without changing either
+Pinyin method.
 
-Pinyin's residual-ranking experiment is off by default and ships without model
-weights. `FRAMEKEYBOARD_PINYIN_NBEST=20` tests wider libime search alone.
-`FRAMEKEYBOARD_PINYIN_RERANK_DIRECTORY=/path/to/models` enables wider search and
-residual ranking when both method models load. The directory holds
-`simplified.fkpr` and `traditional.fkpr`. Legacy files start with the eight ASCII
-bytes `FKPYR001`, followed by exactly 32,768 little-endian IEEE float32 weights.
-Counted version `FKPYR002` adds a little-endian unsigned 32-bit feature count
-after the magic, then exactly that many float32 weights. Only 32,768 and
-131,072 features are supported. Hashing uses each loaded model's actual size.
-The two scripts may use different supported sizes; both files must validate
-before either model is enabled, and native mutable learning remains shared.
-The selected wider Traditional experiment uses the unchanged validated 32k
-Simplified model beside the frozen 131k Traditional model. The rejected wider
-Simplified research candidate is not part of that runtime bundle.
-Missing, malformed or nonfinite weights in either file leave residual ranking
-off for both methods, so they keep shared learning ownership. Keep the model
-bundle fixed while the simulator runs. Unset both variables to return to normal search.
-
-The experiment scores complete-input candidates and keeps the winning sentence
-first. Prefix words and full-word correction choices precede the other multiword
-sentence hypotheses, which remain reachable in the expanded list. Its menu is
-bounded to 70 choices to leave room for the extra hypotheses alongside the normal
-50 choices. Selected words stay selected. Space, candidate selection, punctuation,
-learning and sending the front of a long reading use the same winning source.
-Enter still types Pinyin's remaining letters as entered.
-
-An isolated complete native conversion of one character keeps libime's own
-default, including its learned preference. The residual is meant to compare
-sentences. This guard does not change a reading with a selected prefix or text
-already sent from its front, and every homophone remains selectable.
-
-The experiment also keeps a complete native winner backed by learned whole-word
-frequency or a fully supported learned word-transition path, including both
-sentence boundaries and the candidate's canonical Pinyin. Familiar components
-alone do not qualify. This respects libime's existing personal preferences;
-it adds no personal-text file. A supported transition path can recombine earlier
-transitions, so it does not prove that the entire sentence was previously typed.
-Existing learning controls, profile separation and clearing still apply.
-
-Use a scratch simulator config and fixed model hashes when comparing normal
-search, wider search and residual ranking. Model training and benchmark data are
-not part of the package. Accuracy, incremental decoding cost and headset behavior
-need separate measurement before enabling this experiment by default.
-
-#### Experimental Zhuyin residual ranking
-
-With `FRAMEKEYBOARD_ZHUYIN_SENTENCES=1`, setting
-`FRAMEKEYBOARD_ZHUYIN_RERANK_MODEL=/path/to/model.fkzr` also enables a fixed
-residual over tone-compatible proposals and McBopomofo's unforced conversion.
-The separate model starts with `FKZYR001` and exactly 32,768 little-endian
-IEEE float32 weights. Pinyin models, missing files, malformed payloads and
-nonfinite weights leave the existing sentence experiment unchanged. Weights
-are external and are not included in the package. Both experiments remain off
-by default.
-
-This model uses character ngrams, proposal order, length, native-source identity
-and the existing phrase-fit heuristic. It does not use libime word segmentation
-or native language-model scores. Its native hypothesis comes from a fresh grid
-with user and learned overrides only, never from an earlier proposed sentence.
-Runs with user or learned choices keep the existing hybrid policy. Punctuation
-separates runs; unsafe native spans or incompatible readings use that policy too.
-
-Scoring follows the existing completed-reading proposal cache. Starting or
-clearing an unfinished syllable preserves the last converted prefix and keeps
-the raw symbols at the cursor. Completing a syllable or changing completed
-readings can recompute the unselected text, including after a long reading sends
-its front. No new per-key inference, timer or personal history is added.
-Use a scratch profile and measure live key-by-key output and incremental cost
-separately from offline candidate scoring before considering a default change.
+In both native and reference modes, clearing Chinese history refreshes the
+current reading without requiring you to retype it. Manual vocabulary entries
+remain available.
 
 #### Experimental table context
 
@@ -224,7 +168,7 @@ input/focus/pointer signal cannot be inferred.
 
 ## AppImage
 
-An AppImage holds the simulator, the libraries it needs and Japanese completion's words and kaomoji, and optionally Mozc, swipe typing, the Chinese engines, Anthy with its dictionary, the emoji dictionary and the Cangjie and Quick tables, in one file that runs without installing anything:
+The simulator AppImage runs without installation. It includes the simulator, its libraries, both [offline Chinese model packs](building.md#offline-chinese-models) and the words and kaomoji for Japanese completion. Optional components include Mozc, swipe typing, Anthy and its dictionary, the emoji dictionary and the Cangjie and Quick tables.
 
 ```sh
 chmod +x Full_Keyboard_simulator-0.20.1-x86_64.AppImage
@@ -244,7 +188,7 @@ It takes the same options as the simulator and keeps its settings in the same fo
 | `FRAMEKEYBOARD_IBUS_TABLE_ROOT` | Optional: an unpacked `ibus-table-chinese` package, with `usr/share/ibus-table/tables/cangjie5.db` and `quick5.db`, to bundle for Cangjie and Quick, which the Steam Frame has of its own. `FRAMEKEYBOARD_TABLE_DIRECTORY` names another folder of tables at run time |
 | `FRAMEKEYBOARD_EXECUTORCH_HOST` | Optional: includes swipe typing, as for a [host build](building.md#dependencies) |
 | `FRAMEKEYBOARD_MOZC_HOST` | Optional: includes Mozc's server, so Japanese converts with Mozc, as for a [host build](building.md#dependencies); without it, Anthy converts alone |
-| `FRAMEKEYBOARD_CHINESE_HOST` | Optional: the Chinese engines' host prefix ([building](building.md#dependencies)). Includes libime, OpenCC and McBopomofo with their libraries, data and licenses; without it, Pinyin and Zhuyin profiles are unavailable |
+| `FRAMEKEYBOARD_MODEL_PACK_DIR` | Both pinned 15M Chinese archives. Set `FRAMEKEYBOARD_WHISPER_HOST` to the host prefix containing the pinned CPU GGML library ([building](building.md#dependencies)). |
 
 The optional Anthy, IBus and Chinese-table roots must match the pinned package
 payloads in `scripts/simulator-appimage/{anthy,ibus,ibus-table-chinese}.sha256`.
@@ -276,7 +220,38 @@ Two-set Hangul (`ko-kr`) needs libhangul when building: the build makes its engi
 
 ## For AI agents
 
-To check many Japanese phrases, use [`--japanese-candidates`](#japanese-candidates) rather than typing each in the window. Everything works with a mouse: click to press, drag to flick, right click to hold a second pointer. The caret does not blink, so every screenshot shows it. The window keeps the keyboard's proportions (1600 by 1000) at whatever size it is given. `--slow-field` reproduces Steam's delivery timing.
+To check many Japanese or Chinese readings, use [`--japanese-candidates`](#japanese-candidates) or [`--chinese-candidates`](#chinese-candidates) rather than typing each in the window, and keep the window for presses, flicks, swipes, timing, learning and what the keyboard looks like. Everything works with a mouse: click to press, drag to flick or swipe, right click to hold a second pointer. The caret does not blink, so every screenshot shows it. The window keeps the keyboard's proportions (1600 by 1000) at whatever size it is given. `--slow-field` reproduces Steam's delivery timing.
+
+### Driving the window with cua-driver
+
+[cua-driver](https://github.com/trycua/cua) presses, drags and takes screenshots in another program's window through calls an agent can make from a shell. On a Wayland desktop it reaches only X11 windows, and SDL ignores its clicks while XInput2 is on, so start the simulator under X11 with XInput2 off. Give each run a new settings folder and home, so that learning and conversion profiles stay out of anyone's own, and choose the layout or language to test:
+
+```sh
+cua-driver serve --no-overlay &
+run=$(mktemp -d); mkdir "$run/home"
+HOME=$run/home SDL_VIDEODRIVER=x11 SDL_VIDEO_X11_XINPUT2=0 FRAMEKEYBOARD_SIMULATOR_TRACE=1 \
+    ./Full_Keyboard_simulator-*.AppImage --config-dir "$run/config" --language de-de 2> "$run/trace.log" &
+```
+
+`--list` shows the layout and language IDs. Then find the window and work in it, each call naming its process, window and a session label:
+
+```sh
+cua-driver call list_windows '{}'    # the window titled "Full Keyboard simulator": its pid and window_id
+w='"session":"run1","pid":PID,"window_id":WID'
+cua-driver call get_window_state "{$w,\"include_accessibility_tree\":false}" --screenshot-out-file shot.png
+cua-driver call mouse_button_down "{$w,\"x\":499,\"y\":426}"
+cua-driver call mouse_button_up "{$w,\"x\":499,\"y\":426}"
+```
+
+- **Press** with `mouse_button_down` and `mouse_button_up` at the same point. **Flick or swipe** with `mouse_button_down`, a few `mouse_drag` steps along the way, then `mouse_button_up` where it ends. **Hold a second pointer** with `mouse_button_down` given `"button":"right"`, then `mouse_button_up`; do the same again to let go. `mouse_button_up` takes no `button`: it releases whatever is held, and one given a `button` is refused and leaves the button down.
+- Never use cua-driver's `drag` tool: it creates a virtual pointer device that the desktop treats as a real mouse, outside the window. `click` works but is slow.
+- Coordinates are pixels of the screenshot, whatever the window's size. Take a screenshot and measure the keys from it before pressing, and again after changing layout, page or window size.
+- Call `get_window_state` once with a new session label before the first press of a run; labels end between runs.
+- If another simulator window is open, take the newest process and leave the others alone.
+- Take a screenshot of the state before each action under test, and repeat anything odd before reporting it. Presses can be lost while someone else uses the computer; `trace.log` shows which presses and releases arrived.
+- While the screen is asleep, screenshots fail but presses still land.
+- Conversion engines answer within milliseconds on a desktop, so a late answer is hard to provoke. Report such races as not reached rather than passed.
+- Close your window by its process ID. `pkill -f` with a pattern also matches the shell that runs it.
 
 ## Code and tests
 

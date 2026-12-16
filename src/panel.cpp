@@ -79,7 +79,15 @@ std::optional<Rect> candidate_menu(const PanelView& view) {
         return {};
     }
     const auto& list = *view.candidates->list;
-    return Rect{list.x - 8, list.y, list.width + 16, list.height + 8};
+    // Optional tone controls stay pinned above the scrollable candidates.
+    double top = list.y;
+    for (const auto& c : view.controls) {
+        if (c.action.kind == ControlKind::PinyinTone) {
+            top = c.bounds.y - CandidateStrip::chip_spacing;
+            break;
+        }
+    }
+    return Rect{list.x - 8, top, list.width + 16, list.height + 8 + list.y - top};
 }
 // Hidden keys, and every key while the flick layout's open candidate list
 // takes their place, are neither drawn nor pressed but keep their place. A
@@ -3596,6 +3604,49 @@ void draw_candidates(cairo_t* cr, const PanelView& view, const CandidateStripVie
         cairo_fill(cr);
     }
 }
+// Leave the reading's full width for text. On narrow keyboards the ring
+// can stand alone without moving the toolbar buttons.
+constexpr double conversion_icon = 40, conversion_width = 128;
+Rect conversion_area(const PanelView& view) {
+    auto row = ime_band(view).candidates;
+    row.width = row.width >= conversion_width ? conversion_width : std::min(row.width, conversion_icon);
+    return row;
+}
+void draw_conversion(cairo_t* cr, const PanelView& view, double time) {
+    const auto area = conversion_area(view);
+    if (!overlaps(pixel_bounds(area), clip_bounds(cr))) {
+        return;
+    }
+    const auto& t = *view.theme;
+    cairo_save(cr);
+    // A Pango label can leave a current point. Don't join it to the arc.
+    cairo_new_path(cr);
+    cairo_rectangle(cr, area.x, area.y, area.width, area.height);
+    cairo_clip(cr);
+    if (clear_case(view)) {
+        rounded(cr, area, t.radius);
+        source(cr, t.surface);
+        cairo_fill(cr);
+    }
+    const double x = area.x + conversion_icon / 2, y = area.y + area.height / 2;
+    const auto ink = mix(t.legend, {.22, .65, 1}, light_theme(t) ? .55 : .65);
+    constexpr double turn = 2 * 3.141592653589793;
+    const auto angle = turn * std::fmod(time / 1.05, 1.0);
+    cairo_set_line_width(cr, 4);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    source(cr, mix(t.surface, ink, .24));
+    cairo_arc(cr, x, y, 13, 0, turn);
+    cairo_stroke(cr);
+    source(cr, ink);
+    cairo_arc(cr, x, y, 13, angle, angle + turn * .35);
+    cairo_stroke(cr);
+    const Rect text{area.x + conversion_icon, area.y, area.width - conversion_icon, area.height};
+    if (text.width > 0 && overlaps(text, clip_bounds(cr))) {
+        label(cr, view.conversion_label, text, candidate_font_size, view.language->font, t.legend, true,
+              PANGO_ALIGN_LEFT);
+    }
+    cairo_restore(cr);
+}
 // The reading in a small well, underlined as in a text field with the
 // converting segment on the latched color, and the candidates as caps. A
 // hint stands in while nothing is typed. On full layouts the reading takes
@@ -5194,6 +5245,7 @@ std::size_t PanelRenderer::key_body_bytes() const {
 }
 void PanelRenderer::settle() {
     settle_ = true;
+    conversion_due_.reset();
     layers_idle_since_ = -1;
     // Nothing paints while the panel is hidden; a summon repaints whole.
     forget_key_bodies();
@@ -5645,10 +5697,36 @@ bool PanelRenderer::paint(const PanelView& view, double now, bool force_full) {
             }
         }
     }
+    // Time the uninterrupted wait for a visible row, even when more typing
+    // supersedes the worker's request. Before the deadline schedule no spin frames.
+    const bool was_visible = conversion_visible_;
+    if (view.conversion_label.empty() || view.candidates || !view.ime_band || view.settings ||
+        ime_band(view).candidates.width < conversion_icon) {
+        conversion_due_.reset();
+    } else if (!conversion_due_ || !previous_ || previous_->language.id != view.language->id) {
+        conversion_due_ = now + .2;
+    }
+    conversion_visible_ = conversion_due_ && now >= *conversion_due_;
+    if (!full && was_visible != conversion_visible_) {
+        damage.push_back(pixel_bounds(conversion_area(view), 2));
+    }
+    if (conversion_visible_) {
+        animating_ = true;
+        if (!full && was_visible && busy_ring != busy_ring_) {
+            // The text and the long reading below stay still.
+            auto icon = conversion_area(view);
+            icon.width = conversion_icon;
+            damage.push_back(pixel_bounds(icon));
+        }
+    }
     busy_ring_ = busy_ring;
     // The mic key's bars and ring step at 30 fps; between steps a 60 Hz
     // frame would rebuild and compare the whole view for no new pixel.
     next_change_ = continuous ? now : (std::floor(now * 30) + 1) / 30;
+    if (conversion_due_ && !conversion_visible_) {
+        next_change_ = animating_ ? std::min(next_change_, *conversion_due_) : *conversion_due_;
+        animating_ = true;
+    }
     if (marquee_due) {
         next_change_ = animating_ ? std::min(next_change_, *marquee_due) : *marquee_due;
         animating_ = true;
@@ -6552,6 +6630,9 @@ bool PanelRenderer::paint(const PanelView& view, double now, bool force_full) {
         }
         if (view.ime_band && !view.settings) {
             draw_ime_band(cr, view);
+            if (conversion_visible_) {
+                draw_conversion(cr, view, busy_ring_);
+            }
         }
         // A popup that covers Settings (the theme picker, Additional
         // languages) hides what lies wholly under its panel: none of it is

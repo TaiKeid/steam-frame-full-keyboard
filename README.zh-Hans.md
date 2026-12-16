@@ -156,6 +156,8 @@ Full Keyboard 专为 **设备端体验** 而设计：Frame 仪表板、Steam 自
 
 中文和韩语在本地组字，可与英语和内置日语一起选用，无需更改系统布局。韩语使用两套式韩文，并像在 PC 上一样，在下一个音节开始时输入当前音节；位于右 Alt 位置的 한/영 键可切换为拉丁字母。[语言指南](docs/languages.md#chinese-and-korean-composition) 介绍了候选词、韩文和输入限制。
 
+简体拼音、繁体拼音和繁体注音从首次启动起就能离线使用。初始显示最多 5 个候选项，点按 ∨ 可展开列表，最多显示 50 个。使用拼音时，可用方向键[修改单字或词语](docs/languages.md#correcting-a-character-or-word-in-either-pinyin-method)，无需重输整句。
+
 将 `~/.local/share/framekeyboard/current/share/framekeyboard/` 中自带的 JSON 配置复制到下面对应的文件夹，编辑后在“设置”中使用 **重新加载配置**（Reload config）图标：
 
 ```text

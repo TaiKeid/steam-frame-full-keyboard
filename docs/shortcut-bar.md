@@ -57,7 +57,7 @@ Buttons look and act like keys: they light up under the laser and press with the
 
 A Run button has a small `>_` mark in its top right corner, so it is told apart from buttons that press keys.
 
-Only the keys you recorded are sent: a Shift you tapped on the keyboard first is not added to them, and a modifier you hold or locked is let up for the shortcut. A reading or word still being composed goes to the app first.
+Only the keys you recorded are sent: a Shift you tapped on the keyboard first is not added to them, and a modifier you hold or locked is let up for the shortcut. A reading or word still being composed goes to the app first. In Pinyin and Zhuyin, a key shortcut or macro finishes the other hand’s held tap before acting. A held number picks the displayed choice and a final letter joins the reading. A pull keeps its shifted symbol. When you hold a candidate directly, the shortcut waits for you to release it on that choice. Dragging off or canceling the candidate cancels the waiting shortcut too.
 
 A button whose keys can't be sent where the keyboard types is dimmed, as Cut is in a terminal: in Steam's own text fields, which take only a few keys. While Steam's dashboard has the keys, a button stays lit and a press does what a key press does there: Focus mode's icon shakes, or a line asks you to click the window first. Run buttons are never dimmed for that. A button with nothing to send or start yet is dimmed too.
 

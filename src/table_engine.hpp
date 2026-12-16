@@ -49,11 +49,11 @@ class TableEngine final : public CjkEngine {
     // character once the next code starts: the app sends them at once.
     std::string finished() const override { return keys_.empty() ? std::string{} : chosen_; }
     void drop_finished() override { chosen_.clear(); }
-    bool context_enabled() const { return static_cast<bool>(context_counts_); }
+    bool context_enabled() const override { return static_cast<bool>(context_counts_); }
     // Delivery acknowledgements affect only the next normal lookup, never a
     // visible candidate list beneath a press. Clear also leaves that list fixed.
-    void set_context(const std::string& previous);
-    void clear_context();
+    void set_context(const std::string& previous) override;
+    void clear_context() override;
 
   private:
     struct Database;

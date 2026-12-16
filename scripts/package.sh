@@ -15,6 +15,9 @@ package_dir="$project_dir/out/framekeyboard-$version-aarch64"
 rm -rf -- "$package_dir"
 mkdir -p "$package_dir"
 cmake --install build/frame-arm64-release --prefix "$package_dir" --strip
+python3 -I tools/chinese_release.py build/frame-arm64-release/model-release \
+    --check-installed "$package_dir/lib/framekeyboard/chinese" \
+    --decoder build/model-check-host/chinese-search-tests
 if grep -q -a -e 'Display key collision' -e 'Mark Anthy suggestions' -e 'Sample editing' "$package_dir/bin/framekeyboard"; then
     echo 'The release contains debug mode: build it with FRAMEKEYBOARD_DEBUG_MODE=OFF.' >&2
     exit 1
@@ -31,7 +34,7 @@ python3 tools/check_release_binary.py "$package_dir/lib/framekeyboard/framekeybo
     "$project_dir" "$FRAMEKEYBOARD_SYSROOT"
 # The retained adapters are release assets even though their system dependencies
 # are optional at runtime. Check stripping and path hygiene for them too.
-for engine in libime mcbopomofo hangul; do
+for engine in models hangul; do
     python3 tools/check_release_binary.py "$package_dir/lib/framekeyboard/framekeyboard-$engine.so" \
         "$project_dir" "$FRAMEKEYBOARD_SYSROOT"
 done

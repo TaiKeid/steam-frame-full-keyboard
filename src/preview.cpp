@@ -39,6 +39,7 @@ int run_preview(App& app, double duration) {
         if (duration > 0 && now - start >= duration) {
             break;
         }
+        bool present = false;
         SDL_Event event;
         if (SDL_WaitEventTimeout(&event, app.renderer.animating() ? 16 : 25)) {
             do {
@@ -78,16 +79,19 @@ int run_preview(App& app, double duration) {
                     }
                     if (event.window.event == SDL_WINDOWEVENT_EXPOSED ||
                         event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
-                        app.dirty = true;
+                        present = true; // The existing texture can be presented again.
                     }
                 }
             } while (SDL_PollEvent(&event));
         }
-        if (app.tick(now)) {
-            app.paint(now);
+        // tick() also reports scheduled animations between actual paint steps.
+        if (app.tick(now) && app.paint(now)) {
             auto* surface = app.renderer.surface();
             require(SDL_UpdateTexture(texture.get(), nullptr, cairo_image_surface_get_data(surface),
                                       cairo_image_surface_get_stride(surface)) == 0);
+            present = true;
+        }
+        if (present) {
             SDL_SetRenderDrawColor(renderer.get(), 25, 26, 28, 255);
             SDL_RenderClear(renderer.get());
             SDL_RenderCopy(renderer.get(), texture.get(), nullptr, nullptr);

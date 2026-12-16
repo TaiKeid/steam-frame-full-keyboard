@@ -40,6 +40,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <variant>
 
 namespace framekeyboard {
 class NativeReplacement;
@@ -98,6 +99,8 @@ struct Options {
     // answer, as when conversion ran on the VR thread. The keyboard never
     // waits for the worker.
     bool wait_for_japanese{};
+    // Interactive keyboard and simulator rank phonetic candidates between frames.
+    bool background_chinese{};
     double live_candidate_pause = default_live_candidate_pause;
     // Debug mode: Settings has a Debug card, whose Mark Anthy suggestions
     // gives candidates Anthy converted an orange border. Only builds with
@@ -653,16 +656,41 @@ class App {
         bool convert{}; // The step is 変換.
     };
     std::optional<JapaneseWait> japanese_wait_;
+    // An accepted shortcut may wait for a Chinese reading. Keep its original
+    // identity and destination, rather than hit-testing the bar again later.
+    struct HeldShortcut {
+        std::string profile;
+        std::size_t index{};
+        ShortcutAction action;
+        OutputFocus destination;
+        std::optional<std::string> field;
+        CjkComposer* composer{};
+        std::uint64_t cancels{};
+        std::uint64_t candidate_press{};
+        bool while_held{}, released{}, canceled{}, start_consumed{};
+    };
+    struct DictationPress {
+        unsigned pointer;
+        OutputFocus destination;
+        std::string id, action;
+        bool matches(const Key& key) const {
+            return key.action_kind == ActionKind::Dictation && id == key.id && action == key.action;
+        }
+    };
     struct HeldInput {
-        enum class Kind { Key, Pick, Down, Move, Up, Cancel, Control } kind{};
+        enum class Kind { Key, Pick, Down, Move, Up, Cancel, Control, Shortcut, ShortcutStop } kind{};
         Key key;
         std::set<int> modifiers;
         int index{};
         std::vector<std::string> row; // A pick's candidates, as tapped.
         ControlAction control;        // A toolbar button's, as pressed.
+        std::shared_ptr<HeldShortcut> shortcut;
+        std::optional<DictationPress> dictation;
         unsigned pointer{};
         bool clicked{}; // A Cancel's: cancel_pointer(pointer, clicked).
-        double x{}, y{}, now{};
+        bool suppress_plain_tap{}; // The held chip owns this selection or page key.
+        bool private_conversion{};
+        double x{}, y{}, now{}, sampled_at{};
         static HeldInput pointer_event(Kind kind, unsigned pointer, double x = 0, double y = 0,
                                        double now = 0) {
             HeldInput input;
@@ -684,7 +712,23 @@ class App {
     // Pointers pressed on keys while input waits, until their release.
     std::set<unsigned> held_pointers_;
     bool replaying_input_{};
-    bool japanese_holding() const { return japanese_wait_ || !held_input_.empty(); }
+    bool replay_suppress_plain_tap_{};
+    bool replay_private_conversion_{};
+    bool private_conversion_pending() const;
+    bool private_conversion_press() const;
+    double replay_sample_time_{};
+    std::optional<DictationPress> replay_dictation_;
+    double swipe_sample_time() const;
+    bool chinese_wait_{};
+    // Direct candidate presses own a separate wait from background ranking.
+    // A bar button can outlive the press that authorized its conversion.
+    std::uint64_t waiting_chip_{}, confirmed_chip_{};
+    std::uint64_t chinese_chip_press() const;
+    void discard_lost_chip_input();
+    bool chinese_input_pending() const;
+    bool japanese_holding() const {
+        return japanese_wait_ || pinyin_swipe_was_open_ || pending_tap_ || !held_input_.empty();
+    }
     // Whether 変換 waits for its answer with nothing pressed after it. ⌫,
     // Esc and ↶ then leave it at once, as on a phone, and its answer is
     // given up; after other keys they wait their turn.
@@ -693,7 +737,8 @@ class App {
     // Holds what came while input waits; a held action replayed that has
     // to wait again goes back to the front.
     void hold_input(HeldInput input);
-    // Whether a press waits, held: one on a key while input waits.
+    bool edits_pending_reading(const Key& key, const std::set<int>& modifiers) const;
+    // Whether a press on a key has to wait for earlier input.
     bool hold_press(unsigned pointer, double x, double y, double now);
     void replay_input();
     void drop_held_input(bool discard_composition, bool cancel_delivery);
@@ -706,6 +751,7 @@ class App {
     std::uint64_t live_asked_clears_{};
     bool japanese_lists_preloaded_{};
     bool japanese() const;
+    bool cjk_key_for_context(const Key& key, bool execute, const std::set<int>& mods);
     bool cjk_key(const Key& key, bool execute, const std::set<int>& mods);
     // Two-set Hangul letters, which send each syllable as the next one starts.
     bool hangul_key(const Key& key, const std::set<int>& mods);
@@ -718,7 +764,7 @@ class App {
     void type_chinese_punctuation(const std::string& turn_key, const std::vector<std::string>& texts);
     // - and = page the candidates, five at a time.
     void page_cjk(int direction);
-    // Zhuyin's cursor, choosing and one-step Esc (McBopomofo); false for keys
+    // Zhuyin's cursor, choosing and one-step Esc; false for keys
     // that type or send as usual.
     bool zhuyin_key(const std::string& code, bool execute, const std::set<int>& mods);
     // Zhuyin punctuation into the reading at the cursor, to convert with it.
@@ -834,8 +880,23 @@ class App {
         // The tap composes and the pull types, or the other way round: the
         // target's admission waits for the release (R143).
         bool admit_on_release{};
+        bool private_conversion{};
+        // A Chinese confirmation selects the choice at down, even if its
+        // rank changes before up. An empty slot must stay a no-op.
+        std::optional<std::string> candidate;
     };
     std::optional<KeyFlickTrack> key_flick_;
+    // A tap never needs the swipe path or a second pointer release on replay.
+    struct SwipeTap {
+        std::string key;
+        std::set<int> modifiers;
+        xkb_keysym_t symbol{};
+        bool private_conversion{};
+    };
+    // The resolved tap precedes every press waiting behind its original down.
+    std::optional<std::variant<KeyFlickTrack, SwipeTap>> pending_tap_;
+    template <class Tap>
+    bool defer_chinese_tap(Tap& tap, const Key& key, const std::set<int>& modifiers, bool selecting);
     // What a swiped word typed next follows, which decides its space
     // (swipe_space_): nothing it joins with one, a typed character that ends
     // a word (with Swipe auto-space), or a swiped word.
@@ -878,10 +939,12 @@ class App {
     // The key's Shift character as its legend shows it, for the flick.
     std::string key_flick_legend(const Key& key) const;
     bool key_flick_down(unsigned pointer, const Key& key, double x, double y, double now,
-                        const std::set<int>& modifiers, bool after_swipe);
+                        const std::set<int>& modifiers, bool after_swipe,
+                        std::optional<std::string> candidate = {});
     // True when the pull crosses into a flick, for VR's haptic tick.
     bool key_flick_move(double x, double y);
     void finish_key_flick();
+    void type_key_flick(KeyFlickTrack track);
     // The key only composes with these modifiers: nothing reaches the target
     // yet. Chinese punctuation is text.
     bool key_flick_composes(const Key& key, const std::set<int>& modifiers);
@@ -897,6 +960,8 @@ class App {
     bool swipe_up(unsigned pointer, double x, double y);
     // A pending word must reach the target before any later key.
     void finish_swipe(bool wait);
+    void continue_pinyin_swipe(const char* word);
+    std::optional<bool> pinyin_swipe_was_open_;
     void apply_swipe(const SwipeService::Result& result);
     void choose_swipe(int index);
     void forget_failed_swipe();
@@ -956,6 +1021,8 @@ class App {
     PanelView band_geometry() const;
     // Where ∨ goes while the candidates have more than their row shows.
     std::optional<Rect> candidate_more_;
+    PinyinTone candidate_tone_;
+    std::optional<Rect> candidate_tone_area_;
     // Kana compose: on the kana page, or the flick digits page, whose digits
     // and symbols join the reading as on a phone (3, じに → 3時に), or the
     // English page while a reading is open, whose letters join it as typed.
@@ -965,12 +1032,12 @@ class App {
     // a change to the layout, panel or toolbar would need, does nothing.
     void sync_candidates();
     // Places `texts` in the band, with ∨ and the open list.
-    void place_candidates(std::vector<std::string> texts, int selected);
+    void place_candidates(std::vector<std::string> texts, int selected, bool more_available);
     struct CandidateSync {
         int source{};                   // What texts came from: none, CJK, 変換, live, follow-ups.
         std::vector<std::string> texts; // As given, before placing.
         int selected{};
-        bool list{}, shown{};
+        bool list{}, shown{}, more_available{};
         std::uint64_t frames{}; // frames_ at the build.
         bool operator==(const CandidateSync&) const = default;
     };
@@ -979,7 +1046,7 @@ class App {
     std::uint64_t frames_{};
     // Live candidates after a pause in typing.
     void tick_japanese(double now);
-    void pick_candidate(int index);
+    void pick_candidate(int index, std::uint64_t press = 0);
     // A pick from live candidates for an earlier reading (split_live()).
     void pick_earlier_candidate(int index);
     bool flick_down(unsigned pointer, const Key& key, double x, double y, double now);
@@ -1356,12 +1423,13 @@ class App {
     std::unique_ptr<CjkComposer> profile_cjk_;
     // Private fields use the layout's direct keys. Keep the profile's engine loaded.
     CjkComposer* cjk_{};
-    void select_field_composer() { cjk_ = hint_private() ? nullptr : profile_cjk_.get(); }
+    void select_field_composer();
+    void sync_chinese_rank_cache(bool interactive, CjkComposer::NumberedRow* previous_row = nullptr);
     DeliveredContext table_context_;
     OutputFocus table_context_focus_;
     bool table_context_allowed() const;
     void clear_table_context();
-    void observe_table_context();
+    void observe_table_context(CjkComposer::NumberedRow* previous_row = nullptr);
     struct TableDelivery {
         DeliveredContext::Ticket receipt;
         OutputFocus destination;
@@ -1540,12 +1608,9 @@ class App {
     bool whole_case_held() const;
     bool mask_held_{}; // whole_case_held() when take_mask_change() last looked
     std::string swipe_prepared_; // Layout, language and word list in swipe_.
-    struct SwipeTrack {
+    struct SwipeTrack : SwipeTap {
         unsigned pointer{};
-        std::string key; // The tapped key, for Pinyin composition.
-        Rect bounds;     // Its layout bounds: the press is a swipe once it leaves them.
-        std::set<int> modifiers;
-        xkb_keysym_t symbol{}; // The tapped character if the press never becomes a swipe.
+        Rect bounds; // Its layout bounds: the press is a swipe once it leaves them.
         bool shifted{}, swiping{};
         bool gap{}; // Pressed between keys (swipe_down).
         std::vector<SwipePoint> points;
@@ -1554,7 +1619,8 @@ class App {
     };
     std::optional<SwipeTrack> swipe_track_;
     // Types a press that never became a swipe, as its release would.
-    void type_swipe_tap(const SwipeTrack& track);
+    void finish_swipe_tap(SwipeTrack& track);
+    void type_swipe_tap(SwipeTap& track);
     std::optional<FlickTrack> flick_track_;
     // The kana the last tap typed, which a quick repeated tap replaces.
     struct FlickToggle {
@@ -1724,10 +1790,11 @@ class App {
     // With `gap` the press is between keys in a letter's swipe reach, where
     // it can only start a swipe.
     bool press_key(unsigned pointer, const Key* key, double x, double y, double now, const PanelView& v,
-                   bool gap = false);
+                   bool gap = false, std::optional<std::string> candidate = {});
     // Typing again clears an error shown over the editor.
     void clear_editor_error();
-    void dictation_key_up(const Key& key);
+    bool dictation_key_down(unsigned pointer, const Key& key, double now);
+    void dictation_key_up(const Key& key, OutputFocus destination);
     EditorCommand editor_command(const Key& key, xkb_keysym_t symbol) const;
     void run_editor_command(EditorCommand command, bool extend);
     // Keeps the cursor's line inside the editor after an edit or a move.
@@ -1961,7 +2028,7 @@ class App {
     std::optional<DictationLayoutFor> dictation_layout_for_; // Reset whenever profiles change.
     double editor_scroll_{};
     std::optional<double> editor_goal_x_;           // Column kept across Up and Down.
-    std::optional<unsigned> dictation_key_pointer_; // Mic, Send and Undo act on release.
+    std::optional<DictationPress> dictation_press_; // Mic, Send and Undo act on release.
     std::optional<EditorRepeat> editor_repeat_;
     // A held Backspace on a local reading (Japanese, Chinese or Korean) repeats
     // until the reading is empty. Japanese and Chinese stop there. Korean's
@@ -2089,6 +2156,7 @@ class App {
         // The profile a button press began on: it never acts on another (R321).
         std::string profile;
         bool held{}; // runs a While held macro, from its press to its release
+        std::shared_ptr<HeldShortcut> deferred;
     };
     std::optional<BarPress> bar_press_;
     bool bar_menu_{};
@@ -2127,7 +2195,13 @@ class App {
     std::optional<bool> bar_scroll(unsigned pointer, double dx, double dy);
     std::optional<ScrollRoom> bar_scroll_room(double x, double y) const;
     void tick_shortcut_bar(double now);
-    void press_shortcut_button(std::size_t index, double now);
+    void press_shortcut_button(std::size_t index, double now,
+                               std::shared_ptr<HeldShortcut> deferred = {});
+    std::shared_ptr<HeldShortcut> shortcut_intent(const std::string& profile, std::size_t index,
+                                                 const ShortcutAction& action) const;
+    bool held_shortcut_valid(const HeldShortcut& shortcut) const;
+    void replay_shortcut_stop(const std::shared_ptr<HeldShortcut>& shortcut);
+    void replay_shortcut(const std::shared_ptr<HeldShortcut>& shortcut);
     // Ends a run under way, saying why in the journal (R421): a fixed reason, never a label, key,
     // app or profile.
     void stop_shortcut_run(const char* reason);

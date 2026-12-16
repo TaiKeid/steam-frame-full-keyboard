@@ -713,6 +713,24 @@ void progress() {
         run_out(rig, .7, 2);
     }
 }
+void initially_released_holds() {
+    const auto held = macro({keys_of({{{}, "KeyA"}}), wait_of(100)}, {MacroRepeat::Mode::WhileHeld, 0});
+    Rig quick;
+    require(quick.runner.start(held, 0, false), "a deferred released hold starts its first pass");
+    require(quick.runner.hold(), "that unfinished pass still accepts a genuine rehold");
+    quick.runner.release();
+    run_out(quick, 0, .5);
+    require(quick.sink.events == Events{{KEY_A, 1}, {KEY_A, 0}} && !quick.runner.running(),
+            "a second released tap during the same unfinished pass does not duplicate it");
+    const auto single = macro({keys_of({{{}, "KeyB"}})}, {MacroRepeat::Mode::WhileHeld, 0});
+    Rig finished;
+    require(finished.runner.start(single, 0, false) && !finished.runner.running(),
+            "a released single-chord hold finishes without opening another pass");
+    require(!finished.runner.hold() && finished.runner.start(single, .1, false),
+            "a new tap after that pass finished starts a new complete pass");
+    require(finished.sink.events == Events{{KEY_B, 1}, {KEY_B, 0}, {KEY_B, 1}, {KEY_B, 0}},
+            "two completed taps owe two passes, not one merged queued hold");
+}
 int main() {
     try {
         order_and_spacing();
@@ -721,6 +739,7 @@ int main() {
         whole_or_refused();
         letters();
         stops();
+        initially_released_holds();
         progress();
         std::cout << "Shortcut runner order, spacing, refusal, letters and stops passed.\n";
     } catch (const std::exception& error) {

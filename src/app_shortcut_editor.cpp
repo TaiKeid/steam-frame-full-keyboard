@@ -2065,16 +2065,21 @@ bool App::field_down(unsigned pointer, const Key& key, double x, double y, doubl
         return false;
     }
     // As in dictation's editor: another hand's flick or tap types first.
+    const bool recheck = cjk_ && options_.background_chinese && (key_flick_ || swipe_track_);
     if (flick_track_ && flick_track_->pointer != pointer) {
         finish_flick();
     }
     if (swipe_track_ && swipe_track_->pointer != pointer && !swipe_track_->swiping) {
-        const auto track = std::move(*swipe_track_);
+        auto track = std::move(*swipe_track_);
         swipe_track_.reset();
-        type_swipe_tap(track);
+        finish_swipe_tap(track);
     }
     if (key_flick_ && key_flick_->pointer != pointer) {
         finish_key_flick();
+    }
+    // A flushed tap can start ranking after down() checked this press.
+    if (recheck && hold_press(pointer, x, y, now)) {
+        return true;
     }
     if (swipe_track_) {
         return false; // one pointer swipes at a time

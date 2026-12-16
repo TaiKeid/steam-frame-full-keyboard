@@ -93,7 +93,9 @@ class ShortcutRunner {
     // now: the output refuses it as it would a key press, or is too full
     // for a whole shortcut or a macro's next combination, the action can't
     // be sent, holds nothing, or is a Run action.
-    bool start(const ShortcutAction& action, double now);
+    // A deferred While held press already released begins one pass without a
+    // held trigger, while remaining eligible for hold() during that pass.
+    bool start(const ShortcutAction& action, double now, bool trigger_held = true);
     // Sends nothing more; what was already queued finishes.
     void stop();
     // The trigger of a While held macro let go: the pass under way

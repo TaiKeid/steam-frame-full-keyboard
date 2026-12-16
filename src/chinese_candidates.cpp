@@ -1,11 +1,9 @@
 #include "framekeyboard/chinese_candidates.hpp"
 #include "framekeyboard/cjk.hpp"
-#include <cstdlib>
 #include <glib.h>
 #include <istream>
 #include <map>
 #include <memory>
-#include <optional>
 #include <ostream>
 #include <stdexcept>
 
@@ -56,7 +54,14 @@ std::string keys_for(const std::string& method, const std::string& line) {
             }
         }
     } else {
-        for (const char c : line) {
+        auto normalized = line;
+        for (size_t at = 0; (at = normalized.find("ü", at)) != std::string::npos;) {
+            normalized.replace(at, 2, "v");
+        }
+        for (size_t at = 0; (at = normalized.find("Ü", at)) != std::string::npos;) {
+            normalized.replace(at, 2, "v");
+        }
+        for (const char c : normalized) {
             if (g_ascii_isalpha(c) || c == '\'') {
                 keys += static_cast<char>(g_ascii_tolower(c));
             }
@@ -75,40 +80,9 @@ std::string listed(const std::vector<std::string>& texts, std::size_t count) {
     }
     return result;
 }
-// Each composer loads its engine by FRAMEKEYBOARD_CHINESE_ENGINE (CjkComposer);
-// the report sets it for one engine at a time, then puts it back.
-class EngineChoice {
-  public:
-    EngineChoice() {
-        if (const char* value = std::getenv(variable)) {
-            saved_ = value;
-        }
-    }
-    ~EngineChoice() { restore(); }
-    // Empty is the keyboard's own choice.
-    void use(const std::string& engine) {
-        if (engine.empty()) {
-            restore();
-        } else {
-            setenv(variable, engine.c_str(), 1);
-        }
-    }
-
-  private:
-    static constexpr const char* variable = "FRAMEKEYBOARD_CHINESE_ENGINE";
-    std::optional<std::string> saved_;
-    void restore() {
-        if (saved_) {
-            setenv(variable, saved_->c_str(), 1);
-        } else {
-            unsetenv(variable);
-        }
-    }
-};
 // The methods each engine has (docs/languages.md, Chinese engines).
 bool has_method(const std::string& engine, const std::string& method) {
-    const bool zhuyin = method == "chinese-zhuyin";
-    return (engine == "libime" && !zhuyin) || (engine == "mcbopomofo" && zhuyin);
+    return engine == "models" && (method == "chinese-zhuyin" || method.starts_with("chinese-pinyin-"));
 }
 std::string report_line(const std::string& method, const std::string& keys, std::size_t count) {
     CjkComposer composer(method);
@@ -122,39 +96,47 @@ std::string report_line(const std::string& method, const std::string& keys, std:
     if (composer.takes_space()) {
         composer.type(' '); // A syllable still open takes the first tone.
     }
-    return "(" + composer.engine() + ")  " + composer.text() + "  [" + listed(composer.candidates(), count) +
-           "]";
+    if (count > 5 && (composer.syllables() || composer.phonetic_keys())) {
+        composer.set_candidate_list(true);
+    }
+    return "(" + composer.engine() + ")  " + composer.text() + "  [" +
+           listed(composer.candidates(), count) + "]";
 }
 } // namespace
 void report_chinese_candidates(std::istream& readings, std::ostream& report,
                                const ChineseCandidatesOptions& options) {
-    EngineChoice choice;
     // An engine's dictionaries stay loaded only while one of its composers
     // lives. As the keyboard keeps the added languages' engines
     // (App::sync_chinese()), one composer for each engine and method stays for
     // the whole report; each line still types into a fresh one.
     std::map<std::pair<std::string, std::string>, std::unique_ptr<CjkComposer>> loaded;
-    const std::vector<std::string> engines = options.engines.empty() ? std::vector<std::string>{""}
-                                                                    : options.engines;
+    const std::vector<std::string> engines =
+        options.engines.empty() ? std::vector<std::string>{""} : options.engines;
     std::string line;
     while (std::getline(readings, line)) {
+        // Both detection and explicit Zhuyin parsing step by UTF-8 width.
+        // Validate the full byte span, including any embedded NUL, first.
+        if (!g_utf8_validate(line.data(), static_cast<gssize>(line.size()), nullptr)) {
+            report << "(invalid UTF-8)\n";
+            continue;
+        }
         if (line.empty() || line.front() == '#') {
             report << line << '\n';
             continue;
         }
         report << line << '\n';
-        const auto methods = !options.methods.empty() ? options.methods
-                             : zhuyin_line(line)
-                                 ? std::vector<std::string>{"chinese-zhuyin"}
-                                 : std::vector<std::string>{"chinese-pinyin-simplified",
-                                                            "chinese-pinyin-traditional"};
+        const auto methods =
+            !options.methods.empty() ? options.methods
+            : zhuyin_line(line)
+                ? std::vector<std::string>{"chinese-zhuyin"}
+                : std::vector<std::string>{"chinese-pinyin-simplified", "chinese-pinyin-traditional"};
         for (const auto& method : methods) {
             // Cangjie and Quick have one engine, the table, whatever is compared.
             const bool table = method == "chinese-cangjie" || method == "chinese-quick";
             for (const auto& engine : table ? std::vector<std::string>{""} : engines) {
-                choice.use(engine);
                 // Every engine compared, where it has the method and was built.
-                if (!engine.empty() && (!has_method(engine, method) || !CjkComposer::supported(method))) {
+                if (!engine.empty() &&
+                    (!has_method(engine, method) || !CjkComposer::supported(method))) {
                     continue;
                 }
                 if (!loaded.contains({engine, method})) {
@@ -168,7 +150,8 @@ void report_chinese_candidates(std::istream& readings, std::ostream& report,
                 try {
                     report << report_line(method, keys_for(method, line), options.count) << '\n';
                 } catch (const std::exception& error) {
-                    report << "(" << (engine.empty() ? "default" : engine) << ")  " << error.what() << '\n';
+                    report << "(" << (engine.empty() ? "default" : engine) << ")  " << error.what()
+                           << '\n';
                 }
             }
         }

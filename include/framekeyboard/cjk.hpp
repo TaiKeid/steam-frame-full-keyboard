@@ -1,4 +1,5 @@
 #pragma once
+#include "pinyin_tone.hpp"
 
 #include <filesystem>
 #include <memory>
@@ -24,16 +25,45 @@ class CjkLearning {
 // Local Pinyin, Zhuyin, Cangjie, Quick and Hangul composition. The app owns delivery and only clears
 // this state after a successful text commit.
 //
-// Pinyin uses libime with OpenCC for Traditional output; Zhuyin uses
-// McBopomofo. FRAMEKEYBOARD_CHINESE_ENGINE can name either retained engine
-// for receiver-free comparisons, where it supports the requested method.
+// The pinned standalone CN and TW models convert phonetic input offline.
+// Cangjie and Quick retain their table engine; Hangul retains libhangul.
 class CjkComposer {
   public:
     // What an engine learns goes in `learning_dir`, its own subfolder for each
     // engine; empty learns nothing.
     explicit CjkComposer(const std::string& method, const std::filesystem::path& learning_dir = {});
     ~CjkComposer();
+    void enable_background_ranking();
+    // A hidden composer keeps its reading but must not start a new lookup.
+    void set_rank_cache_enabled(bool enabled, bool paused = false);
+    // Internal idle work policy: 0 off, 1 acknowledged field context, 2 anonymous.
+    void set_speculation_mode(unsigned mode);
+    // Returns whether the current reading has choices beyond its initial page.
+    bool set_candidate_list(bool open);
+    // Request another numbered page with the keyboard still accessible.
+    bool page_pinyin(int direction);
+    PinyinTone pinyin_tone() const;
+    bool select_pinyin_tone(int tone);
+    bool traditional_phonetic() const { return traditional_phonetic_; }
+    struct NumberedRow {
+        std::vector<std::string> choices;
+        std::size_t highlighted{};
+        bool zhuyin_chooser{};
+    };
+    // The caller supplies a stable program identity only, never a window title or field text.
+    // True when switching scopes, so callers can retire outstanding candidate presses.
+    // Optionally recover the numbered row displaced by this change only.
+    bool set_personalization(const std::string& app, bool enabled, NumberedRow* previous_row = nullptr);
+    bool poll_ranking(bool* page_unavailable = nullptr);
+    bool ranking_pending() const;
+    bool reading_full() const;
+    void settle_ranking();
     void type(char key);
+    // False defers at an overflow boundary. Resume with an empty string
+    // after polling the worker or roll the unfinished word back with nullptr.
+    bool type_pinyin_swipe(const char* word);
+    // Focus a convertible syllable, optionally extending the highlighted span.
+    void move_pinyin_segment(int direction, bool extend);
     void backspace();
     void cancel();
     void cycle(int direction);
@@ -63,6 +93,8 @@ class CjkComposer {
     void committed(bool learn);
     // After admission, before cancel(): optional for older engine modules.
     std::unique_ptr<CjkLearning> snapshot_learning();
+    // Only selections in finished(), before drop_finished(); optional in older modules.
+    std::unique_ptr<CjkLearning> snapshot_finished_learning();
     // Writes what every loaded engine learned and has not saved yet.
     static void save_learning();
     // Every loaded engine forgets what it learned into this folder, in
@@ -96,16 +128,15 @@ class CjkComposer {
         std::size_t begin{}, end{}, caret{};
     };
     std::optional<Highlight> highlight() const;
-    // The engine composing: its module's name (libime,
-    // mcbopomofo, hangul) or table for Cangjie and Quick.
+    // The engine composing: models, hangul or table.
     const std::string& engine() const;
     static bool supported(const std::string& method);
 
   private:
     struct State;
-    void propose();
+    std::unique_ptr<CjkLearning> snapshot_learning(bool finished);
     std::unique_ptr<State> state_;
-    bool phonetic_keys_{}, syllables_{};
+    bool phonetic_keys_{}, syllables_{}, traditional_phonetic_{};
 };
 // Cangjie and Quick read the tables SteamOS installs for IBus, in
 // /usr/share/ibus-table/tables. Another folder holding cangjie5.db and

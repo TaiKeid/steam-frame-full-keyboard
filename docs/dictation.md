@@ -114,6 +114,7 @@ Short conversational sentences are used rather than descriptions such as 以下�
   - The reading being composed shows in the editor at the cursor rather than in a reading line, underlined as in a text field, with the segment being converted underlined more strongly. A reading started over a selection replaces it at once, as on a PC.
   - Candidates fill the band over the editor's foot while there are any to choose; the text above it stays in view.
   - Any key that edits the editor, the mic key, Send, Undo and a tap in the text commit the reading first. Esc cancels the reading before it acts on the editor. Closing the mode drops a reading not yet committed.
+  - If a conversion cannot fit, the reading stays at its original position. Shorten or cancel it before tapping elsewhere, extending a selection or trying Paste or Undo again.
   - Before the mode opens, a reading in progress goes to the application, as before any other key.
 
 ### Esc
@@ -129,6 +130,9 @@ Esc in dictation mode is local and never reaches the application.
 ### Send
 
 - **Send** types the editor text into the focused application, clears the editor and returns to the normal keyboard. It never presses Enter, so the text waits in the application until you submit it. It is disabled while the editor is empty.
+- Press and release **Send** on the same enabled key. Sliding onto it from another key or tapping it while disabled leaves the draft in the editor. Moving the panel or switching pointers while holding **Send** cancels that press.
+- If you release **Send** while the other hand holds a letter, tone, pull or candidate, or while a choice is still loading, finish the gesture and review the text before pressing **Send** again.
+- If the conversion would take the draft over 1,000 characters, **Send** leaves it open. Shorten the draft or replace selected text, then press **Send** again.
 - **Enter** in the editor only adds a line break.
 - **Line breaks:**
   - Line breaks and spaces at the start and end are dropped.
@@ -150,7 +154,7 @@ Esc in dictation mode is local and never reaches the application.
   - Text the target acknowledged leaves the editor.
   - A commit that timed out may have arrived anyway, so the editor underlines the text that may have arrived in amber: the one character that timed out when text went one character at a time, or the whole commit otherwise. Editing the marked text removes the mark.
 - **Send while capturing:** capture stops, Send waits for pending phrases, then sends. The wait can be canceled with Esc, and ends with a notice when one phrase takes longer than recognition may (35 s on the device, 15 s with a server, 45 s with the fallback); each phrase recognized restarts it.
-- **Target:** Send types into the window that has keyboard focus when it is pressed. If another window takes focus before it finishes, by a click or because closing the dashboard moved the focus, Send stops there, and the rest stays in the editor, marked in amber where it may have arrived; Send again types it wherever focus is then. Inside SteamOS's Desktop, switching windows also stops Send, even when both windows belong to the same application. A focus change during Paste stops any remaining paste keystrokes.
+- **Target:** Send types into the window that has keyboard focus when it is pressed. If focus moves while you hold Send or while the press waits for conversion, releasing it keeps the draft in the editor. If another window takes focus once sending has started, by a click or because closing the dashboard moved the focus, Send stops there, and the rest stays in the editor, marked in amber where it may have arrived; Send again types it wherever focus is then. Inside SteamOS's Desktop, switching windows also stops Send, even when both windows belong to the same application. A focus change during Paste stops any remaining paste keystrokes.
 
 ## Type as I speak
 

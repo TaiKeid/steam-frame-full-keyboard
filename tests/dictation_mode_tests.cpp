@@ -1066,6 +1066,37 @@ void language_tests() {
                     !app.view().dictation->candidates,
                 "Space chooses the first candidate into the editor");
     }
+    {
+        Sink sink;
+        App app(options, sink);
+        open_editor(app);
+        wait_until(app, [&] { return editor_text(app) == "Hello there."; });
+        settle(app);
+        // Fill up to one free character without changing the fake helper's
+        // phrase. Its undo record must survive the refused conversion.
+        const std::string padding(DictationEditor::hard_limit - 1 - editor_text(app).size(), ' ');
+        const auto [x, y] = key_center(app, "Space");
+        for (size_t i = 0; i < padding.size(); ++i) {
+            app.down(0, x, y, clock);
+            app.up(0, x, y);
+        }
+        require(editor_text(app) == "Hello there." + padding &&
+                    !app.view().disabled_keys.contains("Dictation-undo"),
+                "the original phrase can still be undone");
+        type_text(app, "nihao");
+        const auto before = editor_text(app);
+        press(app, "Dictation-undo");
+        require(editor_text(app) == before && app.view().dictation->candidates &&
+                    !app.view().disabled_keys.contains("Dictation-undo"),
+                "Undo waits when the current conversion cannot fit");
+        for (int i = 0; i < 3; ++i) {
+            press(app, "Backspace");
+        }
+        press(app, "Dictation-undo");
+        require(editor_text(app) == padding + "你" &&
+                    app.view().disabled_keys.contains("Dictation-undo") && sink.text.empty(),
+                "a shorter conversion fits before Undo removes the earlier phrase exactly once");
+    }
 }
 
 // The editor's arrows follow the screen: in right-to-left text Right moves
