@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### Chinese input
+
+- Two bundled offline models replace the previous Pinyin and Zhuyin engines. Simplified Pinyin uses one model. Traditional Pinyin and Zhuyin share the other. When you switch to a layout, its model loads in the background so you can type right away. The keyboard frees the memory after five minutes of inactivity.
+- Both Pinyin modes now keep up to 72 keystrokes editable, up from 30. Use the arrow keys to [correct a character or word](docs/languages.md#correcting-a-character-or-word-in-either-pinyin-method) without retyping the rest. In Traditional Pinyin, you can also narrow the choices by tone.
+- For [common phrases](docs/languages.md#shortcuts-and-mistaps-in-pinyin), type initials or mix them with full syllables. Try `nh` or `nih` for 你好 and `dwyx` for 等我一下. If you hit a neighboring key by mistake, you may see a correction you can tap.
+- Pinyin and Zhuyin now suggest gaming terms such as 开麦 / 開麥. Earlier text about teammates or voice chat can move them to the first choice.
+- The keyboard shows up to five choices first and loads more on demand, up to 50 in total. Tap ∨ to expand the list. A spinner appears if the first choices take longer than 200 ms.
+- Zhuyin corrections leave the surrounding characters in place. If a long reading would force the keyboard to send text past the cursor, it asks you to confirm the reading first.
+- The keyboard can learn Pinyin phrases you correct. Traditional Pinyin and Zhuyin also support [personal vocabulary](docs/languages.md#personal-vocabulary-in-traditional-pinyin-and-zhuyin) and learn choices separately for each recognized app.
+
+**Upgrading from 0.20.1?** The new models start with a fresh learning history. Your previous Chinese learning files stay on disk.
+
+### Quick English
+
+- Tap **中 / 英** on a Chinese keyboard to type English letters and punctuation without adding another layout. Tap **英 / 中** to switch back.
+- Quick English shares the English (US) swipe dictionary, word completions and learned words. These also work in English mode on Korean and integrated Japanese keyboards. On the Japanese flick keyboard, finish any open reading first.
+
+### Other changes
+
+- With swipe typing on, switching windows while holding a letter or drawing a swipe cancels the gesture. Switching languages after a swipe lets the word finish in its original field.
+- When typing with both hands, holding a completion or swipe alternative no longer applies it to a later word. If the candidate row fits without scrolling, the laser can drift within the choice you pressed.
+- In the dictation editor, sliding from another key onto **Send** no longer submits the draft. If focus changes while you hold **Send** or a conversion would exceed the editor’s character limit, the draft stays open.
+- Settings no longer shows a language-specific accuracy warning for on-device dictation.
+- The [desktop simulator](docs/simulator.md#replay-a-physical-key-sequence) can replay a pasted sequence of physical keys without adding a final commit.
+
 ## 0.20.1: Swipe typing and private fields
 
 - With **Replace native keyboard** enabled, Steam's own keyboard now handles Steam inputs marked as passwords, including a field that changes type while open. This keeps password entry out of Full Keyboard's suggestions and learned words.
