@@ -391,6 +391,32 @@ An exact learned Pinyin phrase of 2–12 Han characters can also return
 when it fell outside the beam. The engine checks its full spelling against
 the current dictionary, including explicit syllable boundaries.
 
+The Chinese script switch shares the toolbar action used by Japanese.
+It commits before changing the temporary input mode and keeps the Chinese
+profile loaded. Latin mode bypasses phonetic input, punctuation conversion,
+Pinyin swipe recognition and phonetic key legends. Password and PIN fields
+continue to bypass the composer.
+
+`src/chinese_phrases.inc` contains 276 manually specified everyday and game
+chat readings. Each has two integer frequency weights. Each weight is
+the bit length of the number of non-overlapping occurrences within every
+17th indexed training window, starting at zero. The Simplified sample used
+3,162,999 scale and continuation windows. The Traditional sample used
+3,061,478 base windows, counting each source file once. Only aggregate
+counts for the predefined phrases were used. No private learning records
+or evaluation inputs go into these counts.
+
+`src/chinese_phrases.hpp` matches a whole syllable or its initial at each
+boundary. A separate check allows exactly one neighbouring QWERTY letter
+in an incomplete full spelling. Both paths validate the result against the
+loaded reading table and use no additional neural forwards. The row keeps
+track of which choices consume all raw keys, including any unparsed tail.
+The original spelling survives undo, and these picks bypass learning.
+Opening the list keeps the first five in place and can recover displaced
+native choices. Full Pinyin and Zhuyin can expose a matching game term
+before personalization. A cue in the existing field context can promote it
+to first place. Shopping cues suppress that promotion.
+
 Pinyin segment correction retains the raw keys, the selected conversion
 and the key offset after each Han character. Moving the selection queries
 only its spelling, using the unchanged left side as additional context.

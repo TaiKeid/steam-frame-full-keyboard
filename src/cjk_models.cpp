@@ -1,5 +1,6 @@
 #include "chinese_model.hpp"
 #include "chinese_personal.hpp"
+#include "chinese_phrases.hpp"
 #include "chinese_rank_worker.hpp"
 #include "cjk_engine.hpp"
 #include "cjk_module.hpp"
@@ -230,7 +231,17 @@ struct ReadingState {
     std::string spelling_, display_spelling_, front_;
     std::optional<PinyinEdit> edit_;
     // Prefix selections remain editable until their complete delivery.
-    std::vector<std::pair<std::string, std::string>> pinyin_picks_;
+    struct PinyinPick {
+        std::string reading, text;
+        bool learnable;
+    };
+    std::vector<PinyinPick> pinyin_picks_;
+    // Only these choices consume the whole spelling instead of its legal
+    // prefix. They must travel with the row across swipe rollback.
+    std::vector<std::string> whole_offers_;
+    bool whole_offer(const std::string& word) const {
+        return std::find(whole_offers_.begin(), whole_offers_.end(), word) != whole_offers_.end();
+    }
     struct FrontPick {
         std::size_t end;
         std::string reading, text;
@@ -578,7 +589,7 @@ class ModelEngine final : public CjkEngine, private ReadingState {
             if (!spelling_.empty()) {
                 spelling_.pop_back();
             } else if (!pinyin_picks_.empty()) {
-                spelling_ = pinyin_picks_.back().first;
+                spelling_ = pinyin_picks_.back().reading;
                 chosen_keys_ -= spelling_.size();
                 pinyin_picks_.pop_back();
             } else {
@@ -747,7 +758,10 @@ class ModelEngine final : public CjkEngine, private ReadingState {
                 return front_ + picked_text() + edit_->text + spelling_.substr(covered_);
             }
             return front_ + picked_text() +
-                   (typed_ || shown_.empty() ? spelling_ : shown_.front() + spelling_.substr(covered_));
+                   (typed_ || shown_.empty()
+                        ? spelling_
+                        : shown_.front() + (whole_offer(shown_.front()) ? std::string{}
+                                                                        : spelling_.substr(covered_)));
         }
         if (pending_) {
             std::string raw = front_;
@@ -809,6 +823,9 @@ class ModelEngine final : public CjkEngine, private ReadingState {
                 return;
             }
             const auto& word = shown_.at(selected_);
+            if (whole_offer(word)) {
+                return;
+            }
             auto ends = model_->pinyin_endpoints(std::string_view(spelling_).substr(0, covered_), word);
             if (ends.empty()) {
                 return;
@@ -956,7 +973,11 @@ class ModelEngine final : public CjkEngine, private ReadingState {
             picks.emplace_back(pick.reading, pick.text);
         }
         if (!zhuyin_ && !finished_only) {
-            picks.insert(picks.end(), pinyin_picks_.begin(), pinyin_picks_.end());
+            for (const auto& pick : pinyin_picks_) {
+                if (pick.learnable) {
+                    picks.emplace_back(pick.reading, pick.text);
+                }
+            }
             if (edit_ && edit_->corrected) {
                 picks.emplace_back(spelling_.substr(0, covered_), edit_->text);
             }
@@ -1026,9 +1047,11 @@ class ModelEngine final : public CjkEngine, private ReadingState {
     std::vector<size_t> unit_offsets_{0};
     std::string context_, converted_;
     void accept_pinyin(const std::string& text) {
-        pinyin_picks_.emplace_back(spelling_.substr(0, covered_), text);
-        chosen_keys_ += covered_;
-        spelling_.erase(0, covered_);
+        const bool offer = whole_offer(text);
+        const auto used = offer ? spelling_.size() : covered_;
+        pinyin_picks_.push_back({spelling_.substr(0, used), text, !offer});
+        chosen_keys_ += used;
+        spelling_.erase(0, used);
         edit_.reset();
         covered_ = 0;
         shown_.clear();
@@ -1060,7 +1083,7 @@ class ModelEngine final : public CjkEngine, private ReadingState {
     std::string picked_text() const {
         std::string result;
         for (const auto& pick : pinyin_picks_) {
-            result += pick.second;
+            result += pick.text;
         }
         return result;
     }
@@ -1230,6 +1253,7 @@ class ModelEngine final : public CjkEngine, private ReadingState {
     }
     std::vector<std::string> lookup(const std::string& key, Calculate calculate, bool active,
                                     const std::string& reading, const std::string& exact,
+                                    const std::string& context,
                                     const std::vector<std::string>& sounds = {}) {
         ChineseModel::Menu menu;
         if (worker_) {
@@ -1241,6 +1265,9 @@ class ModelEngine final : public CjkEngine, private ReadingState {
                 cache_key_ = key;
             }
             menu = cache_choices_;
+        }
+        if (active && !edit_ && (zhuyin_ || spelling_ == reading)) {
+            chinese_phrases::game_choice(*model_, traditional_, reading, sounds, context, menu);
         }
         if (active && allow_learning_) {
             auto& row = menu.choices;
@@ -1538,8 +1565,10 @@ class ModelEngine final : public CjkEngine, private ReadingState {
         // text and the raw reading exactly as they were for an explicit retry.
         auto end = front_.size();
         for (const auto& pick : pinyin_picks_) {
-            end += pick.second.size();
-            front_picks_.push_back({end, pick.first, pick.second});
+            end += pick.text.size();
+            if (pick.learnable) {
+                front_picks_.push_back({end, pick.reading, pick.text});
+            }
         }
         front_ += prefix;
         pinyin_picks_.clear();
@@ -1640,7 +1669,7 @@ class ModelEngine final : public CjkEngine, private ReadingState {
              preferred](MenuSize size, std::stop_token stop) {
                 return model->zhuyin_menu(sounds, context, {size, preferred}, stop, session);
             },
-            active, reading, preferred, sounds);
+            active, reading, preferred, context, sounds);
     }
     void refresh() {
         retire_empty_scope();
@@ -1691,7 +1720,38 @@ class ModelEngine final : public CjkEngine, private ReadingState {
         text.remove_prefix(size);
         return unit;
     }
+    void offer_phrases(const std::string& context) {
+        if (edit_ || spelling_.empty()) {
+            return;
+        }
+        const bool complete = covered_ == spelling_.size();
+        // With no native prefix the entire compact row is available.
+        const auto offers = chinese_phrases::suggestions(*model_, traditional_, spelling_, complete,
+                                                         context, shown_.empty() ? initial_count : 2);
+        if (offers.words.empty()) {
+            return;
+        }
+        // Keep the native first choice for a legal spelling and for
+        // corrections. Enter still sends the literal input in all cases.
+        const bool lead = offers.abbreviated && !complete;
+        if (!lead && shown_.empty()) {
+            shown_.push_back(spelling_);
+            whole_offers_.push_back(spelling_);
+        }
+        size_t at = lead ? 0 : 1;
+        for (const auto& word : offers.words) {
+            if (std::find(shown_.begin(), shown_.end(), word) == shown_.end()) {
+                shown_.insert(shown_.begin() + at++, word);
+                whole_offers_.push_back(word);
+            }
+        }
+        if (shown_.size() > initial_count) {
+            shown_.resize(initial_count);
+            expandable_ = true;
+        }
+    }
     void update_view() {
+        whole_offers_.clear();
         if (!zhuyin_) {
             if (edit_ && !edit_->selecting) {
                 shown_ = {edit_->text};
@@ -1706,12 +1766,13 @@ class ModelEngine final : public CjkEngine, private ReadingState {
             } else {
                 covered_ = model_->pinyin_prefix_length(spelling_);
             }
+            const auto context = pinyin_context();
             if (!covered_) {
                 shown_.clear();
+                offer_phrases(context);
                 return;
             }
             const auto reading = pinyin_reading();
-            const auto context = pinyin_context();
             const auto preferred = this->preferred(reading);
             const auto key = std::to_string(context.size()) + ":" + context + reading + ":" + preferred;
             shown_ = lookup(
@@ -1720,8 +1781,9 @@ class ModelEngine final : public CjkEngine, private ReadingState {
                                                                                   std::stop_token stop) {
                     return model->pinyin_menu(reading, context, {size, preferred}, stop, session);
                 },
-                true, reading, preferred);
-            if (!edit_ && !shown_.empty()) {
+                true, reading, preferred, context);
+            offer_phrases(context);
+            if (!edit_ && !shown_.empty() && !whole_offer(shown_.front())) {
                 const auto ends = model_->pinyin_endpoints(reading, shown_.front());
                 for (auto i = ends.rbegin(); i != ends.rend(); ++i) {
                     if (*i < spelling_.size() && spelling_[*i] != '\'' && *i &&

@@ -81,6 +81,65 @@ void check_menu(CreateCjkEngine create, SetCandidateList list, SetCjkRankCache p
                 "the edited syllable offers expansion after the whole reading settles");
     }
 }
+void check_chat(CreateCjkEngine create, SetCandidateList list, bool tw) {
+    std::unique_ptr<CjkEngine> e(
+        create(tw ? "chinese-pinyin-traditional" : "chinese-pinyin-simplified", ""));
+    e->enable_background_ranking();
+    auto query = [&](const char* keys, const char* context = "") {
+        e->cancel();
+        e->set_context(context);
+        type(*e, keys);
+        e->settle_ranking();
+        return e->candidates();
+    };
+    for (auto [keys, expected] : {std::pair{"nh", "你好"},
+                                  {"nih", "你好"},
+                                  {"nhao", "你好"},
+                                  {"nzne", tw ? "你在哪兒" : "你在哪儿"},
+                                  {"dwyx", "等我一下"},
+                                  {"dengwyx", "等我一下"},
+                                  {"sd", "稍等"},
+                                  {"zb", "走吧"},
+                                  {"xx", tw ? "下線" : "下线"},
+                                  {"zlyj", tw ? "再來一局" : "再来一局"}}) {
+        const auto row = query(keys);
+        const auto it = std::find(row.begin(), row.end(), expected);
+        require(it != row.end() && row.size() <= 5, "initials or mixed input offers the whole phrase");
+        e->choose(static_cast<int>(it - row.begin()));
+        require(!e->has_reading() && e->text() == expected, "choice consumes the full shortcut");
+        e->backspace();
+        e->settle_ranking();
+        require(e->candidates() == row, "backspace restores the original keys");
+        e->as_typed();
+        require(e->text() == keys, "literal Enter keeps the original spelling");
+    }
+    const auto typo = query("nihap");
+    require(typo.size() == 5 && typo[1] == "你好" && e->text() != "你好",
+            "neighbour suggestion never silently replaces input");
+    require(list(e.get(), true), "mistap does not hide remaining alternatives");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!e->poll_ranking() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const auto expanded = e->candidates();
+    require(expanded.size() > 5 && expanded.size() <= 50 &&
+                std::equal(typo.begin(), typo.end(), expanded.begin()),
+            "expansion preserves the offer");
+    e->choose(1);
+    require(e->text() == "你好" && !e->has_reading(), "correction consumes stray letter");
+    for (auto keys : {"nihaq", "nihai", "n'h", "gg"}) {
+        const auto row = query(keys);
+        require(std::find(row.begin(), row.end(), "你好") == row.end(),
+                "respect non-neighbours, legal syllables and separators");
+    }
+    const auto mic = tw ? "開麥了嗎" : "开麦了吗";
+    require(query("kmlm").at(0) == mic && query("kmlm", "商品价格").at(0) != mic,
+            "ambiguous initials use the current context without changing the literal keys");
+    const auto neutral = query("kaimailema");
+    require(neutral.size() == 5 && neutral[1] == mic, "neutral context offers mic behind sale");
+    require(query("kaimailema", "队友语音").at(0) == mic, "game context prefers mic");
+    require(query("kaimailema", "游戏发售").at(0) != mic, "sale context wins over game cue");
+}
 } // namespace
 int main(int argc, char** argv) {
     try {
@@ -129,6 +188,14 @@ int main(int argc, char** argv) {
         auto list =
             reinterpret_cast<SetCandidateList>(dlsym(module, "framekeyboard_set_candidate_list_v1"));
         require(list, "model module exposes candidate expansion");
+        check_chat(factory, list, false);
+        check_chat(factory, list, true);
+        {
+            std::unique_ptr<CjkEngine> zh(factory("chinese-zhuyin", ""));
+            zh->set_context("隊友語音");
+            type(*zh, "d9 a94xk7a87");
+            require(zh->text() == "開麥了嗎", "tone-compatible gaming phrase in Zhuyin");
+        }
         check_menu(factory, list, policy, "chinese-pinyin-simplified", "shijie");
         check_menu(factory, list, policy, "chinese-pinyin-traditional", "shijie");
         check_menu(factory, list, policy, "chinese-zhuyin", "g4ru,4");

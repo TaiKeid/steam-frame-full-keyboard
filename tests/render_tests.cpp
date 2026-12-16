@@ -201,6 +201,24 @@ void conversion_spinner() {
     require(std::abs(compare.incremental.next_change() - 6.2) < 1e-6,
             "a hidden composition does not resume with a stale spinner");
 }
+void candidate_drift() {
+    CandidateStrip strip;
+    const auto measure = [](const auto&) { return 100.; };
+    const auto tap = [&](double dx, double dy) {
+        strip.down(0, 32, 22, 1);
+        strip.move(0, 32 + dx, 22 + dy, 1.03);
+        strip.move(0, 32, 22, 1.05);
+        return strip.up(0, 32, 22, 1.06).chosen;
+    };
+    strip.set({0, 0, 692, 44}, {"a", "b", "c", "d", "e"}, 0, measure);
+    if (strip.scroll_limit() || tap(31, 0) != 0 || tap(103, 0) || tap(130, 0) || tap(0, 30)) {
+        throw std::runtime_error("a fitting row allows drift only inside the original chip");
+    }
+    strip.set({0, 0, 300, 44}, {"a", "b", "c", "d", "e"}, 0, measure);
+    if (!strip.scroll_limit() || tap(21, 0)) {
+        throw std::runtime_error("a scrollable row still recognizes a drag");
+    }
+}
 void candidate_menu_resize() {
     const auto profiles = load_profiles({}, {});
     for (const auto& [layout, language] :
@@ -2814,6 +2832,7 @@ int main() {
         shortcut_bar("neon", 1);
         shortcut_bar("aurora", 1);
         no_stray_lines();
+        candidate_drift();
         candidate_menu_resize();
         candidate_scrolling();
         handle_states();

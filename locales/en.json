@@ -128,6 +128,7 @@
         "ime.engine-unavailable": "{engine} engine unavailable. Choose another language.",
         "ime.hangul-unavailable": "Korean two-set engine unavailable",
         "ime.hint.cangjie": "倉頡 → Space/1–5: select · Enter: commit · Esc: cancel",
+        "ime.hint.chinese-latin": "English input · Tap 英 / 中 to return to Chinese",
         "ime.hint.flick": "フリック入力 → 空白: 変換 · 改行: 確定 · ↶: 戻す",
         "ime.hint.flick-digits": "数字入力 · あA1: かな入力に戻る",
         "ime.hint.flick-latin": "英字入力 · あA1を左にフリック: かな入力に戻る",

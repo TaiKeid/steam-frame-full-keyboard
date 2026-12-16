@@ -53,6 +53,10 @@ Test a form that submits on Enter and a multiline field that inserts a newline. 
 
 Use a fresh test profile and a private receiver. Check the [input guide](languages.md#chinese-engines) with the network disconnected.
 
+- Try `nh`, `nih`, `dwyx` and `dengwyx` in both Pinyin modes. Select 你好 from `nihap` and verify that no trailing letter remains. Try Enter for the unchanged letters. Verify that `gg` can still be typed literally.
+- Compare `kaimailema` after a voice chat cue and a sale cue. Check both scripts and the equivalent tone-marked Zhuyin. Verify that expanding the menu preserves the first choices.
+- On a compact row that fits, move the laser across the same wide candidate and release. Repeat after leaving it and returning. Only the first gesture should commit. Verify that a wider row still scrolls.
+- Tap **中 / 英** with a pending reading, try a refused delivery, then try again. Verify the Latin legends, English hint, letters and punctuation. Tap **英 / 中** to resume Chinese. Check both Pinyin modes, Zhuyin, Cangjie and Quick.
 - In both Pinyin modes, type `nihao`. In Zhuyin, use the physical keys `su3cl3`. Check the first row, then try `shi` in Pinyin and expand with ∨. Verify that the first choices stay in place and that a later choice delivers the displayed text.
 - In Pinyin, compare `=` then `1` with the sixth expanded choice. Let the application identity resolve without a field update while a number or Space waits for that page. Check two forward pages followed by `-`. In Traditional Pinyin, try tone 3 and reset on `mai''mai`.
 - With Pull for Shift on, pull Quote in a Pinyin reading and Digit2 in Zhuyin during conversion. Confirm that input stays responsive and that the symbol follows the conversion once. Change targets before the result arrives and verify that neither reaches the new field.

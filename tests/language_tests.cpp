@@ -1721,11 +1721,10 @@ void app_composition(const Profiles& profiles, const std::string& group = "") {
         const auto english = app.view();
         app.apply({"en-us-full", id, "graphite"});
         const auto controls = app.view().controls;
-        require(std::none_of(controls.begin(), controls.end(),
-                             [](const auto& control) {
-                                 return control.id.starts_with("cjk-") || control.id == "ime-toggle";
-                             }),
-                "Chinese and Korean type their own script only, and the keys commit and cancel");
+        require(std::count_if(controls.begin(), controls.end(),
+                              [](const auto& c) { return c.id == "ime-toggle"; }) ==
+                    (std::string_view(id).starts_with("zh-") ? 1 : 0),
+                "Chinese has a script toggle and Korean retains its own key");
         // The reading has a line of its own and the candidates the toolbar's
         // row; the case fits the keys, with no room left at the sides.
         require(app.view().ime_band &&

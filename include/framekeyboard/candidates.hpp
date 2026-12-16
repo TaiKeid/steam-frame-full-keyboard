@@ -33,8 +33,9 @@ struct CandidateStripView {
 
 // Japanese candidates in one row of chips (docs/japanese.md). A laser drag
 // scrolls the row sideways and a quick one glides on, like the emoji grid; a
-// chip picks on release over the chip it was pressed on, if the laser hardly
-// moved. A press on a gliding row only catches it. Panel coordinates.
+// chip picks on release over the original chip unless the gesture scrolled.
+// When the row fits, the laser can move freely within that chip.
+// A press on a gliding row only catches it. Panel coordinates.
 //
 // With a list area the strip is open, as a phone's ∨ opens it: the row holds
 // the chips that fit from the start and stops scrolling, and the rest wrap

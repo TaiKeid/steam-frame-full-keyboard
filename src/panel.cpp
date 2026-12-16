@@ -1833,7 +1833,11 @@ void draw_key_at(cairo_t* cr, const PanelView& view, const Key& key, double amou
         label(cr, center, middle, t.font_size, view.language->font, t.legend, true);
         return;
     }
-    auto text = view.keymap->legend(key, legend_modifiers, marks.caps, marks.num);
+    const auto key_legend = [&](const auto& mods) {
+        return view.chinese_latin ? view.keymap->keymap_legend(key, mods, marks.caps, marks.num)
+                                  : view.keymap->legend(key, mods, marks.caps, marks.num);
+    };
+    auto text = key_legend(legend_modifiers);
     if (const auto custom = view.key_labels.find(key.id); custom != view.key_labels.end()) {
         text = custom->second;
     }
@@ -1853,14 +1857,14 @@ void draw_key_at(cairo_t* cr, const PanelView& view, const Key& key, double amou
                text.size() < 5) {
         auto shifted = legend_modifiers;
         shifted.insert(key_code("ShiftLeft"));
-        secondary = view.keymap->legend(key, shifted, marks.caps, marks.num);
+        secondary = key_legend(shifted);
         if (secondary == text) {
             secondary.clear();
         }
     } else if (!key.secondary_label.empty()) {
         auto shifted = legend_modifiers;
         shifted.insert(key_code("ShiftLeft"));
-        secondary = view.keymap->legend(key, shifted, marks.caps, marks.num);
+        secondary = key_legend(shifted);
         if (secondary == text) {
             secondary.clear();
         }
@@ -2927,6 +2931,7 @@ ImeBand ime_band(const PanelView& view) {
         case ControlKind::KeyFlicksToggle:
         case ControlKind::ShortcutsToggle:
         case ControlKind::LanguageCycle:
+        case ControlKind::ImeToggle:
             if (r.y < 50) {
                 first = std::max(first, r.x + r.width);
             } else {
@@ -5495,6 +5500,7 @@ bool PanelRenderer::paint(const PanelView& view, double now, bool force_full) {
         previous_->view.reading_room != view.reading_room ||
         // The message card moves to clear the tooltip.
         (!view.status.empty() && shown_tooltip(previous_->view) != shown_tooltip(view)) ||
+        previous_->view.chinese_latin != view.chinese_latin ||
         previous_->view.composing != view.composing || previous_->view.ime_band != view.ime_band ||
         previous_->view.ime_room != view.ime_room || previous_->view.flick_latin != view.flick_latin ||
         previous_->view.flick_digits != view.flick_digits ||

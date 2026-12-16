@@ -199,6 +199,56 @@ struct Fixture {
         return std::count(sink.events.begin(), sink.events.end(), std::to_string(code) + ":1");
     }
 };
+void chinese_script_toggle() {
+    for (const auto* language : {"zh-cn-pinyin", "zh-tw-pinyin", "zh-tw-zhuyin"}) {
+        Fixture f(language);
+        const auto toggle = [&] {
+            const auto view = f.app->view();
+            for (const auto& control : view.controls) {
+                if (control.id != "ime-toggle") {
+                    continue;
+                }
+                const auto& r = control.bounds;
+                require(r.x + r.width < ime_band(view).candidates.x,
+                        "script switch leaves room for the first candidate");
+                const auto x = r.x + r.width / 2, y = r.y + r.height / 2;
+                f.app->down(0, x, y, monotonic_seconds());
+                f.app->up(0, x, y);
+                return;
+            }
+            throw std::runtime_error("missing Chinese script toggle");
+        };
+        if (std::string_view(language) == "zh-tw-zhuyin") {
+            for (const auto* key : {"KeyS", "KeyU", "Digit3", "KeyC", "KeyL", "Digit3"}) {
+                f.tap_key(key);
+            }
+        } else {
+            f.reading();
+        }
+        f.wait_for_page([&] { return f.app->view().candidates.has_value(); });
+        f.sink.accept = false;
+        toggle();
+        require(!f.app->view().chinese_latin && !f.app->view().preedit.empty(),
+                "refusal retains the reading and script");
+        f.sink.accept = true;
+        toggle();
+        f.pump();
+        require(f.app->view().chinese_latin && f.app->view().preedit.empty() &&
+                    f.app->view().composition_hint.find("英 / 中") != std::string::npos &&
+                    f.sink.events == std::vector<std::string>{"你好"},
+                "switch delivers the reading once before Latin input");
+        f.tap_key("KeyQ");
+        f.tap_key("Period");
+        f.pump();
+        require(f.sink.events == std::vector<std::string>{"你好", "q", "."} &&
+                    f.app->selection().language == language,
+                "Latin letters and punctuation use the same Chinese profile");
+        toggle();
+        f.tap_key("KeyS");
+        require(!f.app->view().chinese_latin && !f.app->view().preedit.empty(),
+                "switching back restores conversion");
+    }
+}
 void simplified_learning_policy() {
     App::HostHints terminal;
     terminal.purpose = "terminal";
@@ -2668,6 +2718,10 @@ int main(int argc, char** argv) {
             separator_overflow();
             simplified_prefix_learning();
             std::cout << "Simplified App prefix admission, retry and learning receipts passed.\n";
+            return 0;
+        }
+        chinese_script_toggle();
+        if (argc == 2 && std::string_view(argv[1]) == "--script-toggle") {
             return 0;
         }
         pending_shift_pull();

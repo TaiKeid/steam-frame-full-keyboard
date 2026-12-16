@@ -302,9 +302,13 @@ it when you change language or layout or reload the config. Punctuation uses
 ordinary US keys. A saved selection of the former Korean 12-key (천지인) keyboard,
 including an additional language, opens as two-set Korean on US QWERTY.
 
-Chinese types its own script, its punctuation, and the letters typed with Shift
-or Caps Lock; for English words, Pinyin's Enter types the letters, or add an
-English layout as an additional language and switch with the language button.
+Tap **中 / 英** on a Chinese keyboard to type Latin letters and ordinary
+punctuation, even without an English profile. Tap **英 / 中** to return.
+The first symbol shows the current mode. Switching commits the open conversion
+first. If the field refuses it, the reading and mode stay in place. The
+language picker remains separate. Changing the language or layout or reloading
+the configuration resets the mode. Pinyin swipes pause in English mode.
+For a single English word in Pinyin, Enter still types the letters as written.
 
 Pinyin and Zhuyin keep a bounded preedit, sending its front ahead at the
 limit; Cangjie and Quick use the retained-text bound above.
@@ -353,6 +357,38 @@ In Zhuyin, learning applies separately to each selected group. For example,
 if a terminal field switches to ordinary text, confirming the same character
 again keeps it private. Choosing a different character can teach the new
 choice once the field accepts it.
+
+#### Shortcuts and mistaps in Pinyin
+
+In either Pinyin mode, try the first letter of each syllable (简拼) or mix
+initials and whole syllables (混拼). The offline list covers common messages
+and game chat. Full Pinyin still works for other phrases.
+
+| Keys | Suggested text |
+| --- | --- |
+| `nh`, `nih`, `nhao` | 你好 |
+| `dwyx`, `dengwyx` | 等我一下 |
+| `nzne` | 你在哪儿 / 你在哪兒 |
+| `zlyj` | 再来一局 / 再來一局 |
+| `kmlm` | 开麦了吗 / 開麥了嗎 |
+
+An initial can also be a complete sound. If the full reading works, its
+first choice keeps priority over a shortcut. When a key misses by one
+adjacent letter, look for the correction in the row. For example, tap
+你好 after `nihap`. The keyboard only suggests this for listed phrases
+of four or more keys when part of the spelling cannot be converted.
+An apostrophe specifies an exact boundary and turns off both shortcuts
+and mistap suggestions. Enter still types the raw letters.
+
+Choosing a shortcut or mistap suggestion uses the entire spelling. To edit
+one syllable or specify a tone, use full spelling. These shortcuts and
+mistaps do not create new learned spellings.
+
+In both Pinyin modes and Zhuyin, the row can offer a game-chat alternative
+such as 開麥了嗎 alongside 開賣了嗎. Earlier text like 隊友語音 can promote
+the microphone reading. This uses the preceding text already available
+to the keyboard. A fully visible, unexpanded row tolerates laser movement
+inside the original choice. Leave that choice to cancel the tap.
 
 #### Correcting a character or word in either Pinyin method
 

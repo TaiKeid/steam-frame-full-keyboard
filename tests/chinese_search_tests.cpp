@@ -1,4 +1,5 @@
 #include "../src/chinese_model.hpp"
+#include "../src/chinese_phrases.hpp"
 #include <filesystem>
 #include <future>
 #include <iostream>
@@ -203,6 +204,21 @@ int main(int argc, char** argv) {
                     std::vector<std::string>{"你好", "妳好", "擬好", "你郝", "妳郝"},
                 "requesting CN fast mode never changes the TW reference backend");
         ChineseModel tp_fast(tw, true, ChineseModel::Search::FastTraditionalPinyin);
+        namespace chat = framekeyboard::chinese_phrases;
+        for (const auto& phrase : chat::phrases) {
+            for (bool traditional_text : {false, true}) {
+                auto& decoder = traditional_text ? tp_fast : fast;
+                if (decoder.pinyin_endpoints(phrase.spelling(), phrase.text(traditional_text)).empty()) {
+                    std::cerr << "Invalid dictionary entry for " << (traditional_text ? "TW " : "CN ")
+                              << phrase.syllables << std::endl;
+                    throw std::runtime_error("phrase must have a legal full reading");
+                }
+            }
+        }
+        require(chat::neighbours('p', 'o') && chat::neighbours('a', 'q') && chat::neighbours('w', 'a') &&
+                    !chat::neighbours('q', 'e') && !chat::neighbours('p', 'm') &&
+                    !chat::neighbours('a', 'a'),
+                "adjacency respects the staggered US rows");
         auto tp_session = tp_fast.create_session();
         require(tp_session != nullptr, "TP fast search owns a separate per-composer cache");
         const auto dense_bounds = tp_fast.pinyin_bounds(std::string(48, 'a') + "zh");

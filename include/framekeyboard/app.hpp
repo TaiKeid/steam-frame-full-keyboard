@@ -857,7 +857,7 @@ class App {
     mutable std::map<std::string, bool> swipe_support_, suggestion_support_;
     // Whether the main language or an additional one can swipe.
     bool swipe_in_cycle_{};
-    bool swipe_enabled() const { return swipe_ && swipe_keyboard_ && !hint_private(); }
+    bool swipe_enabled() const { return swipe_ && swipe_keyboard_ && !hint_private() && !cjk_latin_; }
     void prepare_swipe();
     // Whether a press on a swipe letter starts a swipe now.
     bool swipe_starts(const std::set<int>& modifiers) const;
@@ -1438,9 +1438,9 @@ class App {
     };
     std::optional<TableDelivery> begin_table_delivery();
     void finish_table_delivery(const std::optional<TableDelivery>& ticket, const std::string& text);
-    // 한/영 switched two-set Korean to the layout's own letters. Never saved,
-    // and a change of language or layout returns it to Hangul.
-    bool hangul_latin_{};
+    // 한/영 or 中 / 英 temporarily selects the layout's own letters.
+    // Changing the layout or language resets the script.
+    bool cjk_latin_{};
     // The last key typed a digit, so Chinese , . and : type themselves.
     bool after_digit_{};
     // Punctuation with two texts that take turns, as “ and ”: by key action,

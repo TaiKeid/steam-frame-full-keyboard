@@ -548,6 +548,7 @@ struct PanelView {
     // The candidate row ends with ∨, which opens the whole list over the
     // keys, as a phone's does.
     bool ime_more{};
+    bool chinese_latin{}; // Use the physical keymap instead of phonetic or radical legends.
     // The Japanese flick mode: English shows the QWERTY page, digits turn the
     // grid into a number pad; the 「あA1」 key marks which mode is on.
     bool flick_latin{}, flick_digits{};

@@ -699,7 +699,8 @@ std::vector<Control> App::controls() const {
     if (settings_.swipe_typing) {
         const bool here = swipe_known(settings_.active.language);
         const bool flick = !profiles_.languages.at(settings_.active.language).flick.empty();
-        const bool blocked = flick || (dictation_open_ && (listening || sending_ || reveal_));
+        const bool blocked = flick || (cjk_latin_ && cjk_ && cjk_->chinese()) ||
+                             (dictation_open_ && (listening || sending_ || reveal_));
         const bool on = settings_.swipe_switch && !blocked && (swipe_in_cycle_ || here);
         // A password or PIN field takes no swipes, and suggests nothing: the
         // button says why with a lock, and its press only shakes it.
@@ -766,6 +767,12 @@ std::vector<Control> App::controls() const {
         if (control.bounds.y == 12) {
             toolbar_end = std::max(toolbar_end, control.bounds.x + control.bounds.width);
         }
+    }
+    if (cjk_ && cjk_->chinese() && !emoji_open_) {
+        add({ControlKind::ImeToggle},
+            {"ime-toggle", cjk_latin_ ? "英 / 中" : "中 / 英", {toolbar_end + 10, 12, 90, 42}});
+        result.back().enabled = !listening;
+        toolbar_end += 100;
     }
     if (host_.chrome.close) {
         add({ControlKind::Close}, {"close",
@@ -1357,6 +1364,9 @@ std::string App::game_sound_message() const {
 // are written in Japanese for everyone typing it.
 std::string App::composition_hint(const PanelView& v) const {
     const auto& method = v.language->input_method;
+    if (v.chinese_latin) {
+        return tr("ime.hint.chinese-latin");
+    }
     if (v.ime_band && !v.composing) {
         // The flick layout switches with its 「あA1」 key, a JIS keyboard with
         // 半/全. A tap on 「あA1」 goes English → digits → kana; a left flick
@@ -1530,7 +1540,8 @@ PanelView App::build_view(bool picker) const {
         }
     }
     if (cjk_) {
-        v.composing = true;
+        v.chinese_latin = cjk_latin_ && cjk_->chinese();
+        v.composing = !v.chinese_latin;
         v.preedit = cjk_->preedit();
         if (v.ime_band && !v.settings && interaction_active_ && options_.background_chinese &&
             !v.preedit.empty() && !v.candidates && cjk_->ranking_pending()) {
@@ -1558,7 +1569,7 @@ PanelView App::build_view(bool picker) const {
             }
         }
     }
-    if (cjk_ && !hangul_latin_) {
+    if (cjk_ && !cjk_latin_) {
         const auto mods = keyboard_.modifiers();
         const bool shifted =
             mods.contains(key_code("ShiftLeft")) || mods.contains(key_code("ShiftRight"));
@@ -3481,7 +3492,7 @@ void App::activate(Selection selection, bool keep_reading) {
     flick_digits_ = false;
     if (selection.layout != settings_.active.layout || selection.language != settings_.active.language) {
         katakana_ = false;     // Each language and layout starts in hiragana,
-        hangul_latin_ = false; // and in Hangul.
+        cjk_latin_ = false;    // and its native script.
     }
     profile_cjk_ = std::move(cjk);
     select_field_composer();
@@ -3664,7 +3675,7 @@ void App::reload() {
     select_field_composer();
     profiles_ = std::move(candidate);
     // The edited profile may have no 한/영 key left to switch back with.
-    hangul_latin_ = false;
+    cjk_latin_ = false;
     ++layouts_rebuilt_;
     dictation_layout_for_.reset(); // An edited layout or theme keeps its ID.
     word_list_id_.clear();         // A word list of the user's own may have changed.
@@ -5825,12 +5836,12 @@ bool App::cjk_key_for_context(const Key& key, bool execute, const std::set<int>&
         if (execute) {
             commit_cjk(); // as the language button does
             if (cjk_->empty()) {
-                hangul_latin_ = !hangul_latin_;
+                cjk_latin_ = !cjk_latin_;
             }
         }
         return true;
     }
-    if (hangul_latin_) {
+    if (cjk_latin_) {
         return false; // The keys type the layout's own letters.
     }
     for (const auto* name :
@@ -6067,7 +6078,7 @@ bool App::insert_punctuation(const Key& key, const std::set<int>& mods, const st
 }
 const std::vector<std::string>* App::chinese_punctuation(const Key& key,
                                                          const std::set<int>& mods) const {
-    if (!cjk_ || !cjk_->chinese() || key.action_kind != ActionKind::Key) {
+    if (!cjk_ || cjk_latin_ || !cjk_->chinese() || key.action_kind != ActionKind::Key) {
         return nullptr;
     }
     for (const auto* name :
@@ -6309,7 +6320,20 @@ void App::action(const ControlAction& command) {
         }
         return;
     }
-    if (kind == ControlKind::ImeToggle) {
+    if (kind == ControlKind::ImeToggle && cjk_ && cjk_->chinese()) {
+        // Keep the original script if a gesture still owns a key, or the
+        // destination refused the reading. The language picker is independent.
+        if (!swipe_waiting_ && !swipe_track_ && !key_flick_ && !pending_tap_ && commit_composition() &&
+            cjk_ && cjk_->chinese()) {
+            cjk_latin_ = !cjk_latin_;
+            after_digit_ = false;
+            candidate_list_ = false;
+            sync_candidates();
+            dirty = true;
+        }
+        return;
+    }
+    if (kind == ControlKind::ImeToggle && japanese()) {
         // The reading is typed first.
         commit_japanese();
         if (composition_.empty()) {
@@ -7830,7 +7854,7 @@ bool App::key_flick_shifts(const Key& key) const {
     if (kana_key(key)) {
         return differs(language.kana, language.kana_shift);
     }
-    if (cjk_ && !cjk_->chinese() && !hangul_latin_ && language.composition_keys.contains(key.action)) {
+    if (cjk_ && !cjk_->chinese() && !cjk_latin_ && language.composition_keys.contains(key.action)) {
         return differs(language.composition_keys, language.composition_shift); // ㅂ ㅃ
     }
     const std::set<int> shift{key_code("ShiftLeft")};
@@ -7843,18 +7867,22 @@ bool App::key_flick_shifts(const Key& key) const {
     if (g_unichar_isalpha(letter) && g_unichar_toupper(letter) == xkb_keysym_to_utf32(shifted)) {
         // Romaji and Pinyin compose lowercase letters only. A letter swipe
         // typing takes never gets here: swipes() has it first.
-        return !(japanese() && flick_mode() != FlickMode::Latin) && !(cjk_ && cjk_->chinese());
+        return !(japanese() && flick_mode() != FlickMode::Latin) &&
+               !(cjk_ && !cjk_latin_ && cjk_->chinese());
     }
     return true;
 }
 std::string App::key_flick_legend(const Key& key) const {
     const auto& language = profiles_.languages.at(settings_.active.language);
     const auto& shifted = kana_key(key) ? language.kana_shift
-                          : cjk_ && !cjk_->chinese() && !hangul_latin_
+                          : cjk_ && !cjk_->chinese() && !cjk_latin_
                               ? language.composition_shift
                               : std::map<std::string, std::string>{};
     if (const auto found = shifted.find(key.action); found != shifted.end()) {
         return found->second;
+    }
+    if (cjk_latin_ && cjk_ && cjk_->chinese()) {
+        return keymap_->keymap_legend(key, {key_code("ShiftLeft")}, false, keyboard_.num());
     }
     return keymap_->legend(key, {key_code("ShiftLeft")}, false, keyboard_.num());
 }

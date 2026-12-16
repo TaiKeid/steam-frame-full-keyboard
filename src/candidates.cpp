@@ -203,7 +203,11 @@ CandidateStrip::Event CandidateStrip::move(unsigned pointer, double x, double y,
     if (press_ && press_->pointer == pointer) {
         auto& press = *press_;
         const double at = list_ ? y : x;
-        if (!press.dragging && std::abs(at - press.at) > drag_distance) {
+        // With nothing to scroll, a controller can drift across a wide
+        // candidate. Leaving that chip still cancels, even on a return.
+        const bool fixed_chip = !list_ && press.chip >= 0 && scroll_limit() == 0;
+        if (!press.dragging &&
+            (fixed_chip ? chip_at(x, y) != press.chip : std::abs(at - press.at) > drag_distance)) {
             press.dragging = true;
             hovered_.clear();
             event.redraw = true;

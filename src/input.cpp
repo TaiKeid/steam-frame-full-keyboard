@@ -438,6 +438,10 @@ std::string LanguageMap::legend(const Key& key, const std::set<int>& modifiers, 
     if (const auto it = language_.overrides.find(key.id); it != language_.overrides.end()) {
         return it->second;
     }
+    return keymap_legend(key, modifiers, caps, num);
+}
+std::string LanguageMap::keymap_legend(const Key& key, const std::set<int>& modifiers, bool caps,
+                                       bool num) const {
     if (key.action_kind != ActionKind::Key || key.action == "Space") {
         return key.label;
     }
