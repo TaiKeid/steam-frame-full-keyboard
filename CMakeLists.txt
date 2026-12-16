@@ -359,7 +359,8 @@ endif()
 # field in its own window, for trying it without a Steam Frame. No OpenVR or
 # Vulkan, and not part of the release package.
 if(NOT CMAKE_CROSSCOMPILING)
-    add_library(simulator_core STATIC src/simulator/field.cpp src/simulator/simulator.cpp)
+    add_library(simulator_core STATIC src/simulator/field.cpp src/simulator/simulator.cpp
+                                      src/simulator/sequence.cpp)
     target_include_directories(simulator_core PUBLIC src)
     target_link_libraries(simulator_core PUBLIC keyboard_core)
     target_compile_options(simulator_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion)

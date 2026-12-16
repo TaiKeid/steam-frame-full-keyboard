@@ -94,6 +94,25 @@ Layout field_layout(cairo_t* cr, const TextField& field, const std::string& loca
     pango_layout_set_wrap(layout.get(), PANGO_WRAP_WORD_CHAR);
     return layout;
 }
+Layout sequence_layout(cairo_t* cr, const TextField& field) {
+    auto layout = text_layout(cr, field.text(), 23, {});
+    pango_layout_set_single_paragraph_mode(layout.get(), TRUE);
+    auto* attributes = pango_attr_list_new();
+    // Make real trailing spaces visible without changing their bytes or caret
+    // offsets. Literal ␣ is accepted by the parser as the same physical key.
+    pango_attr_list_insert(attributes, pango_attr_show_new(PANGO_SHOW_SPACES));
+    if (const auto range = field.selection()) {
+        auto* highlight = pango_attr_background_new(static_cast<guint16>(selected.r * 65535),
+                                                    static_cast<guint16>(selected.g * 65535),
+                                                    static_cast<guint16>(selected.b * 65535));
+        highlight->start_index = static_cast<guint>(range->first);
+        highlight->end_index = static_cast<guint>(range->second);
+        pango_attr_list_insert(attributes, highlight);
+    }
+    pango_layout_set_attributes(layout.get(), attributes);
+    pango_attr_list_unref(attributes);
+    return layout;
+}
 void button(cairo_t* cr, Rect r, const char* text, bool on) {
     rounded(cr, r, 8);
     set(cr, on ? button_on : button_fill);
@@ -129,6 +148,7 @@ std::string Simulator::app_label() const {
     return std::string("App: ") + simulated_apps[app_entry_].name;
 }
 void Simulator::next_app() {
+    cancel_sequence();
     app_entry_ = (app_entry_ + 1) % std::size(simulated_apps);
     const auto& entry = simulated_apps[app_entry_];
     std::string program;
@@ -267,6 +287,38 @@ void Simulator::press_outside(unsigned pointer, double x, double y) {
 }
 void Simulator::pointer_down(unsigned pointer, double x, double y, double now) {
     sink_.set_time(now);
+    const bool replay_pointer_event = pointer == replay_pointer || pointer == replay_shift_pointer;
+    if (!replay_pointer_event) {
+        const bool was_running = sequence_running();
+        cancel_sequence();
+        if (!on_keyboard(x, y) && sequence_button().contains(x, y)) {
+            app_->cancel_pointer(pointer);
+            pointers_[pointer].inside = false;
+            if (!was_running) {
+                start_sequence(now);
+            }
+            return;
+        }
+        if (!on_keyboard(x, y) && sequence_bounds().contains(x, y)) {
+            app_->cancel_pointer(pointer);
+            pointers_[pointer].inside = false;
+            sequence_focused_ = true;
+            auto* cr = cairo_create(canvas_.get());
+            auto layout = sequence_layout(cr, sequence_);
+            int index = 0, trailing = 0;
+            pango_layout_xy_to_index(
+                layout.get(),
+                static_cast<int>((x - sequence_bounds().x - 12 + sequence_scroll_) * PANGO_SCALE), 0,
+                &index, &trailing);
+            const auto* at = g_utf8_offset_to_pointer(sequence_.text().c_str() + index, trailing);
+            sequence_.place_caret(static_cast<std::size_t>(at - sequence_.text().c_str()));
+            cairo_destroy(cr);
+            redraw_ = true;
+            return;
+        }
+        sequence_focused_ = false;
+        redraw_ = true;
+    }
     auto& state = pointers_[pointer];
     if (!on_keyboard(x, y)) {
         state.inside = false;
@@ -321,6 +373,9 @@ void Simulator::pointer_up(unsigned pointer, double x, double y) {
     }
 }
 void Simulator::pointer_cancel(unsigned pointer) {
+    if (pointer != replay_pointer && pointer != replay_shift_pointer) {
+        cancel_sequence();
+    }
     app_->cancel_pointer(pointer);
     pointers_.erase(pointer);
     if (pointer == held && hold_) {
@@ -329,6 +384,7 @@ void Simulator::pointer_cancel(unsigned pointer) {
     }
 }
 void Simulator::toggle_hold(double x, double y, double now) {
+    cancel_sequence();
     if (hold_) {
         const auto [hx, hy] = *hold_;
         hold_.reset();
@@ -342,6 +398,7 @@ void Simulator::toggle_hold(double x, double y, double now) {
     }
 }
 void Simulator::scroll(double x, double y, double dx, double dy) {
+    cancel_sequence();
     if (on_keyboard(x, y)) {
         app_->move(mouse, x, y - popup_margin);
         app_->scroll(mouse, dx, dy);
@@ -349,6 +406,7 @@ void Simulator::scroll(double x, double y, double dx, double dy) {
 }
 bool Simulator::tick(double now) {
     sink_.set_time(now);
+    advance_sequence(now);
     bool changed = std::exchange(redraw_, false);
     if (app_->tick(now)) {
         changed |= app_->paint(now);
@@ -423,6 +481,7 @@ void Simulator::compose() {
     button(cr, app_button(), app_label().c_str(), false);
     button(cr, slow_button(), sink_.slow() ? "Slow field: on" : "Slow field: off", sink_.slow());
     button(cr, clear_button(), "Clear field", false);
+    draw_sequence(cr);
 
     // The keyboard over it all: only its case and open dropdowns are opaque.
     cairo_set_source_surface(cr, app_->renderer.surface(), 0, 0);
@@ -442,7 +501,46 @@ void Simulator::compose() {
     cairo_surface_flush(canvas_.get());
 }
 void Simulator::shutdown() {
+    cancel_sequence();
     app_->cancel();
     app_->flush_settings();
+}
+void Simulator::draw_sequence(cairo_t* cr) {
+    const auto bounds = sequence_bounds();
+    auto hint = text_layout(
+        cr, "Physical keys: type or Ctrl+V here, then Type / Enter. Space or ␣ = Space.", bar_font, {});
+    set(cr, faint);
+    cairo_move_to(cr, bounds.x, bounds.y - 26);
+    pango_cairo_show_layout(cr, hint.get());
+    rounded(cr, bounds, 8);
+    set(cr, field_fill);
+    cairo_fill_preserve(cr);
+    set(cr, sequence_focused_ ? accent : field_edge);
+    cairo_set_line_width(cr, 1.5);
+    cairo_stroke(cr);
+    auto layout = sequence_layout(cr, sequence_);
+    PangoRectangle caret{};
+    pango_layout_get_cursor_pos(layout.get(), static_cast<int>(sequence_.caret()), &caret, nullptr);
+    const double caret_x = caret.x / double(PANGO_SCALE), room = bounds.width - 24;
+    sequence_scroll_ = std::max(0.0, std::clamp(sequence_scroll_, caret_x - room + 4, caret_x));
+    int width = 0, height = 0;
+    pango_layout_get_pixel_size(layout.get(), &width, &height);
+    cairo_save(cr);
+    cairo_rectangle(cr, bounds.x + 8, bounds.y + 2, bounds.width - 16, bounds.height - 4);
+    cairo_clip(cr);
+    set(cr, ink);
+    cairo_move_to(cr, bounds.x + 12 - sequence_scroll_, bounds.y + (bounds.height - height) / 2);
+    pango_cairo_show_layout(cr, layout.get());
+    if (sequence_focused_) {
+        set(cr, accent);
+        cairo_rectangle(cr, bounds.x + 12 + caret_x - sequence_scroll_, bounds.y + 9, 2, 34);
+        cairo_fill(cr);
+    }
+    cairo_restore(cr);
+    button(cr, sequence_button(), sequence_running() ? "Cancel" : "Type", sequence_running());
+    auto status = text_layout(cr, sequence_status_, bar_font, {});
+    set(cr, faint);
+    cairo_move_to(cr, bounds.x, bounds.y + bounds.height + 8);
+    pango_cairo_show_layout(cr, status.get());
 }
 } // namespace framekeyboard::simulator

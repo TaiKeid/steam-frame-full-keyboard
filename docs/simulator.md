@@ -1,6 +1,6 @@
 # Desktop simulator
 
-The simulator runs Full Keyboard in a window on a Linux PC, typing into a text field above it. It is for trying the keyboard without a Steam Frame: for native speakers checking Japanese and Korean input, and for AI agents that drive it through computer use. It runs the keyboard's own code, the same as on the headset, but everything it types stays in its own field. Nothing it types reaches other applications or the system clipboard, but a shortcut bar Run button made in it starts a real program on the PC, as on the headset. Only learning keeps typed words on disk, in the simulator's own settings folder: Japanese and Chinese conversions and typing suggestions' words.
+The simulator runs Full Keyboard in a window on a Linux PC, typing into a text field above it. It is for trying the keyboard without a Steam Frame: for native speakers checking Japanese and Korean input, and for AI agents that drive it through computer use. It runs the keyboard's own code, the same as on the headset, but everything it types stays in its own field. The on-screen keyboard uses a private clipboard; the sequence editor below it supports explicit desktop Copy, Cut and Paste. A shortcut bar Run button made in it starts a real program on the PC, as on the headset. Only learning keeps typed words on disk, in the simulator's own settings folder: Japanese and Chinese conversions and typing suggestions' words.
 
 It runs on Linux x86-64. Windows and browser versions may follow.
 
@@ -16,7 +16,7 @@ cmake --build --preset simulator
 
 In a development build, `cmake --build build/host --target framekeyboard-simulator` builds it beside the other programs, as `build/host/framekeyboard-simulator`. An [AppImage](#appimage) runs it without building anything.
 
-The window shows the text field at the top and the keyboard below it. The keyboard's × shows, so the toolbar lays out as on the headset, but it closes nothing; close the window to quit. Below the keyboard are three buttons of the simulator's own: **App**, **Slow field** and **Clear field**. Click in the field to move its caret. The PC's own keyboard does nothing in the window: everything is typed with the on-screen keyboard.
+The window shows the text field at the top and the keyboard below it. The keyboard's × shows, so the toolbar lays out as on the headset, but it closes nothing; close the window to quit. Below the keyboard are three buttons of the simulator's own: **App**, **Slow field** and **Clear field**. Click in the top field to move its caret. The PC's own keyboard edits only the focused sequence editor at the bottom; it never types directly into the top field.
 
 ![The simulator converting にほんご, with 日本語 already typed into its field](images/simulator.png)
 
@@ -31,6 +31,18 @@ The window shows the text field at the top and the keyboard below it. The keyboa
 Moving off the keyboard is the laser leaving the panel: a key still held is let go without typing, except a repeating key such as Backspace, which repeats until the button is released. A click outside the keyboard, in the field or on the simulator's buttons, is a laser click elsewhere: it ends ↶'s chance to reopen the phrase just typed, as on the headset; moving over the field with the button up keeps it, as a laser resting off the keys does. Leaving the window altogether does not, since nothing outside it reaches the field, and neither does a move outside the window, or onto its edge, with the button up, as a pointer-driving tool parks the mouse after each click. When another window takes the focus while the button is held, the press is let go unless the pointer comes back into the window or releases within half a second; a motion far outside the window that some desktops send with the focus change is ignored meanwhile, so a flick or swipe in progress carries on. **Clear field** also cancels the keyboard's open reading, so the next word starts anew.
 
 With `FRAMEKEYBOARD_SIMULATOR_TRACE=1` set, the simulator writes the window's pointer events to stderr: presses, releases and moves with their positions, window events by SDL number, and when ↶'s chance to reopen a phrase opens or ends, after which event. It shows what a pointer-driving tool really sends. Nothing typed is written.
+
+## Replay a physical key sequence
+
+Click the editor below **App**, **Slow field** and **Clear field**, then type or press desktop **Ctrl+V** to paste a sequence. Click **Type**, or press **Enter** while the editor has focus. The sequence presses the on-screen keys at 280–360 ms intervals, with a short pause every 12 keys and roughly 45 ms holds. It appends to the current composition through the simulator's normal pointer press/release path. It adds no commit key and does not clear the field or reading. After replay, inspect the candidates and commit normally.
+
+The notation names physical US key positions, independent of the active language's legends: `a` presses `KeyA`, `6` presses `Digit6`, and `/` presses `Slash`. Uppercase letters and shifted US punctuation hold Shift for that key. The active language still decides what those keys mean. Use a full keyboard with the required physical keys and close menus before replay. A missing key or unsupported character rejects the entire sequence before any press.
+
+Actual spaces and the visible marker `␣` both press **Space**, including at the end. They are never trimmed. This matters for Zhuyin's first tone; digits and punctuation are its physical phonetic/tone keys too. For example, `su3cl3` types the Zhuyin reading of 你好, and `w;␣` ends ㄊㄤ with a first-tone Space. Pinyin can use `nihao`. A Space supplied in a Pinyin sequence retains its usual selection/commit behavior; replay sends no extra Space or Enter.
+
+An explicit desktop paste removes one terminal LF or CRLF, as a code block's Copy button may add one, while preserving every space or `␣` before it. Internal line breaks remain and are rejected. The editor shows real spaces, supports click-to-place, arrows, Home/End, Shift selection, Ctrl+A, Backspace/Delete and Ctrl+Backspace/Delete. Desktop Ctrl+C/X/V operate on this editor only while it has focus. Its text stays in memory and is not saved with settings.
+
+**Cancel** or **Esc** stops replay and releases its held keys without erasing the partial composition. Editing the sequence, clicking another control/key, changing the layout/language or losing window focus also stops it. **Clear field** still clears the reading and output. Slow field works during replay, as for manual clicks.
 
 ## Options
 
@@ -258,8 +270,8 @@ Two-set Hangul (`ko-kr`) needs libhangul when building: the build makes its engi
 
 ## Privacy
 
-- The field's text stays in the window's memory. It is never logged, saved or sent, and closing the window discards it. Japanese and Chinese learning and typing suggestions keep what they learn, as on the headset.
-- Cut, Copy and Paste send Ctrl+X, Ctrl+C and Ctrl+V to the field, which uses a clipboard of its own. The system clipboard is never read or written; dictation's paste Send also writes the field's clipboard.
+- The receiver and sequence editor's text stay in the window's memory. They are never logged or saved, and closing the window discards them. Japanese and Chinese learning and typing suggestions keep what they learn from keyboard input, as on the headset.
+- The on-screen Cut, Copy and Paste send Ctrl+X, Ctrl+C and Ctrl+V to the receiver, which uses a clipboard of its own; dictation's paste Send also writes that private clipboard. Only an explicit desktop Ctrl+V in the focused bottom sequence editor reads the system clipboard. Desktop Ctrl+C/X there copy its selected text to the system clipboard. The simulator does not poll the clipboard or read it for debugging.
 - Settings, additional languages, what Japanese, Chinese and typing suggestions learned, and emoji Recent and Favorites are saved in the simulator's settings folder, as on the headset. Dictation models, if downloaded, go to `~/.local/share/framekeyboard-simulator/models`.
 
 ## For AI agents
@@ -270,7 +282,7 @@ To check many Japanese phrases, use [`--japanese-candidates`](#japanese-candidat
 
 The simulator lives in `src/simulator/`; its AppImage's launcher, desktop entry and icon in `scripts/simulator-appimage/`. `field.cpp` is the text field and the sink that takes the keyboard's output; `simulator.cpp` draws the window's contents and routes pointers to `App`, using only Cairo and Pango; `platform_linux.cpp` finds its folders and points Anthy at a dictionary; `main.cpp` is the SDL window. A Windows port needs its own `platform` file and a `keyboard_core` that builds there.
 
-The `simulator` CTest checks the field's editing keys, caret and clipboard, the slow field's confirmations, and the keyboard typing through the simulator: flick, Enter, ↶ in normal and slow fields, English with a held Shift, Copy and Paste, and leaving the keyboard, and the shortcut bar: its editor, profiles following the App button, and a Run button, which starts a real command that writes a marker in the test's own temporary folder. `build/host/simulator-tour DIR` renders the window in a few typed states to PNG files for review, with real candidates when Anthy is set up as above.
+The `simulator` CTest checks the field's editing keys, caret and clipboard, the slow field's confirmations, and the keyboard typing through the simulator: flick, Enter, ↶ in normal and slow fields, English with a held Shift, Copy and Paste, and leaving the keyboard. It also checks physical sequence parsing, trailing spaces, paste line endings, editor replacement, paced replay through the keyboard, modifier release and cancellation, and the shortcut bar: its editor, profiles following the App button, and a Run button, which starts a real command that writes a marker in the test's own temporary folder. `build/host/simulator-tour DIR` renders the window in a few typed states to PNG files for review, with real candidates when Anthy is set up as above.
 
 The picture at the top of this page is the tour's `05b-converting-after-text.png`, scaled to 75% and cut below the window's buttons:
 

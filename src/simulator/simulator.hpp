@@ -2,6 +2,7 @@
 
 #include "field.hpp"
 #include "framekeyboard/app.hpp"
+#include "sequence.hpp"
 #include <cairo.h>
 #include <map>
 #include <memory>
@@ -72,6 +73,18 @@ class Simulator {
     std::optional<std::pair<double, double>> hold() const { return hold_; }
     static Rect slow_button();
     static Rect clear_button();
+    static Rect sequence_bounds();
+    static Rect sequence_button();
+    bool sequence_focused() const { return sequence_focused_; }
+    bool sequence_running() const { return replay_.has_value(); }
+    const TextField& sequence_editor() const { return sequence_; }
+    const std::string& sequence_status() const { return sequence_status_; }
+    void sequence_text(const std::string& text);
+    void sequence_paste(std::string text);
+    void sequence_key(const std::string& key, bool shift, bool control, double now);
+    bool start_sequence(double now);
+    void cancel_sequence();
+    void window_focus_lost();
     // App: <name> stands for another app taking the keys, going round a
     // fixed list of made-up apps: each another window and identity, with its
     // name from the simulator, never the computer's own files. Steam is
@@ -91,6 +104,9 @@ class Simulator {
     void leave(unsigned pointer);
     void press_outside(unsigned pointer, double x, double y);
     void compose();
+    void draw_sequence(cairo_t* cr);
+    std::optional<std::pair<double, double>> sequence_key_point(const std::string& action);
+    void advance_sequence(double now);
     std::string locale() const;
     Profiles profiles_;
     TextField field_;
@@ -102,6 +118,20 @@ class Simulator {
     std::uint64_t drawn_revision_{~std::uint64_t{}};
     std::size_t app_entry_{}; // the App button's
     bool redraw_{true};
+    TextField sequence_;
+    bool sequence_focused_{};
+    double sequence_scroll_{};
+    std::string sequence_status_;
+    static constexpr unsigned replay_pointer = ~0u, replay_shift_pointer = ~0u - 1;
+    struct Replay {
+        std::vector<SequenceKey> keys;
+        Selection selection;
+        Layout layout;
+        std::size_t index{};
+        double due{}, started{};
+        std::optional<std::pair<double, double>> pressed, shift;
+    };
+    std::optional<Replay> replay_;
     // Last, so it is destroyed first: App's cleanup still sends to the sink.
     std::unique_ptr<App> app_;
 };

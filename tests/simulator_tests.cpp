@@ -283,6 +283,138 @@ bool has_control(Simulator& simulator, const std::string& id) {
     return std::any_of(controls.begin(), controls.end(), [&](const Control& c) { return c.id == id; });
 }
 
+void sequence_parser() {
+    std::string error;
+    const auto pinyin = parse_key_sequence("nihao", error);
+    require(pinyin && pinyin->size() == 5 && (*pinyin)[0].action == "KeyN" &&
+                (*pinyin)[4].action == "KeyO",
+            "Pinyin is a physical key sequence, with no appended commit");
+    const auto marked = parse_key_sequence("ru4ej0␣m6au/6wu0␣", error);
+    const auto spaces = parse_key_sequence("ru4ej0 m6au/6wu0 ", error);
+    require(marked && spaces && *marked == *spaces && marked->size() == 17 &&
+                marked->back().action == "Space" && (*marked)[2].action == "Digit4" &&
+                (*marked)[11].action == "Slash",
+            "Zhuyin digits, punctuation and final marked/real spaces are exact");
+    const auto shifted = parse_key_sequence("Az!?;:/_+{}|\"<>~", error);
+    require(shifted && shifted->front() == SequenceKey{"KeyA", true} &&
+                (*shifted)[1] == SequenceKey{"KeyZ", false} &&
+                (*shifted)[2] == SequenceKey{"Digit1", true} &&
+                (*shifted)[3] == SequenceKey{"Slash", true} &&
+                (*shifted)[4] == SequenceKey{"Semicolon", false} &&
+                (*shifted)[5] == SequenceKey{"Semicolon", true},
+            "shifted punctuation names the physical key and Shift independently");
+    require(!parse_key_sequence("abc\n", error) && !error.empty(),
+            "line breaks are rejected before any replay, never turned into a commit");
+    require(!parse_key_sequence("你好", error) && !parse_key_sequence("\xff", error) &&
+                !parse_key_sequence(std::string(1025, 'a'), error),
+            "unsupported text and oversized input are refused completely");
+}
+
+void focus_sequence(Simulator& simulator) {
+    const auto bounds = Simulator::sequence_bounds();
+    simulator.pointer_down(Simulator::mouse, bounds.x + 10, bounds.y + 20, clock_now);
+    simulator.pointer_up(Simulator::mouse, bounds.x + 10, bounds.y + 20);
+}
+
+void sequence_replay(bool slow) {
+    Profile profile;
+    Simulator simulator(setup(profile, "en-us-full", "en-us", slow));
+    wait(simulator);
+    simulator.sequence_text("ignored");
+    require(simulator.sequence_editor().text().empty(), "only the focused sequence editor edits");
+    focus_sequence(simulator);
+    simulator.sequence_paste("nihao ␣ \r\n");
+    require(simulator.sequence_editor().text() == "nihao ␣ ",
+            "explicit paste removes one terminal CRLF without trimming spaces or tone markers");
+    simulator.sequence_key("KeyA", false, true, clock_now);
+    simulator.sequence_paste("abc\ndef\n");
+    require(simulator.sequence_editor().text() == "abc\ndef" && !simulator.start_sequence(clock_now),
+            "paste keeps internal line breaks so validation rejects multiple lines");
+    simulator.sequence_key("KeyA", false, true, clock_now);
+    simulator.sequence_text("wrong");
+    simulator.sequence_key("KeyA", false, true, clock_now);
+    simulator.sequence_text("aA!?1␣ ");
+    require(simulator.sequence_editor().text() == "aA!?1␣ ",
+            "Ctrl+A and insert replace the selection without trimming the end");
+    simulator.sequence_key("ArrowLeft", false, false, clock_now);
+    simulator.sequence_key("Backspace", false, false, clock_now);
+    simulator.sequence_text("␣");
+    require(simulator.sequence_editor().text() == "aA!?1␣ ",
+            "caret editing replaces a complete visible space marker");
+    simulator.field().set_clipboard("private virtual clipboard");
+    require(simulator.start_sequence(clock_now), "the whole sequence validates");
+    wait(simulator, 3.0);
+    require(!simulator.sequence_running() && simulator.field().text() == "aA!?1  ",
+            "replay uses normal keyboard presses, Shift and both trailing spaces");
+    require(simulator.field().clipboard() == "private virtual clipboard" &&
+                simulator.app().view().keyboard->modifiers().empty(),
+            "replay leaves the virtual clipboard and modifier ownership intact");
+
+    simulator.sequence_key("KeyA", false, true, clock_now);
+    simulator.sequence_text("abc\n");
+    require(!simulator.start_sequence(clock_now), "a bad entire sequence never partially starts");
+    wait(simulator, 1);
+    require(simulator.field().text() == "aA!?1  ", "invalid replay sends nothing");
+    simulator.shutdown();
+}
+
+void sequence_cancellation() {
+    Profile profile;
+    Simulator simulator(setup(profile, "en-us-full", "en-us", false));
+    wait(simulator);
+    focus_sequence(simulator);
+    simulator.sequence_text("Ab");
+    require(simulator.start_sequence(clock_now), "start cancellable replay");
+    simulator.tick(clock_now); // Shift and A are held until their timed release.
+    require(simulator.sequence_running(), "a replay is active between press and release");
+    simulator.cancel_sequence();
+    require(simulator.app().view().keyboard->modifiers().empty(), "Cancel releases replay Shift");
+    wait(simulator, 1);
+    press(simulator, "KeyX");
+    require(simulator.field().text() == "Ax", "Cancel does not erase text or leave Shift held");
+
+    focus_sequence(simulator);
+    simulator.sequence_key("KeyA", false, true, clock_now);
+    simulator.sequence_text("ab");
+    require(simulator.start_sequence(clock_now), "start timer check");
+    simulator.tick(clock_now);
+    require(simulator.field().text() == "Axa", "one key presses immediately");
+    clock_now += 10;
+    simulator.tick(clock_now);
+    require(simulator.field().text() == "Axa", "a late timer releases without a catch-up burst");
+    simulator.window_focus_lost();
+    require(!simulator.sequence_running() && !simulator.sequence_focused(),
+            "window focus loss stops replay and desktop text input");
+    wait(simulator, 1);
+    require(simulator.field().text() == "Axa", "no future key follows focus loss");
+
+    focus_sequence(simulator);
+    simulator.sequence_key("KeyA", false, true, clock_now);
+    simulator.sequence_text("abc");
+    require(simulator.start_sequence(clock_now), "start manual interruption");
+    simulator.tick(clock_now);
+    press(simulator, "KeyX");
+    wait(simulator, 1);
+    require(!simulator.sequence_running() && simulator.field().text() == "Axaax",
+            "a manual key cancels future replay before its own normal press");
+
+    focus_sequence(simulator);
+    require(simulator.start_sequence(clock_now), "start before profile change");
+    simulator.app().apply({"international-full", "de-de", "graphite"});
+    wait(simulator);
+    require(!simulator.sequence_running(), "a layout/language change cancels replay");
+    simulator.shutdown();
+
+    Profile flick_profile;
+    Simulator flick(setup(flick_profile, "ja-flick-12", "ja-flick", false));
+    wait(flick);
+    focus_sequence(flick);
+    flick.sequence_text("nihao");
+    require(!flick.start_sequence(clock_now) && flick.field().text().empty(),
+            "missing physical keys are refused rather than clicking unrelated controls");
+    flick.shutdown();
+}
+
 // Flick types kana, Enter commits it into the field, and ↶ takes the phrase
 // back out into the reading: in a slow field only once its Backspace is
 // confirmed.
@@ -689,6 +821,10 @@ int main() {
         chinese_candidate_report();
         editing();
         slow_field();
+        sequence_parser();
+        sequence_replay(false);
+        sequence_replay(true);
+        sequence_cancellation();
         japanese_reopen(false);
         japanese_reopen(true);
         english();

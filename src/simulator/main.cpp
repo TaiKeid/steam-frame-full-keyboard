@@ -253,7 +253,8 @@ int main(int argc, char** argv) {
                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI),
             SDL_DestroyWindow);
         require(window != nullptr);
-        // The physical keyboard never types: no text input, no system IME.
+        // Desktop text input is enabled only while the sequence editor owns
+        // focus. Physical keys never type into the simulated receiver.
         SDL_StopTextInput();
         std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> renderer(
             SDL_CreateRenderer(window.get(), -1, 0), SDL_DestroyRenderer);
@@ -276,6 +277,17 @@ int main(int argc, char** argv) {
             const auto p = place(output_width, output_height);
             const double ratio = double(output_width) / std::max(1, window_width);
             return std::pair{(x * ratio - p.x) / p.scale, (y * ratio - p.y) / p.scale};
+        };
+        bool editor_text_input = false;
+        auto sync_editor = [&] {
+            if (simulator.sequence_focused() != editor_text_input) {
+                editor_text_input = simulator.sequence_focused();
+                if (editor_text_input) {
+                    SDL_StartTextInput();
+                } else {
+                    SDL_StopTextInput();
+                }
+            }
         };
         // Each finger on a touch screen is a pointer of its own, numbered
         // from first_finger and reused once it lifts.
@@ -356,8 +368,92 @@ int main(int argc, char** argv) {
                     }
                     switch (event.type) {
                     case SDL_QUIT:
+                        simulator.cancel_sequence();
                         done = true;
                         break;
+                    case SDL_TEXTINPUT:
+                        if (simulator.sequence_focused()) {
+                            simulator.sequence_text(event.text.text);
+                        }
+                        break;
+                    case SDL_KEYDOWN: {
+                        const auto symbol = event.key.keysym.sym;
+                        const auto modifiers = event.key.keysym.mod;
+                        const bool control = (modifiers & KMOD_CTRL) != 0;
+                        const bool shift = (modifiers & KMOD_SHIFT) != 0;
+                        if (symbol == SDLK_ESCAPE && simulator.sequence_running()) {
+                            simulator.cancel_sequence();
+                            break;
+                        }
+                        if (!simulator.sequence_focused() || (modifiers & (KMOD_ALT | KMOD_GUI))) {
+                            break;
+                        }
+                        if (control && symbol == SDLK_v) {
+                            // The sole desktop clipboard read: an explicit Paste
+                            // gesture in this focused editor. The simulated
+                            // receiver's virtual Copy/Paste never comes here.
+                            if (char* text = SDL_GetClipboardText()) {
+                                simulator.sequence_paste(text);
+                                SDL_free(text);
+                            }
+                            break;
+                        }
+                        if (control && (symbol == SDLK_c || symbol == SDLK_x)) {
+                            const auto& editor = simulator.sequence_editor();
+                            if (const auto selection = editor.selection()) {
+                                const auto text = editor.text().substr(
+                                    selection->first, selection->second - selection->first);
+                                if (SDL_SetClipboardText(text.c_str()) == 0 && symbol == SDLK_x) {
+                                    simulator.sequence_key("Backspace", false, false, at);
+                                }
+                            }
+                            break;
+                        }
+                        std::string key;
+                        switch (symbol) {
+                        case SDLK_RETURN:
+                        case SDLK_KP_ENTER:
+                            if (!event.key.repeat && !control) {
+                                key = "Enter";
+                            }
+                            break;
+                        case SDLK_ESCAPE:
+                            key = "Escape";
+                            break;
+                        case SDLK_TAB:
+                            key = "Tab";
+                            break;
+                        case SDLK_BACKSPACE:
+                            key = "Backspace";
+                            break;
+                        case SDLK_DELETE:
+                            key = "Delete";
+                            break;
+                        case SDLK_LEFT:
+                            key = "ArrowLeft";
+                            break;
+                        case SDLK_RIGHT:
+                            key = "ArrowRight";
+                            break;
+                        case SDLK_HOME:
+                            key = "Home";
+                            break;
+                        case SDLK_END:
+                            key = "End";
+                            break;
+                        case SDLK_a:
+                            if (control) {
+                                key = "KeyA";
+                            }
+                            break;
+                        default:
+                            break;
+                        }
+                        if (!key.empty()) {
+                            simulator.sequence_key(key, shift, control, at);
+                        }
+                        break;
+                    }
                     case SDL_MOUSEMOTION:
                         // Touches arrive as fingers below, not as their mouse copies.
                         if (event.motion.which != SDL_TOUCH_MOUSEID) {
@@ -452,9 +548,13 @@ int main(int argc, char** argv) {
                     }
                     case SDL_WINDOWEVENT:
                         note("window event ", static_cast<int>(event.window.event));
-                        if (event.window.event == SDL_WINDOWEVENT_LEAVE && !mouse_pressed) {
+                        if (event.window.event == SDL_WINDOWEVENT_HIDDEN ||
+                            event.window.event == SDL_WINDOWEVENT_MINIMIZED) {
+                            simulator.window_focus_lost();
+                        } else if (event.window.event == SDL_WINDOWEVENT_LEAVE && !mouse_pressed) {
                             simulator.pointer_exit(sim::Simulator::mouse);
                         } else if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                            simulator.window_focus_lost();
                             // A release may never come: end the presses as a lost
                             // laser does, the mouse's only if it doesn't come back.
                             // The held second pointer stays, as shown.
@@ -471,8 +571,9 @@ int main(int argc, char** argv) {
                         }
                         break;
                     default:
-                        break; // Keys and text from the physical keyboard do nothing.
+                        break;
                     }
+                    sync_editor();
                     watch_reopen(event.type == SDL_MOUSEBUTTONDOWN ? "down"
                                  : event.type == SDL_MOUSEBUTTONUP ? "up"
                                  : event.type == SDL_WINDOWEVENT   ? "a window event"
