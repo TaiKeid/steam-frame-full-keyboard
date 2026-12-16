@@ -404,6 +404,10 @@ if(BUILD_TESTING)
     if(NOT CMAKE_CROSSCOMPILING)
         add_test(NAME chinese-release COMMAND "${Python3_EXECUTABLE}" -I
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/chinese_release_tests.py")
+        add_test(NAME simulator-appimage-inputs COMMAND "${Python3_EXECUTABLE}" -I
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/simulator_appimage_tests.py")
+        add_test(NAME upstream-checks COMMAND "${Python3_EXECUTABLE}" -I
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/upstream_tests.py")
         add_test(NAME locales COMMAND "${Python3_EXECUTABLE}" -I
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_locales.py" "${CMAKE_CURRENT_SOURCE_DIR}")
         add_test(NAME locales-tool COMMAND "${Python3_EXECUTABLE}" -I

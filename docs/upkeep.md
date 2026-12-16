@@ -14,7 +14,13 @@ Full Keyboard builds on pinned third-party code and data, on libraries SteamOS p
 tools/check-upstream.sh
 ```
 
-It reads each pin from the file that owns it and compares it with the upstream's latest release, using only `git ls-remote` and public metadata over HTTPS. It does not cover the two data-control protocol files, the simulator AppImage's Anthy, IBus and Chinese-table packages, or the installer AppImage's runtime; compare those by hand. **CHECK** means upstream moved, or could not be reached. Then, for each CHECK:
+The checker uses Python 3, Git and curl. It reads the pins from the files that own them and queries public upstreams over HTTPS. It compares numbered releases, package revisions, or branch heads for data pinned to a commit. It checks each AppImage runtime and appimagetool against the release asset digest, ignoring rolling `continuous` builds. For the three protocol XML files and the FUTO encoder it compares full SHA-256 hashes. The table abbreviates hashes for display. A newer protocol release can still show **current** when the file we ship is identical.
+
+**CHECK** means the pin differs or the upstream result was unavailable. Retry unavailable checks before drawing conclusions. A branch can move without changing the specific data we use. The optional libhangul row reads the last simulator build's `BUNDLED.txt` and shows **SKIPPED** if there is no local version. Review the named Leipzig corpus snapshots by hand when changing languages or vocabulary. Check system libraries separately [on SteamOS](#steamos-libraries).
+
+The private Chinese packs are skipped by default. With GitHub CLI signed in for model release access, run `tools/check-upstream.sh --models` to compare the latest published tag with the development pin. This reads release metadata only. Packaging verifies the actual archives and their contents.
+
+For each change under consideration:
 
 1. Read upstream's changelog or the diff of the files we use, and decide: update, or stay and record why.
 2. To update, change the pin where the table below says. Then update the license file and [third_party/README.md](../third_party/README.md) in the same commit.
@@ -25,7 +31,7 @@ It reads each pin from the file that owns it and compares it with the upstream's
 
 | Component | Pin lives in | Used for | After updating, run |
 | --- | --- | --- | --- |
-| whisper.cpp (and ggml) | `tools/build-whisper.sh` (`pinned=`), `third_party/whisper.cpp/LICENSE` | On-device dictation engine, `whisper-quantize` | Rebuild with `tools/build-whisper.sh` for host and frame-arm64; `dictation-helper`; the on-device benchmark on the Frame against the [limits](dictation.md#on-device-recognition) (time per phrase, memory, word errors); a headset try of each model format |
+| whisper.cpp and GGML | `tools/build-whisper.sh` (`pinned=`), `third_party/whisper.cpp/LICENSE` | On-device dictation, `whisper-quantize` and Chinese phonetic inference | Build both targets. Test dictation and compare the [Frame benchmarks](dictation.md#on-device-recognition) for each format. Run the Chinese model checks below with the new GGML. |
 | Whisper models | `dictation/dictation_helper.py`: `MODEL_REVISION`, `MODELS` (sizes, SHA-256) | Downloads in Settings | `dictation-helper` (Downloads); a real download of each format on the Frame |
 | ExecuTorch with XNNPACK | `tools/build-executorch.sh` (`pinned=`), `third_party/executorch/` | Swipe model runtime | Rebuild with `tools/build-executorch.sh`; `swipe-model`; swipe in the headset |
 | FUTO Swipe encoder | `third_party/futo-swipe/README.md` (revision, SHA-256), `model_fp32.pte` | Swipe typing | `swipe-model`; the license notice beside the setting is still accurate |
@@ -34,7 +40,7 @@ It reads each pin from the file that owns it and compares it with the upstream's
 | Chinese phonetic models | `tools/chinese_release.py` fetches the latest release for packaging. `cmake/chinese-models.cmake` pins v1.1.0 for development | Simplified Pinyin, Traditional Pinyin and Zhuyin | Recheck ordered candidates, learning and typing on both architectures. Verify archive contents and licenses against both pack manifests. Run `chinese-release-runtime` to check rejection of a correctly hashed pack with unsupported settings. |
 | Chinese character ranks | `tools/build_chinese_ranks.py` (`MCBOPOMOFO_COMMIT`, `RIME_CANTONESE_COMMIT` and the SHA-256 of the three source files), `chinese/README.md` (output hash), `third_party/chinese-ranks/` | Cangjie and Quick candidate order | Rebuild `chinese/char-ranks.txt` and update its hash; `table-composition`; the simulator's `--chinese-candidates --chinese-method chinese-quick` over common codes (我 的 這 嗎 了 嘅 first or second) |
 | AppImage Anthy, IBus and Chinese tables | `scripts/simulator-appimage/{anthy,ibus,ibus-table-chinese}.sha256` (package versions, archive hashes and payload hashes) | Desktop simulator conversion, Japanese emoji candidates, Cangjie and Quick | Check the new packages and their licenses; regenerate payload hashes from the packages; update the adjacent third-party notices; build the AppImage and try each input method. Packaging rejects unpacked inputs whose bundled bytes differ from the pins |
-| AppImage runtime (type2-runtime) | [installer](installer.md#appimage) and `third_party/README.md` (release, SHA-256), `third_party/appimage-runtime/LICENSE` | The installer's AppImage | Check that it still needs only FUSE 3; `scripts/installer-appimage.sh`; open the installer on the Frame from Dolphin |
+| AppImage runtime (type2-runtime) and appimagetool | [Installer](installer.md#appimage), `third_party/README.md` and [simulator](simulator.md#appimage) | ARM64 installer and x86-64 simulator | Verify both runtime hashes and the tool hash. Build both images, run the simulator and open the installer in Dolphin on the Frame with FUSE 3. |
 | Swipe word lists | `swipe/lexicons/README.md` (commit, source hashes), `tools/build_swipe_lexicon.py` | Swipe vocabulary | `swipe`, `swipe-chinese` |
 | Offensive word lists (LDNOOBW) | `swipe/lexicons/README.md` (Offensive words: commit, hashes), `tools/build_offensive_words.py` (`ROOTS`, `KEEP`) | Typing suggestions hold these back until used | `word-suggestions`, `typing-suggestions`; rebuild the lists after any word list changes |
 | libei client | `third_party/libei/provenance.json`, `third_party/libei/` | Typing into local apps | `ei-handshake`, `ei-recovery`; `ei-target-probe` in its own receiver; the [input matrix](acceptance.md#input-matrix). If SteamOS's own libei gains the negotiation fix, consider dropping the copy |
@@ -97,6 +103,12 @@ After any update above, run these in order and stop at the first failure:
    - dictation in editor mode and Type as I speak, on device and self-hosted, with and without a game.
 
 ## Last check
+
+2026-12-16, for 0.21.0 development
+
+- Updated ExecuTorch to 1.6.0 for swipe typing and the simulator's IBus library and Japanese emoji dictionary to 1.5.35-1. The Frame still uses its system IBus files.
+- Kept whisper.cpp 1.9.5 for now. Version 1.9.6 brings GGML 1.0.0, which removed `ggml_diag_mask_inf` used in Chinese conversion. OpenVR 2.18.4 needs event renames and runtime interface checks.
+- Review Mozc's updated dictionary and ibus-table-chinese 1.8.15-1 for candidate changes. Check the Frame's font before adopting Emoji 18.0. The overlay already has local texture changes. The wlroots XML added a deprecation notice. The standard data-control XML is unchanged in wayland-protocols 1.50.
 
 2026-12-07, for 0.20.1:
 
