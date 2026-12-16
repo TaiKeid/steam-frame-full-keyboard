@@ -33,6 +33,7 @@
       "binaryDir": "${sourceDir}/build/simulator",
       "cacheVariables": {"CMAKE_BUILD_TYPE": "RelWithDebInfo",
                          "FRAMEKEYBOARD_VR": "OFF",
+                         "FRAMEKEYBOARD_VERIFY_EXECUTORCH": "ON",
                          "FRAMEKEYBOARD_WHISPER_DIR": "$env{FRAMEKEYBOARD_WHISPER_HOST}",
                          "BUILD_TESTING": "OFF",
                          "FRAMEKEYBOARD_EXECUTORCH_DIR": "$env{FRAMEKEYBOARD_EXECUTORCH_HOST}",
@@ -54,7 +55,8 @@
       "displayName": "Steam Frame ARM64 release, without debug mode",
       "inherits": "frame-arm64",
       "binaryDir": "${sourceDir}/build/frame-arm64-release",
-      "cacheVariables": {"FRAMEKEYBOARD_DEBUG_MODE": "OFF"}
+      "cacheVariables": {"FRAMEKEYBOARD_DEBUG_MODE": "OFF",
+                         "FRAMEKEYBOARD_VERIFY_EXECUTORCH": "ON"}
     }
   ],
   "buildPresets": [

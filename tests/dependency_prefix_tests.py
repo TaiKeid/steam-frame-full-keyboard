@@ -1,5 +1,6 @@
 """Exercise package selection with conflicting CMake prefixes, without downloading dependencies."""
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -57,6 +58,34 @@ endforeach()
         missing = self.configure(FRAMEKEYBOARD_WHISPER_DIR=second, CMAKE_PREFIX_PATH=first)
         self.assertNotEqual(missing.returncode, 0)
         self.assertIn("ggml-cpu", missing.stdout)
+
+    def test_swipe_package_version(self):
+        # Configure the real simulator preset. No cross toolchain or model
+        # download is needed to check which prefixes packaging accepts.
+        prefix = self.root / "swipe"
+        config = prefix / "lib/cmake/ExecuTorch/executorch-config.cmake"
+        config.parent.mkdir(parents=True)
+        config.touch()
+        header = prefix / "include/executorch/runtime/core/version.h"
+        header.parent.mkdir(parents=True)
+        script = (ROOT / "tools/build-executorch.sh").read_text()
+        version = re.search(r"^pinned=[0-9a-f]{40} # v([\d.]+)$", script, re.M)[1]
+        command = ["cmake", "--preset", "simulator", "-B", str(self.build),
+                   "-DFRAMEKEYBOARD_WHISPER_DIR=", "-DFRAMEKEYBOARD_MODEL_PACK_DIR=",
+                   "-DFRAMEKEYBOARD_MOZC_SERVER="]
+        for installed in (version, "1.5.1", "missing", None):
+            with self.subTest(installed=installed):
+                header.unlink(missing_ok=True)
+                if installed and installed != "missing":
+                    header.write_text(f'#define ET_VERSION "{installed}"\n')
+                setting = f"-DFRAMEKEYBOARD_EXECUTORCH_DIR={prefix if installed else ''}"
+                result = subprocess.run([*command, setting], cwd=ROOT, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, text=True)
+                if installed in (version, None):
+                    self.assertEqual(result.returncode, 0, result.stdout)
+                else:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(f"ExecuTorch {version}", result.stdout)
 
 
 if __name__ == "__main__":
