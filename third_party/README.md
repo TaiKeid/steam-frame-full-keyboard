@@ -41,8 +41,8 @@ Model Weights License 1.0; see `futo-swipe/README.md` for the pinned revision
 and hash. The license requires a visible end-user notice, which Settings shows
 beside the swipe option.
 
-The weights run through ExecuTorch v1.5.1 (commit
-`3b60683923245cf472b7323426920e15623ba361`, BSD-3-Clause) with its XNNPACK
+The weights run through ExecuTorch v1.6.0 (commit
+`4776f71b6f0daa5dfc7d758d5836fc1cc0d40154`, BSD-3-Clause) with its XNNPACK
 backend, statically linked into the optional `framekeyboard-swipe` module.
 `tools/build-executorch.sh` builds it from that pinned checkout; the source is
 not vendored. `executorch/` holds the licenses of ExecuTorch, XNNPACK, cpuinfo,
@@ -83,7 +83,7 @@ API reference: https://libhangul.github.io/libhangul-doc/git/group__hangulic.htm
 
 `ibus/` records the notices for libibus and the Japanese emoji dictionary,
 read from SteamOS by the keyboard. Only the desktop simulator's AppImage
-bundles them, unchanged, from Arch Linux's `libibus` and `ibus` 1.5.32-1
+bundles them, unchanged, from Arch Linux's `libibus` and `ibus` 1.5.35-1
 packages. libibus is LGPL-2.1-or-later; the dictionary's CLDR annotations use
 the Unicode License. See `ibus/README.md`, its adjacent `COPYING`, and
 `unicode/LICENSE` for sources and licenses.

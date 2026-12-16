@@ -9,7 +9,7 @@
 # with PyTorch; set FRAMEKEYBOARD_EXECUTORCH_PYTHON to it. frame-arm64 also
 # needs FRAMEKEYBOARD_SYSROOT, as for the main build.
 set -euo pipefail
-pinned=3b60683923245cf472b7323426920e15623ba361 # v1.5.1
+pinned=4776f71b6f0daa5dfc7d758d5836fc1cc0d40154 # v1.6.0
 target=${1:?target}
 source_dir=$(cd -- "${2:?source}" && pwd)
 prefix=${3:?prefix}
