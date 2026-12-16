@@ -7,7 +7,7 @@ and then cost. Japanese input completes a partly typed reading to them
 
 The list is derived from Mozc's open-source dictionary,
 `src/data/dictionary_oss/` of https://github.com/google/mozc at commit
-`74f8ee66c5546d1f3ce4fadbef23a3b402239eed`. Only dictionary forms of nouns,
+`0066d6ddd63723c814b795ca0ff950b32224b8dc`. Only dictionary forms of nouns,
 verbs, adjectives, adverbs, interjections, adnominals and conjunctions are
 kept, pronouns among them: no proper nouns, particles, affixes, inflected stems,
 compounds Mozc built from another word (顔全体, 今日の給食), words written in
@@ -24,16 +24,16 @@ python3 -I tools/build_japanese_words.py <mozc>/src/data/dictionary_oss japanese
 
 | Source file | SHA-256 |
 | --- | --- |
-| `dictionary00.txt` | `9e07ce292932c4fff327ed8cb06274c09acca556bd8bdf7c7ef1f6173eae3b61` |
-| `dictionary01.txt` | `836fd5fd8399510de0d8ef7b33be913cca6bbaee7b712cc8045fba03f4c75a89` |
-| `dictionary02.txt` | `93943858d0cfd092b849a78def6901eaf228177e1ac5663544e865a3a1e45a9e` |
-| `dictionary03.txt` | `cb9f1b0b4a7550d682d86244a021cd17e0b15366328819e69135b5f183a1a24b` |
-| `dictionary04.txt` | `9fdc4e3948d03463de13ab5782adffbc11dd06e934cb80138c5920029cd3d2f6` |
-| `dictionary05.txt` | `199e3b0f050b691823ae7ba943090d437f51af6436b27c5f3dc69cafa12000e4` |
-| `dictionary06.txt` | `b95b14f7770ae2a824bc8e9fad8b03c1bc45c504f93a36554b8b56daa0368d2a` |
-| `dictionary07.txt` | `7f53649b529d4c8c495d3a8dd9c4d489dfe7696080f7423107ff01331174be48` |
-| `dictionary08.txt` | `50a31bb5fc1646721b00be371a5695dffab1292bda143e1e59cc70cbbdd8643f` |
-| `dictionary09.txt` | `4e5fcd4cbfbf11395166a37b506f547fc54d20edc0884f5184ecd3fc705f0d9a` |
+| `dictionary00.txt` | `5b81c3daccdb4cd61606d61f136ed1f553df64ffde3f3ebcb586e389fb298f83` |
+| `dictionary01.txt` | `1cc98c17fb138adacfa380074519923b3509fa6b153eb2bb71ca0889e090c80a` |
+| `dictionary02.txt` | `5541d559213a80dfd63c81b1e6976f20d5321342103cdb1e3b8aeb727fb4f99f` |
+| `dictionary03.txt` | `2f40116c3fc09edea0989f2856f556a34d25f1cc239b56e7243e175c30290a8f` |
+| `dictionary04.txt` | `1b08889c527afc3dad403f89452d1fc60187fed8131eb1101ffadb0ecb82bc9a` |
+| `dictionary05.txt` | `614b4b8246173e68d80bfaae897dfb4990eac3ee9c8bb2eedc3c1f2a3d681d00` |
+| `dictionary06.txt` | `f22dd6184e46e49ec302b42746626af3d4e0ecd269b3b96316e57343af777c34` |
+| `dictionary07.txt` | `d05ecfb3d4e4ae721637dba56ff63057255ebb8e350b0e2996796df9323a5755` |
+| `dictionary08.txt` | `b5446c22b68efed2f8b070abd8b127d352a74c21398e59ab40dbf5b4f8ae8906` |
+| `dictionary09.txt` | `1258bf824c44186917a6501884f336b7c04aad1983e7d7e60573800ef39aa886` |
 | `id.def` | `07a05a268c3783b7e02b36e4aa591555a2dd19a1f3c93891576740761c154f2d` |
 | `suggestion_filter.txt` | `2c8fccb65be739cadfa3524921584e84914c96b9977bd1d42834d79700eaa6b5` |
 

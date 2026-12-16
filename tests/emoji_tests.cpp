@@ -44,7 +44,11 @@ std::pair<double, double> center(const Rect& r) {
 
 void table_tests() {
     const auto& catalog = bundled_emoji();
-    require(catalog.entries.size() == 1914, "bundled table has every fully-qualified emoji");
+    require(catalog.entries.size() == 1923, "bundled table has every fully-qualified emoji");
+    const auto* thumb = catalog.find("\U0001FAF9");
+    require(thumb && thumb->group == EmojiGroup::People && thumb->toned() &&
+                thumb->text(5) == "\U0001FAF9\U0001F3FF",
+            "Emoji 18 leftwards thumb retains its group and skin tones");
     require(catalog.entries.front().base == "😀" && catalog.entries.front().group == EmojiGroup::Smileys,
             "table starts in CLDR order");
     require(catalog.entries.back().group == EmojiGroup::Flags, "flags come last");

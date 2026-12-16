@@ -1,6 +1,6 @@
 # Chinese character ranks
 
-`char-ranks.txt` holds the 17,560 CJK ideographs of Big5-HKSCS, the repertoire Taiwan and Hong Kong input methods offer, one a line, commonest first. Cangjie and Quick offer the characters of a code in this order (docs/languages.md, Chinese and Korean composition): the IBus tables the simulator bundles give nearly every character the same frequency, so without it a code's characters come in table order, rare ones first. A character missing from the list (Simplified-only and Japanese forms, most of Extensions A and B) counts as rare and is offered after the others.
+`char-ranks.txt` holds the 17,560 CJK ideographs of Big5-HKSCS, the repertoire Taiwan and Hong Kong input methods offer, one a line, commonest first. Cangjie and Quick use this order to break ties within each frequency tier in the IBus tables. The simulator's Cangjie 5 table now assigns different weights to common and rare characters. Quick 5 still has many ties. A character missing from the list (Simplified-only and Japanese forms, most of Extensions A and B) counts as rare and is offered after the others.
 
 15,893 of them are ranked by usage. After one empty line, the other 1,667 follow by code point: characters neither source uses, which are offered after a code's completions, as rare ones are. A ranked character's place is the better of two:
 

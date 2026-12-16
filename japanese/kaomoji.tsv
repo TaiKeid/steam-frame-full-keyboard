@@ -1,6 +1,6 @@
 # Kaomoji for Japanese readings: reading<TAB>kaomoji<TAB>order.
 # Built by tools/build_japanese_kaomoji.py from Mozc's src/data/emoticon at
-# google/mozc 74f8ee66c5546d1f3ce4fadbef23a3b402239eed; license in third_party/mozc/LICENSE.
+# google/mozc 0066d6ddd63723c814b795ca0ff950b32224b8dc; license in third_party/mozc/LICENSE.
 あげ	(´∀｀∩)↑age↑	390
 あせ	^^;	7
 あせ	(^_^;)	22

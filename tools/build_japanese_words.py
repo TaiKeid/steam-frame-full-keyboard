@@ -14,7 +14,7 @@ import pathlib
 import re
 import sys
 
-MOZC_COMMIT = "74f8ee66c5546d1f3ce4fadbef23a3b402239eed"
+MOZC_COMMIT = "0066d6ddd63723c814b795ca0ff950b32224b8dc"
 # Parts of speech that complete a reading well: words, not names, particles,
 # affixes or symbols.
 KEPT = ("名詞,一般", "名詞,代名詞", "名詞,サ変接続", "名詞,形容動詞語幹", "名詞,副詞可能",

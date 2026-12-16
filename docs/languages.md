@@ -190,12 +190,13 @@ source uses, those outside Big5-HKSCS (Simplified and Japanese forms, most of
 Extensions A and B, which fonts often lack), compatibility forms and symbols
 come after a code's common completions, together with rare completions, the
 rest of Big5-HKSCS first and exact matches before completions, so every
-character stays typable but none is offered before a common one. Each character is listed once. SteamOS's
-tables already carry frequencies, so there the list only breaks ties; the fuller
-tables the desktop simulator bundles have nearly none, and the list orders them:
-Quick `hi` offers 我 and 的 first, `ru` 嘅. The table is read once and kept while the language is added. Cangjie and Quick read the tables SteamOS installs
-in `/usr/share/ibus-table/tables`; without them those languages stay listed, and choosing
-one reports the error. A reading that matches nothing stays to be corrected: other keys
+character stays typable but none is offered before a common one. Each character is listed once.
+The simulator bundles its own tables, so the order can differ from SteamOS.
+Its Cangjie 5 table uses Big5 and HKSCS frequency tiers. In Quick, `hi`
+offers 我 and 的 first and `ru` offers 嘅. The keyboard reads each table once
+and keeps it while the language is added. On the Frame it reads the tables
+SteamOS installs in `/usr/share/ibus-table/tables`. Without them those
+languages stay listed, and choosing one reports the error. A reading that matches nothing stays to be corrected: other keys
 are refused, and the status line says so, until Backspace fixes it or Esc cancels it.
 
 If Cangjie or Quick cannot send a choice, the accepted characters stay in the

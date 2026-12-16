@@ -13,7 +13,7 @@ import argparse
 import pathlib
 import sys
 
-MOZC_COMMIT = "74f8ee66c5546d1f3ce4fadbef23a3b402239eed"
+MOZC_COMMIT = "0066d6ddd63723c814b795ca0ff950b32224b8dc"
 EVERY = ["かお", "かおもじ"]
 
 
