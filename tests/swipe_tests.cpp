@@ -3180,18 +3180,40 @@ void backspace_deletes_word(bool ordered_replace) {
                 "after another Desktop window activates, Backspace deletes one character");
     }
     {
-        // Held, it deletes only the word: no repeat follows.
+        const auto [x, y] = key_point(*app, "Backspace");
+        const auto presses = [&](int value) {
+            return std::count(sink.events.begin(), sink.events.end(), std::pair{KEY_BACKSPACE, value});
+        };
         swiped();
         sink.events.clear();
-        const auto [x, y] = key_point(*app, "Backspace");
         app->down(0, x, y, now += 1);
-        for (int i = 1; i <= 20; ++i) {
-            app->tick(now + i * .1);
-        }
+        app->tick(now + .49);
+        require(presses(1) == 5 && presses(2) == 0 && app->holds_repeat(0),
+                "word deletion pauses before repeating, even if the laser drifts off the panel");
+        app->tick(now + .51);
+        require(presses(1) == 6 && presses(2) == 0, "the first repeat deletes one character");
+        app->tick(now + .56);
+        require(presses(2) == 1, "held Backspace continues at the normal pace");
         app->up(0, x, y);
-        now += 3;
-        require(std::count(sink.events.begin(), sink.events.end(), std::pair{KEY_BACKSPACE, 1}) == 5,
-                "a held Backspace deletes the word and no more");
+        app->tick(now + .8);
+        require(!app->holds_repeat(0) && presses(0) == 6 && presses(2) == 1,
+                "release stops the continued Backspace and balances every press");
+
+        swiped();
+        sink.events.clear();
+        app->down(0, x, y, now += 1);
+        ++sink.serial;
+        app->tick(now + .1);
+        app->tick(now + .6);
+        app->up(0, x, y);
+        require(presses(1) == 5 && presses(2) == 0, "a new window never inherits the repeat");
+
+        swiped();
+        sink.events.clear();
+        app->down(0, x, y, now += 1);
+        app->cancel_pointer(0);
+        app->tick(now + .6);
+        require(presses(1) == 5 && presses(2) == 0, "cancel during the pause stops the repeat");
     }
     swiped();
     tap(*app, "ControlLeft", now += 1);
@@ -4337,6 +4359,18 @@ void backspace_deletes_word_in_the_editor() {
     expected.insert(before.find(" in one go"), " ");
     require(text() == expected && sink.events.empty(),
             "Backspace takes the whole word out of the editor, and nothing reaches the target");
+    swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 3.1);
+    settle(*app, [&] { return text() != expected; });
+    const auto [bx, by] = key_point(*app, "Backspace");
+    app->down(0, bx, by, 3.2);
+    app->tick(3.69);
+    require(text() == expected, "a hold in the editor pauses after deleting the word");
+    app->tick(3.71);
+    app->up(0, bx, by);
+    app->tick(3.9);
+    require(text() == before && sink.events.empty(),
+            "the repeat removes the preceding space only in the editor");
+    expected = before;
     // A tap in the text moves the cursor: what is typed there next follows
     // the text, not the swiped word.
     swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 4);

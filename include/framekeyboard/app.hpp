@@ -937,7 +937,7 @@ class App {
     // space_after(text) while swiping and Auto-space are on; None otherwise.
     SwipeSpace typed_space(const std::string& text) const;
     // Backspace right after a swiped word, nothing typed since, deletes the
-    // word whole, the space before it staying (Delete swiped words whole).
+    // word whole. A hold continues into the preceding text after a pause.
     // nullopt where Backspace acts as usual; otherwise whether it went down.
     std::optional<bool> delete_swiped_word(unsigned pointer, const Key& key, double now);
     bool key_flick_key(const Key& key, const std::set<int>& modifiers);
@@ -2045,12 +2045,20 @@ class App {
     // until the reading is empty. Japanese and Chinese stop there. Korean's
     // finished syllables are already in the field, so as on a PC it goes on
     // deleting them: after a fresh delay, its press becomes a native one.
+    // A swiped word uses the same handoff once its deletion has reached the
+    // original field. Never promote a failed or redirected edit to a new key.
+    struct SwipeDeletion {
+        OutputFocus destination;
+        std::uint64_t failures, cancels;
+        bool waiting;
+    };
     struct ReadingRepeat {
         unsigned pointer{};
         Key key;
         std::set<int> modifiers;
         double next{};
         bool continues{}; // Emptied: at `next` it goes on into the field.
+        std::optional<SwipeDeletion> swipe{};
     };
     std::optional<ReadingRepeat> reading_repeat_;
     bool reading_open() const { return !composition_.empty() || (cjk_ && !cjk_->empty()); }

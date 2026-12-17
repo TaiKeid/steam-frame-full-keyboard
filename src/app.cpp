@@ -2786,6 +2786,9 @@ void App::cancel_pointer(unsigned pointer, bool clicked) {
         // its cancellation. Individual confirmed selections can still learn.
         break_japanese_adjacency();
         output_.cancel_caret_edits();
+        if (reading_repeat_ && reading_repeat_->swipe) {
+            reading_repeat_.reset();
+        }
         discard_word_learning();
         reopening_.reset(); // Its reading cannot return at a new caret.
     }
@@ -3188,18 +3191,34 @@ bool App::tick(double now) {
         // edits from a key held since before it locked, nor after it unlocks.
         reading_repeat_.reset();
     }
+    if (reading_repeat_ && reading_repeat_->swipe) {
+        auto& deletion = *reading_repeat_->swipe;
+        if (deletion.destination != output_.focus() || deletion.failures != output_.failures() ||
+            deletion.cancels != output_.cancels() || reading_open()) {
+            reading_repeat_.reset();
+        } else if (deletion.waiting) {
+            // A slow field can still be receiving the word's Backspace taps.
+            reading_repeat_->next = now + .5;
+            deletion.waiting = output_.text_pending();
+        }
+    }
     if (reading_repeat_ && now >= reading_repeat_->next && !japanese_holding()) {
         if (!keyboard_.pointer_pressed(reading_repeat_->pointer) ||
             (!reading_open() && !reading_repeat_->continues)) {
             reading_repeat_.reset();
         } else if (reading_repeat_->continues) {
-            // The syllable's end paused it; now it deletes in the field, as a
-            // PC's Backspace does once its IME has nothing left. A reading
-            // another pointer started meanwhile stops it instead.
-            if (!reading_open()) {
-                continue_held_backspace(now);
+            // A new reading stops the handoff. A shortcut label stays local
+            // even when Backspace continues past a word or Korean syllable.
+            if (field_typing() && !reading_open() && field_->cursor > 0 && field_replace(1, {})) {
+                lose_word();
+                forget_swiped_word();
+                reading_repeat_->next = now + key_repeat_gap;
+            } else {
+                if (!field_typing() && !reading_open()) {
+                    continue_held_backspace(now);
+                }
+                reading_repeat_.reset();
             }
-            reading_repeat_.reset();
             dirty = true;
         } else {
             try {
@@ -8753,7 +8772,7 @@ std::optional<bool> App::delete_swiped_word(unsigned pointer, const Key& key, do
         update_output_status();
         return false;
     }
-    // A local press: it shows and releases as any key, but never repeats.
+    // The initial press is local. Arm repetition only after a successful edit.
     if (!keyboard_.down(pointer, key, now, true, 0)) {
         return false;
     }
@@ -8786,8 +8805,18 @@ std::optional<bool> App::delete_swiped_word(unsigned pointer, const Key& key, do
     swipe_space_ = typed_space(typed_text_); // the deletion stayed in the word's window
     status_.clear();
     if (dictation_open_) {
+        editor_repeat_ = EditorRepeat{pointer, EditorCommand::Backspace, {}, now + .5};
         editor_goal_x_.reset();
         follow_cursor();
+    } else if (to_target || field_typing()) {
+        reading_repeat_ =
+            ReadingRepeat{pointer,
+                          key,
+                          modifiers,
+                          now + .5,
+                          true,
+                          SwipeDeletion{swipe_target_, output_.failures(), output_.cancels(),
+                                        to_target && output_.text_pending()}};
     }
     update_output_status();
     dirty = true;
@@ -10727,7 +10756,10 @@ void App::continue_held_backspace(double now) {
         follow_cursor();
         editor_repeat_ = EditorRepeat{pointer, EditorCommand::Backspace, {}, now + .04};
     } else if (output_.admit(true, now)) {
-        keyboard_.continue_native(pointer, KEY_BACKSPACE, now);
+        if (keyboard_.continue_native(pointer, KEY_BACKSPACE, now)) {
+            lose_word();
+            forget_swiped_word();
+        }
     }
     update_output_status();
 }
