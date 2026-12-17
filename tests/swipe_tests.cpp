@@ -5170,6 +5170,26 @@ struct EnglishGestures {
         swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
     }
 };
+void delayed_swipe_backspace() {
+    EnglishGestures f("ja-flick");
+    const auto [x, y] = key_point(*f.app, "Backspace");
+    f.start();
+    // Deliver a press whose initial timestamp is already older than the
+    // repeat delay. The swipe is still waiting on its decoder.
+    require(f.app->down(0, x, y, monotonic_seconds() - .7), "Backspace waits for Quick English");
+    const auto deletions = [&] {
+        return std::count_if(f.sink.events.begin(), f.sink.events.end(),
+                             [](const auto& e) { return e.first == KEY_BACKSPACE && e.second; });
+    };
+    *f.hold = false;
+    settle(*f.app, [&] { return deletions() >= 5; });
+    const auto deleted = monotonic_seconds();
+    f.app->tick(deleted + .3);
+    require(deletions() == 5, "decoding does not consume the pause after word deletion");
+    f.app->tick(deleted + .55);
+    require(deletions() == 6, "a continued hold deletes one character after the pause");
+    f.app->up(0, x, y);
+}
 void switching_after_swipe() {
     for (const std::string id : {"en-us", "ja-kana", "ja-romaji", "ja-flick"}) {
         EnglishGestures f(id);
@@ -5415,6 +5435,7 @@ void quick_english_flow() {
     canceled_swipe_edits();
     old_flick_page_gestures();
     stale_word_choices();
+    delayed_swipe_backspace();
     switching_after_swipe();
     {
         TemporaryDirectory directory;

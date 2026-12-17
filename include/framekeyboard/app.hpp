@@ -971,6 +971,8 @@ class App {
     bool swipe_up(unsigned pointer, double x, double y);
     // A pending word must reach the target before any later key.
     void finish_swipe(bool wait);
+    // Return the time the following edit can actually begin, after decoding.
+    double finish_swipe_for_key(double now);
     void continue_pinyin_swipe(const char* word);
     std::optional<bool> pinyin_swipe_was_open_;
     void apply_swipe(const SwipeService::Result& result);

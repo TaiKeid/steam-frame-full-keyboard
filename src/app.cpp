@@ -2409,8 +2409,8 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
     if (swipe_track_ && swipe_track_->pointer != pointer) {
         return false; // Only one pointer types while another is swiping.
     }
-    finish_swipe(true);
-    if (const auto deleted = delete_swiped_word(pointer, *key, now)) {
+    const double edit_time = finish_swipe_for_key(now);
+    if (const auto deleted = delete_swiped_word(pointer, *key, edit_time)) {
         return *deleted;
     }
     const auto space_before = leave_swiped_word(*key);
@@ -8400,6 +8400,20 @@ void App::text_refused() {
         status_ = tr("status.text-not-sent");
     }
 }
+double App::finish_swipe_for_key(double now) {
+    // A queued press keeps its original time for gesture recognition. Its
+    // Backspace delay, however, starts only once the word can be deleted.
+    if (replaying_input_) {
+        finish_swipe(true);
+        return monotonic_seconds();
+    }
+    if (!swipe_waiting_) {
+        return now;
+    }
+    const auto start = monotonic_seconds();
+    finish_swipe(true);
+    return now + (monotonic_seconds() - start);
+}
 void App::finish_swipe(bool wait) {
     if (!swipe_waiting_ || !swipe_) {
         return;
@@ -9601,9 +9615,9 @@ bool App::dictation_down(unsigned pointer, const Key& key, double x, double y, d
     if (gap) {
         return false;
     }
-    finish_swipe(true);
+    const double edit_time = finish_swipe_for_key(now);
     if (can_type) {
-        if (const auto deleted = delete_swiped_word(pointer, key, now)) {
+        if (const auto deleted = delete_swiped_word(pointer, key, edit_time)) {
             if (*deleted) {
                 clear_editor_error();
             }

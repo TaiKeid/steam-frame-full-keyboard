@@ -2090,8 +2090,8 @@ bool App::field_down(unsigned pointer, const Key& key, double x, double y, doubl
     if (gap) {
         return false;
     }
-    finish_swipe(true);
-    if (const auto deleted = delete_swiped_word(pointer, key, now)) {
+    const double edit_time = finish_swipe_for_key(now);
+    if (const auto deleted = delete_swiped_word(pointer, key, edit_time)) {
         return *deleted;
     }
     const bool after_swipe = leave_swiped_word(key) == SwipeSpace::Swiped;
