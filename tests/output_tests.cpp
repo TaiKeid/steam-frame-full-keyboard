@@ -774,6 +774,43 @@ void focus_change() {
                 "a key typed after the click is for the window clicked");
     }
 }
+void continued_backspace_stops_on_other_input() {
+    struct Compositor : Transport {
+        bool compositor_repeats() const override { return true; }
+    };
+    enum class Action { Tab, Shortcut, Click, Private };
+    for (const auto action : {Action::Tab, Action::Shortcut, Action::Click, Action::Private}) {
+        Compositor sink;
+        OutputController output(sink);
+        output.set_enabled(true);
+        output.set_swipe_target(output.focus(), false);
+        output.native_press(0, {KEY_BACKSPACE}, KEY_BACKSPACE, 1, key_repeat_gap, true);
+        output.set_swipe_target({});
+        output.tick(1.05);
+        require(sink.events.size() == 4, "two complete taps before interruption");
+        switch (action) {
+        case Action::Tab:
+            output.native_press(1, {KEY_TAB}, KEY_TAB, 1.06);
+            output.release(1);
+            break;
+        case Action::Shortcut:
+            output.native_press(1, {KEY_LEFTCTRL, KEY_S}, KEY_S, 1.06);
+            break;
+        case Action::Click:
+            output.cancel_caret_edits();
+            break;
+        case Action::Private:
+            output.keep_direct_keys();
+            break;
+        }
+        const auto before = sink.events.size();
+        output.tick(1.10);
+        output.tick(1.15);
+        output.release(0);
+        require(sink.events.size() == before, "no continued deletion at a new caret or under Ctrl");
+        output.release(1);
+    }
+}
 void continued_backspace_keeps_original_target() {
     Transport sink;
     sink.window = 7;
@@ -1405,6 +1442,7 @@ int main() {
         focus_change_after_delivery();
         taps_bound_to_activation();
         continued_backspace_keeps_original_target();
+        continued_backspace_stops_on_other_input();
         private_keys_do_not_enter_retry();
         automatic_spaces_after_late_failure();
         private_hint_during_streamed_swipe();

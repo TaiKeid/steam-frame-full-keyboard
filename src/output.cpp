@@ -32,7 +32,21 @@ OutputController::~OutputController() {
     target_.set_text_guard({}); // The transport must never retain this queue after teardown.
     target_.set_private_text(false);
 }
+void OutputController::end_swipe_holds(const Entry* keep) {
+    // A new action may move the caret within this window or put Ctrl down
+    // before the next Backspace. Retire the continuation before dispatch.
+    for (auto it = active_.begin(); it != active_.end();) {
+        const auto& held = *it->second;
+        const auto pointer = it++->first;
+        if (&held != keep && held.swipe_target && held.repeat_code == KEY_BACKSPACE) {
+            release(pointer);
+        }
+    }
+}
 void OutputController::note_queued(Entry& entry, bool count) {
+    if (!entry.repeat) {
+        end_swipe_holds(&entry);
+    }
     if (count) {
         ++queued_;
     }
@@ -545,6 +559,7 @@ bool OutputController::window_moved(OutputFocus current) {
     return current != OutputFocus{window_, focus_};
 }
 void OutputController::keep_direct_keys() {
+    end_swipe_holds();
     std::erase_if(queue_, [this](const auto& entry) {
         if (entry->origin == Origin::DirectKey) {
             return false;
@@ -588,6 +603,7 @@ void OutputController::mark_caret_edit(Entry& entry) {
     }
 }
 void OutputController::cancel_caret_edits() {
+    end_swipe_holds();
     if (!caret_edits_pending()) {
         return;
     }

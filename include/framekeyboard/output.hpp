@@ -242,6 +242,7 @@ class OutputController : public KeySink, public TextOutput {
     };
     bool enqueue_text(const std::string& text, const std::shared_ptr<Entry>& entry);
     void mark_caret_edit(Entry& entry);
+    void end_swipe_holds(const Entry* keep = nullptr);
     void note_queued(Entry& entry, bool count = true);
     bool reject_receipt();
     static void retire_receipt(Entry& entry, bool invalid = true);
