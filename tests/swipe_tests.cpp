@@ -3577,6 +3577,40 @@ void purpose_change_retires_the_word() {
                 "after the field turns " + purpose + ", Backspace deletes one character");
     }
 }
+// Once the laser leaves, there is no up event if the repeat watch ends.
+void canceled_swipe_backspace_releases_pointer() {
+    enum class Stop { Click, Failure, Private };
+    for (const auto reason : {Stop::Click, Stop::Failure, Stop::Private}) {
+        TemporaryDirectory directory;
+        Settings settings;
+        settings.swipe_typing = true;
+        TextSink sink;
+        const auto app = swipe_app(directory.path, sink, settings);
+        app->set_context("test");
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+        settle(*app, [&] { return has_control(app->view(), "swipe-candidate-1"); });
+        const auto [x, y] = key_point(*app, "Backspace");
+        sink.hold = reason == Stop::Failure;
+        require(app->down(0, x, y, 3) && app->holds_repeat(0), "word deletion holds off panel");
+        if (reason == Stop::Click) {
+            app->cancel_pointer(1, true);
+        } else if (reason == Stop::Failure) {
+            sink.polls_until_failure = 0;
+        } else {
+            App::HostHints hints;
+            hints.purpose = "password";
+            app->set_context("test", hints);
+        }
+        app->tick(3.1);
+        app->tick(3.6);
+        require(!app->holds_repeat(0) && !app->pointer_pressed(0),
+                "aborting a hold also releases the captured pointer without an up");
+        sink.hold = false;
+        const auto [tx, ty] = key_point(*app, "Tab");
+        require(app->down(0, tx, ty, 4), "the next press is accepted");
+        app->up(0, tx, ty);
+    }
+}
 // A Tab from the other hand can move the caret within one window, change
 // windows or fail just as the initial Backspace hold is about to repeat.
 void tab_during_swipe_deletion() {
@@ -5613,6 +5647,7 @@ int main(int argc, char** argv) {
         queued_swipe_edits_end_at_cursor_click();
         focus_changes_during_swipe_delivery();
         tab_during_swipe_deletion();
+        canceled_swipe_backspace_releases_pointer();
         private_field_drops_queued_swipe_edits();
         purpose_change_drops_queued_automatic_spaces();
         held_flick_drops_hint_space();

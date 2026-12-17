@@ -2067,7 +2067,8 @@ class App {
     };
     std::optional<ReadingRepeat> reading_repeat_;
     bool reading_open() const { return !composition_.empty() || (cjk_ && !cjk_->empty()); }
-    void continue_held_backspace(double now);
+    template <class Repeat> void stop_local_repeat(std::optional<Repeat>& repeat);
+    bool continue_held_backspace(double now);
     // In the editor, a reading that starts over a selection replaces it at
     // once, as a PC's input method does, rather than leave it lit until the
     // commit. A target's selection can't be known, so only the editor's.

@@ -2777,6 +2777,20 @@ bool App::up(unsigned pointer, double x, double y) {
     return key_released;
 }
 
+// SteamVR may already be watching this trigger off the panel. When the
+// repeat ends, that watch ends too, so there may never be an up event.
+template <class Repeat> void App::stop_local_repeat(std::optional<Repeat>& repeat) {
+    if (!repeat) {
+        return;
+    }
+    const auto pointer = repeat->pointer;
+    repeat.reset();
+    keyboard_.cancel_pointer(pointer);
+    held_keys_.erase(pointer);
+    hold_laser(pointer, false);
+    dirty = true;
+}
+
 void App::cancel_pointer(unsigned pointer, bool clicked) {
     if (clicked) {
         // A changed caret invalidates the waiting edit even if this pointer's
@@ -2787,7 +2801,7 @@ void App::cancel_pointer(unsigned pointer, bool clicked) {
         break_japanese_adjacency();
         output_.cancel_caret_edits();
         if (reading_repeat_ && reading_repeat_->swipe) {
-            reading_repeat_.reset();
+            stop_local_repeat(reading_repeat_);
         }
         discard_word_learning();
         reopening_.reset(); // Its reading cannot return at a new caret.
@@ -3172,7 +3186,7 @@ bool App::tick(double now) {
     tick_passthrough_message(now);
     if (editor_repeat_) {
         if (!editor_editable() || !keyboard_.pointer_pressed(editor_repeat_->pointer)) {
-            editor_repeat_.reset();
+            stop_local_repeat(editor_repeat_);
         } else if (now >= editor_repeat_->next) {
             if (editor_repeat_->text.empty()) {
                 run_editor_command(editor_repeat_->command, editor_repeat_->extend);
@@ -3189,12 +3203,12 @@ bool App::tick(double now) {
     if (reading_repeat_ && dictation_open_ && !editor_editable()) {
         // A locked editor (listening, sending, the discard question) takes no
         // edits from a key held since before it locked, nor after it unlocks.
-        reading_repeat_.reset();
+        stop_local_repeat(reading_repeat_);
     }
     if (reading_repeat_ && reading_repeat_->swipe) {
         auto& deletion = *reading_repeat_->swipe;
         if (!deletion.current(output_) || reading_open()) {
-            reading_repeat_.reset();
+            stop_local_repeat(reading_repeat_);
         } else if (deletion.waiting) {
             // A slow field can still be receiving the word's Backspace taps.
             reading_repeat_->next = now + .5;
@@ -3204,7 +3218,7 @@ bool App::tick(double now) {
     if (reading_repeat_ && now >= reading_repeat_->next && !japanese_holding()) {
         if (!keyboard_.pointer_pressed(reading_repeat_->pointer) ||
             (!reading_open() && !reading_repeat_->continues)) {
-            reading_repeat_.reset();
+            stop_local_repeat(reading_repeat_);
         } else if (reading_repeat_->continues) {
             // A new reading stops the handoff. A shortcut label stays local
             // even when Backspace continues past a word or Korean syllable.
@@ -3213,10 +3227,11 @@ bool App::tick(double now) {
                 forget_swiped_word();
                 reading_repeat_->next = now + key_repeat_gap;
             } else {
-                if (!field_typing() && !reading_open()) {
-                    continue_held_backspace(now);
+                if (!field_typing() && !reading_open() && continue_held_backspace(now)) {
+                    reading_repeat_.reset(); // The native key or editor owns this press now.
+                } else {
+                    stop_local_repeat(reading_repeat_);
                 }
-                reading_repeat_.reset();
             }
             dirty = true;
         } else {
@@ -4699,7 +4714,7 @@ void App::enter_private_field() {
     }
     flick_toggle_.reset();
     drop_held_input(true, true);
-    reading_repeat_.reset();
+    stop_local_repeat(reading_repeat_);
     reopen_.reset();
     reopening_.reset();
     last_commit_.reset();
@@ -5866,10 +5881,7 @@ void App::observe_composition_focus(bool beginning) {
         ++swipe_request_;
         status_ = tr("status.swipe-focus-moved");
     }
-    if (reading_repeat_) {
-        drop_pointer(reading_repeat_->pointer);
-        reading_repeat_.reset();
-    }
+    stop_local_repeat(reading_repeat_);
     flick_toggle_.reset();
     candidates_.cancel();
     after_digit_ = false;
@@ -6945,6 +6957,8 @@ void App::set_flick_mode(FlickMode mode) {
     reopen_.reset(); // ↶ would delete past the switch.
     // A Shift latched or locked on the English page must not stay on a page
     // without one, where it would select with the arrows or reach Enter.
+    stop_local_repeat(reading_repeat_);
+    stop_local_repeat(editor_repeat_);
     keyboard_.release_all();
     status_.clear();
 }
@@ -7217,6 +7231,8 @@ void App::reopen_phrase() {
     // Keys still held, by either hand, come up first: a repeat must not land
     // between the Backspaces and the reading. Accepted output still finishes,
     // and a locked Shift stays locked for the reopened conversion.
+    stop_local_repeat(reading_repeat_);
+    stop_local_repeat(editor_repeat_);
     keyboard_.release_presses();
     // The mic and emoji keys act on release; that goes with their press, or
     // letting go of the mic later would commit the reading coming back.
@@ -8813,10 +8829,12 @@ std::optional<bool> App::delete_swiped_word(unsigned pointer, const Key& key, do
     swipe_space_ = typed_space(typed_text_); // the deletion stayed in the word's window
     status_.clear();
     if (dictation_open_) {
+        stop_local_repeat(editor_repeat_);
         editor_repeat_ = EditorRepeat{pointer, EditorCommand::Backspace, {}, now + .5};
         editor_goal_x_.reset();
         follow_cursor();
     } else if (to_target || field_typing()) {
+        stop_local_repeat(reading_repeat_);
         reading_repeat_ =
             ReadingRepeat{pointer,
                           key,
@@ -9689,7 +9707,7 @@ bool App::dictation_down(unsigned pointer, const Key& key, double x, double y, d
             close_dictation();
         } else {
             // A held key must not edit behind the question or resume on Keep.
-            editor_repeat_.reset();
+            stop_local_repeat(editor_repeat_);
             confirm_discard_ = true;
         }
         return true;
@@ -9709,6 +9727,7 @@ bool App::dictation_down(unsigned pointer, const Key& key, double x, double y, d
         run_editor_command(command, extend);
         if (command != EditorCommand::PageUp && command != EditorCommand::PageDown &&
             command != EditorCommand::Newline) {
+            stop_local_repeat(editor_repeat_);
             editor_repeat_ = EditorRepeat{pointer, command, {}, now + .5, extend};
         }
         return true;
@@ -9738,6 +9757,7 @@ bool App::dictation_down(unsigned pointer, const Key& key, double x, double y, d
         after_digit_ = text.size() == 1 && g_ascii_isdigit(text[0]);
         editor_goal_x_.reset();
         follow_cursor();
+        stop_local_repeat(editor_repeat_);
         editor_repeat_ = EditorRepeat{pointer, EditorCommand::None, text, now + .5};
     } else if (text.empty() && keymap_->composing() && after_swipe) {
         // A dead key types nothing yet: its letter still follows the swiped
@@ -9901,7 +9921,7 @@ bool App::start_capture() {
     mic_incoming_.clear();
     notice_.clear();
     notice_error_ = false;
-    editor_repeat_.reset();
+    stop_local_repeat(editor_repeat_);
     editor_.mark_uncertain(0);
     dirty = true;
     return true;
@@ -10742,9 +10762,11 @@ void App::start_reading_repeat(unsigned pointer, const Key& key, const std::set<
         return;
     }
     if (reading_open()) {
+        stop_local_repeat(reading_repeat_);
         reading_repeat_ = ReadingRepeat{pointer, key, modifiers, now + .5};
     } else if (cjk_ && !cjk_->chinese()) {
         // It took the open syllable's last jamo: held on, it goes on.
+        stop_local_repeat(reading_repeat_);
         reading_repeat_ = ReadingRepeat{pointer, key, modifiers, now + .5, true};
     }
 }
@@ -10753,15 +10775,18 @@ void App::reading_replaces_selection(bool was_open) {
         editor_.backspace(); // which takes the selection only
     }
 }
-void App::continue_held_backspace(double now) {
+bool App::continue_held_backspace(double now) {
     const auto pointer = reading_repeat_->pointer;
     if (dictation_open_ && !editor_editable()) {
-        return;
+        return false;
     }
+    bool continued = false;
     if (dictation_open_) {
+        continued = true;
         clear_editor_error();
         run_editor_command(EditorCommand::Backspace, false);
         follow_cursor();
+        stop_local_repeat(editor_repeat_);
         editor_repeat_ = EditorRepeat{pointer, EditorCommand::Backspace, {}, now + .04};
     } else if (output_.admit(true, now)) {
         // Admission drains pending output and can itself change the destination.
@@ -10770,16 +10795,18 @@ void App::continue_held_backspace(double now) {
         if (const auto& swipe = reading_repeat_->swipe) {
             if (!swipe->current(output_)) {
                 update_output_status();
-                return;
+                return false;
             }
             destination.emplace(output_, swipe->destination, false);
         }
         if (keyboard_.continue_native(pointer, KEY_BACKSPACE, now)) {
+            continued = true;
             lose_word();
             forget_swiped_word();
         }
     }
     update_output_status();
+    return continued;
 }
 
 void App::address_key(const std::string& key) {
@@ -11039,7 +11066,7 @@ void App::start_send() {
               << " pieces.\n"
               << std::flush;
     keymap_->cancel_compose();
-    editor_repeat_.reset();
+    stop_local_repeat(editor_repeat_);
     editor_.mark_uncertain(0);
     editor_.clear_selection();
     status_.clear();

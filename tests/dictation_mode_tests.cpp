@@ -740,7 +740,8 @@ void modal_repeat_tests() {
         const auto cursor = app.view().dictation->cursor;
         press(app, "Escape", 1);
         require(app.view().dictation->notice == "Discard text?", "the second hand opens the question");
-        require(!app.holds_repeat(0), "opening the modal ends the first hand's repeat");
+        require(!app.holds_repeat(0) && !app.pointer_pressed(0),
+                "opening the modal ends the first hand's repeat and releases its pointer");
         app.tick(clock += .6);
         require(editor_text(app) == text && app.view().dictation->cursor == cursor,
                 "neither text nor cursor changes behind the question");
