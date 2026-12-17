@@ -4059,6 +4059,27 @@ void send_tests() {
                 "a single-line field gets one space for the breaks");
     }
     {
+        Sink sink;
+        App app(options, sink);
+        open_editor(app);
+        type_text(app, "abcd");
+        const auto [bx, by] = key_center(app, "Backspace");
+        require(app.down(1, bx, by, clock), "held Backspace edits the draft");
+        const auto draft = editor_text(app);
+        for (const auto* key : {"Dictation-send", "Escape"}) {
+            const auto [x, y] = key_center(app, key);
+            require(app.down(0, x, y, clock), "Send and Escape in one frame");
+            app.up(0, x, y);
+            require(app.view().dictation->sending == (std::string_view(key) == "Dictation-send"),
+                    "Send starts and is canceled before the next tick");
+        }
+        app.tick(clock += .7);
+        require(editor_text(app) == draft && sink.text.empty() && app.holds_repeat(1),
+                "a canceled Send never resumes deleting the draft");
+        app.cancel_pointer(1);
+        require(!app.pointer_pressed(1), "off-panel release ends the hold");
+    }
+    {
         // A key held by the other hand delays Send; the editor is locked
         // while it sends, and Esc stops it with the rest kept.
         Sink sink;
@@ -4069,7 +4090,9 @@ void send_tests() {
         app.down(1, hx, hy, clock);
         press(app, "Dictation-send");
         settle(app);
-        require(sink.text.empty() && app.view().dictation->sending, "Send waits for the held key");
+        require(sink.text.empty() && app.view().dictation->sending && app.holds_repeat(1) &&
+                    app.pointer_pressed(1),
+                "Send waits for the held key and keeps watching its off-panel release");
         app.up(1, hx, hy);
         app.tick(clock += .02);
         require(sink.text.size() == 1 && editor_text(app).size() == 81 - 32,

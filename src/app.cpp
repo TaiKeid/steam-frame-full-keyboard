@@ -3184,7 +3184,7 @@ bool App::tick(double now) {
     }
     tick_direct(now);
     tick_passthrough_message(now);
-    if (editor_repeat_) {
+    if (editor_repeat_ && !sending_ && !send_wait_since_) {
         if (!editor_editable() || !keyboard_.pointer_pressed(editor_repeat_->pointer)) {
             stop_local_repeat(editor_repeat_);
         } else if (now >= editor_repeat_->next) {
@@ -3200,9 +3200,7 @@ bool App::tick(double now) {
             dirty = true;
         }
     }
-    if (reading_repeat_ && dictation_open_ && !editor_editable()) {
-        // A locked editor (listening, sending, the discard question) takes no
-        // edits from a key held since before it locked, nor after it unlocks.
+    if (reading_repeat_ && dictation_open_ && !editor_editable() && !sending_ && !send_wait_since_) {
         stop_local_repeat(reading_repeat_);
     }
     if (reading_repeat_ && reading_repeat_->swipe) {
@@ -9857,6 +9855,14 @@ void App::dictation_key_up(const Key& key, OutputFocus destination) {
             start_capture();
         }
     } else if (key.action == "send") {
+        // Send waits for the physical release, including off-panel. Freeze
+        // edits here so even Escape in this same frame cannot revive them.
+        if (editor_repeat_) {
+            editor_repeat_->next = std::numeric_limits<double>::infinity();
+        }
+        if (reading_repeat_) {
+            reading_repeat_->next = std::numeric_limits<double>::infinity();
+        }
         send_destination_ = destination;
         if (capturing_ || phrases_pending()) {
             // Phrases still being spoken or recognized go in first.
@@ -11080,7 +11086,6 @@ void App::start_send() {
               << " pieces.\n"
               << std::flush;
     keymap_->cancel_compose();
-    stop_local_repeat(editor_repeat_);
     editor_.mark_uncertain(0);
     editor_.clear_selection();
     status_.clear();
