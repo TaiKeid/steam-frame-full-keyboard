@@ -53,6 +53,8 @@ class KeySink {
   public:
     virtual ~KeySink() = default;
     virtual void send(int code, int value) = 0;
+    // A compositor owns its own initial delay and ignores explicit repeat events.
+    virtual bool compositor_repeats() const { return false; }
     // Repeating the same operation consumes its asynchronous result, not another key.
     // Releases always execute immediately, even with an outstanding down result.
     virtual Delivery deliver_key(int code, int value) {

@@ -45,6 +45,7 @@ class ShellRouter : public KeySink {
     bool settled() const { return !in_flight_ && pending_.empty(); }
 
     void send(int code, int value) override;
+    bool compositor_repeats() const override { return !on_ && inner_.compositor_repeats(); }
     Delivery deliver_key(int code, int value) override;
     void cancel_delivery() override;
     // On, the sink owns readiness: the system backend keeps its connection

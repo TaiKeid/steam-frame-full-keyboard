@@ -1519,6 +1519,45 @@ void app_ordering_barrier() {
     server.until([&] { return server.keys.size() == 6; });
 }
 #endif
+void continued_backspace() {
+    Server server;
+    auto connecting =
+        std::async(std::launch::async, [&] { return std::make_unique<EiSink>(server.socket); });
+    server.until([&] { return connecting.wait_for(0ms) == std::future_status::ready; });
+    auto sink = connecting.get();
+    sink->take_input_reset();
+    NativeReplacement wrapper(*sink);
+    ShellRouter router(wrapper);
+    OutputController output(router);
+    output.set_enabled(true);
+    output.set_swipe_target(output.focus(), false);
+    // The app has already paused after the word. An EIS client only sees
+    // physical transitions, so verify the wire events for each repeat.
+    output.native_press(0, {KEY_BACKSPACE}, KEY_BACKSPACE, 3, key_repeat_gap, true);
+    output.set_swipe_target({});
+    for (const auto now : {3.05, 3.10}) {
+        output.tick(now);
+    }
+    output.release(0);
+    output.tick(4);
+    server.until([&] { return server.keys.size() >= 6; });
+    const std::vector<std::pair<unsigned, bool>> taps{{KEY_BACKSPACE, true}, {KEY_BACKSPACE, false},
+                                                      {KEY_BACKSPACE, true}, {KEY_BACKSPACE, false},
+                                                      {KEY_BACKSPACE, true}, {KEY_BACKSPACE, false}};
+    require(server.keys == taps, "three separate Backspace taps without a second compositor delay");
+    output.native_press(0, {KEY_BACKSPACE}, KEY_BACKSPACE, 5);
+    output.tick(5.51);
+    server.until([&] { return server.keys.size() >= 7; });
+    require(server.keys.size() == 7 && server.keys.back().second,
+            "a normal Backspace remains held for the compositor");
+    output.release(0);
+    server.until([&] { return server.keys.size() == 8; });
+    router.set_on(true);
+    require(!router.compositor_repeats(), "a hosted text sink accepts explicit repeat events");
+    router.set_on(false);
+    wrapper.route(true);
+    require(!router.compositor_repeats(), "Steam requests keep their own repeat handling");
+}
 void reconnect() {
     auto server = std::make_unique<Server>();
     const auto socket = server->socket;
@@ -1587,6 +1626,7 @@ void reconnect() {
 int main() {
     try {
         socket_routing_tests();
+        continued_backspace();
         reconnect();
 #ifdef FRAMEKEYBOARD_TEST_WAYLAND_SERVER
         asynchronous_text();

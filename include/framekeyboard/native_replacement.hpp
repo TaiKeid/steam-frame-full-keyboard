@@ -42,6 +42,7 @@ class NativeReplacement : public KeySink {
     // Why replacement is unavailable, as a key App shows; empty while it works.
     UiText unavailable_reason() const;
     void route(bool remote) { remote_ = remote; }
+    bool compositor_repeats() const override { return !remote_ && local_.compositor_repeats(); }
     // Whether Streaming support is on: the helper keeps the streaming client's
     // socket only while it is (R176). Sent with every frame.
     void set_streaming_support(bool on) { streaming_support_ = on; }

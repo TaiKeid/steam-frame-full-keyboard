@@ -19,6 +19,7 @@ class EiSink : public KeySink {
                     GamescopeText::Clock clock = {});
     ~EiSink() override;
     void send(int code, int value) override;
+    bool compositor_repeats() const override { return true; }
     bool pump() override;
     bool take_input_reset() override;
     bool can_resume() const override { return true; }

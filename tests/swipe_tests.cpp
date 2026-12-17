@@ -3577,6 +3577,38 @@ void purpose_change_retires_the_word() {
                 "after the field turns " + purpose + ", Backspace deletes one character");
     }
 }
+void swipe_backspace_has_one_pause() {
+    struct Compositor : TextSink {
+        bool compositor_repeats() const override { return true; }
+        void send(int code, int value) override {
+            if (value != 2) {
+                TextSink::send(code, value);
+            }
+        }
+    } sink;
+    TemporaryDirectory directory;
+    Settings settings;
+    settings.swipe_typing = true;
+    const auto app = swipe_app(directory.path, sink, settings);
+    swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+    settle(*app, [&] { return has_control(app->view(), "swipe-candidate-1"); });
+    const auto [x, y] = key_point(*app, "Backspace");
+    require(app->down(0, x, y, 3), "Backspace takes the swiped word");
+    app->tick(3.49);
+    require(sink.events.size() == 10, "five taps and a single pause");
+    for (int i = 0; i < 4; ++i) {
+        app->tick(3.51 + i * .045);
+        require(sink.events.size() == 12 + 2 * static_cast<std::size_t>(i),
+                "the next character follows at the repeat interval");
+    }
+    app->up(0, x, y);
+    app->tick(4.5);
+    require(sink.events.size() == 18, "no extra deletion on release");
+    for (std::size_t i = 0; i < sink.events.size(); ++i) {
+        require(sink.events[i] == std::pair{KEY_BACKSPACE, i % 2 == 0 ? 1 : 0},
+                "every compositor Backspace is balanced");
+    }
+}
 // Once the laser leaves, there is no up event if the repeat watch ends.
 void canceled_swipe_backspace_releases_pointer() {
     enum class Stop { Click, Failure, Private };
@@ -5669,6 +5701,7 @@ int main(int argc, char** argv) {
         focus_changes_during_swipe_delivery();
         tab_during_swipe_deletion();
         canceled_swipe_backspace_releases_pointer();
+        swipe_backspace_has_one_pause();
         private_field_drops_queued_swipe_edits();
         purpose_change_drops_queued_automatic_spaces();
         held_flick_drops_hint_space();

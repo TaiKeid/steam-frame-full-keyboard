@@ -132,6 +132,10 @@ void OutputController::native_press(unsigned pointer, const std::vector<int>& co
     entry->stream_paced = stream_paced;
     entry->swipe_target = swipe_target_;
     entry->hold_target = swipe_target_ ? *swipe_target_ : focus();
+    // A fresh physical hold here would start the compositor's delay a second
+    // time. Keep the logical hold, but send a down/up pair at each repeat.
+    entry->repeat_as_taps =
+        swipe_target_ && repeat_code == KEY_BACKSPACE && target_.compositor_repeats();
     entry->held = true;
     entry->origin = Origin::DirectKey;
     active_[pointer] = entry;
@@ -979,7 +983,11 @@ void OutputController::drain(bool fresh_tick) {
                 if (entry->receipt && entry->next + 1 == entry->codes.size()) {
                     entry->receipt->native_triggered = true;
                 }
-                const auto result = target_.deliver_key(code, entry->repeat ? 2 : 1);
+                const auto result =
+                    target_.deliver_key(code, entry->repeat && !entry->repeat_as_taps ? 2 : 1);
+                if (entry->repeat && entry->repeat_as_taps && result != Delivery::Failure) {
+                    last_repeat_sent_ = entry->repeat_order;
+                }
                 if (result == Delivery::Waiting) {
                     entry->waiting = true;
                     return;
@@ -1007,6 +1015,9 @@ void OutputController::drain(bool fresh_tick) {
         }
         if (entry->held) {
             entry->repeat_at = now_ + entry->first_repeat;
+            if (entry->repeat_as_taps) {
+                release_codes(*entry);
+            }
             for (int code : entry->released_modifiers) {
                 release_codes(*entry, code);
             }
@@ -1057,7 +1068,12 @@ bool OutputController::tick(double now) {
             entry->origin = Origin::DirectKey;
             entry->repeat_order = ++repeats_queued_;
             entry->owner = held;
-            if (entry->text.empty()) {
+            if (held->repeat_as_taps) {
+                entry->repeat_as_taps = true;
+                entry->codes = {held->repeat_code};
+                queue_.push_back(entry);
+                note_queued(*entry);
+            } else if (entry->text.empty()) {
                 // Repeat borrows the original hold, so it never owns another up.
                 const auto result = target_.deliver_key(held->repeat_code, 2);
                 if (result == Delivery::Failure) {

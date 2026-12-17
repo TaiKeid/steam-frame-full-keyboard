@@ -214,6 +214,7 @@ class OutputController : public KeySink, public TextOutput {
         int repeat_code{};
         double first_repeat{.5};
         bool stream_paced{}; // native_press's
+        bool repeat_as_taps{}; // A continued swipe deletion has already waited for repeat.
         bool held{}, started{}, waiting{}, repeat{}, paced{};
         // The target took this text and is delivering it. Only then is its
         // delivered-character count about this entry rather than an earlier one.
