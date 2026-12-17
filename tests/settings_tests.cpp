@@ -1469,7 +1469,7 @@ void background_surface_setting() {
         reading.renderer.write_png("/tmp/framekeyboard-transparent-reading.png");
     }
 }
-// Pull for Shift: off until chosen, right after swipe typing, saved by Apply.
+// Pull for Shift follows the learning controls and is saved by Apply.
 void key_flicks_setting() {
     TemporaryDirectory directory;
     Options options;
@@ -1479,9 +1479,16 @@ void key_flicks_setting() {
     App app(options, sink);
     require(!saved(app).key_flicks, "key flicks start off");
     app.show_settings();
-    const auto flicks = control(app.view(), "key-flicks"), swipe = control(app.view(), "swipe-typing");
-    require(!flicks.selected && flicks.bounds.y > swipe.bounds.y && flicks.bounds.x == swipe.bounds.x,
-            "the option follows swipe typing, unchecked");
+    reveal(app, "clear-learning");
+    reveal(app, "key-flicks");
+    const auto view = app.view();
+    const auto swipe = control(view, "swipe-typing"), suggestions = control(view, "typing-suggestions");
+    const auto clear = control(view, "clear-learning"), flicks = control(view, "key-flicks");
+    require(swipe.bounds.y < suggestions.bounds.y && suggestions.bounds.y < clear.bounds.y &&
+                clear.bounds.y < flicks.bounds.y,
+            "Clear learned words follows Typing suggestions and precedes Pull for Shift");
+    require(!flicks.selected && flicks.bounds.x == swipe.bounds.x,
+            "Pull for Shift starts unchecked and aligned with Swipe typing");
     require(!has(app.view(), "key-flick-distance:1"), "Pull distance shows only with the option on");
     click(app, "key-flicks");
     require(control(app.view(), "key-flicks").selected && !saved(app).key_flicks,

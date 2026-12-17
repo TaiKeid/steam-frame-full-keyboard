@@ -1147,47 +1147,6 @@ void App::update_settings_ui() {
                      tr("button.additional-languages", {{"count", static_cast<long long>(additional)}}),
                      ControlStyle::Button});
     languages.width = 412;
-    const auto pairs = additional_pairs();
-    std::vector<SettingField> learning_fields;
-    // Flick only, with the flick layout as the main language or an additional one.
-    const auto flick_language = [&](const std::string& id) {
-        const auto found = profiles_.languages.find(id);
-        return found != profiles_.languages.end() && found->second.input_method == "japanese-flick";
-    };
-    if (flick_language(pending_.language) ||
-        std::any_of(pairs.begin(), pairs.end(),
-                    [&](const Selection& pair) { return flick_language(pair.language); })) {
-        learning_fields.push_back(field(
-            ControlKind::FlickOnly, checkbox("flick-only", tr("setting.flick-only"), pending_flick_only_,
-                                             true, tr("setting.flick-only.note"))));
-        learning_fields.push_back(
-            field(ControlKind::FlickKatakana,
-                  checkbox("flick-katakana", tr("setting.flick-katakana"), pending_flick_katakana_, true,
-                           tr("setting.flick-katakana.note"))));
-    }
-    {
-        // Always last: what typing suggestions and Japanese conversion learned,
-        // chosen by language in a popup.
-        auto clear =
-            field(ControlKind::ClearLearning,
-                  SettingField{"clear-learning", "", tr("button.clear-learning"), ControlStyle::Button});
-        clear.width = 412;
-        // Nothing to clear, or Anthy restarting: it can't be pressed.
-        clear.enabled = anything_learned() && !restarting_anthy() && !clear_queued_;
-        clear.busy = clearing_learning_ || clear_queued_;
-        learning_fields.push_back(clear);
-    }
-    // Pull for Shift's distance, in key heights. Only while the option is on.
-    std::vector<SettingField> key_flick_fields{field(
-        ControlKind::KeyFlicks, checkbox("key-flicks", tr("setting.key-flicks"), pending_key_flicks_,
-                                         true, tr("setting.key-flicks.note")))};
-    if (pending_key_flicks_) {
-        auto distance = segmented(ControlKind::ChooseKeyFlickDistance, "key-flick-distance",
-                                  tr("setting.key-flick-distance"),
-                                  key_flick_distance_id(pending_key_flick_distance_),
-                                  {{"0.5", "0.5x"}, {"1", "1.0x"}, {"1.5", "1.5x"}, {"2", "2.0x"}});
-        key_flick_fields.push_back(std::move(distance));
-    }
     auto language_fields = std::vector<SettingField>{
         field(ControlKind::ChooseLayout,
               dropdown("layout", tr("setting.layout"), pending_.layout,
@@ -1220,8 +1179,44 @@ void App::update_settings_ui() {
                                     checkbox("typing-suggestions", tr("setting.typing-suggestions"),
                                              pending_typing_suggestions_ && suggest, suggest,
                                              tr("setting.typing-suggestions.note"))));
-    language_fields.insert(language_fields.end(), key_flick_fields.begin(), key_flick_fields.end());
-    language_fields.insert(language_fields.end(), learning_fields.begin(), learning_fields.end());
+    {
+        auto clear =
+            field(ControlKind::ClearLearning,
+                  SettingField{"clear-learning", "", tr("button.clear-learning"), ControlStyle::Button});
+        clear.width = 412;
+        // Nothing to clear, or Anthy restarting: it can't be pressed.
+        clear.enabled = anything_learned() && !restarting_anthy() && !clear_queued_;
+        clear.busy = clearing_learning_ || clear_queued_;
+        language_fields.push_back(std::move(clear));
+    }
+    // Pull for Shift's distance, in key heights. Only while the option is on.
+    language_fields.push_back(field(ControlKind::KeyFlicks,
+                                    checkbox("key-flicks", tr("setting.key-flicks"), pending_key_flicks_,
+                                             true, tr("setting.key-flicks.note"))));
+    if (pending_key_flicks_) {
+        auto distance = segmented(ControlKind::ChooseKeyFlickDistance, "key-flick-distance",
+                                  tr("setting.key-flick-distance"),
+                                  key_flick_distance_id(pending_key_flick_distance_),
+                                  {{"0.5", "0.5x"}, {"1", "1.0x"}, {"1.5", "1.5x"}, {"2", "2.0x"}});
+        language_fields.push_back(std::move(distance));
+    }
+    const auto pairs = additional_pairs();
+    // Flick only, with the flick layout as the main language or an additional one.
+    const auto flick_language = [&](const std::string& id) {
+        const auto found = profiles_.languages.find(id);
+        return found != profiles_.languages.end() && found->second.input_method == "japanese-flick";
+    };
+    if (flick_language(pending_.language) ||
+        std::any_of(pairs.begin(), pairs.end(),
+                    [&](const Selection& pair) { return flick_language(pair.language); })) {
+        language_fields.push_back(field(
+            ControlKind::FlickOnly, checkbox("flick-only", tr("setting.flick-only"), pending_flick_only_,
+                                             true, tr("setting.flick-only.note"))));
+        language_fields.push_back(
+            field(ControlKind::FlickKatakana,
+                  checkbox("flick-katakana", tr("setting.flick-katakana"), pending_flick_katakana_, true,
+                           tr("setting.flick-katakana.note"))));
+    }
     std::vector<SettingsCard> cards{
         {{"languages", tr("card.languages"), language_fields},
          {"general", tr("card.general"), general_fields},

@@ -24,6 +24,7 @@
 - Japanese typing suggestions use a refreshed Mozc word list. The desktop simulator also updates its Cangjie and Quick tables, which changes the order of some Cangjie candidates.
 - The picker includes Emoji 18.0 where the installed color emoji font supports it. Unsupported emoji stay hidden.
 - When a shell such as Frametop hosts Full Keyboard with the dashboard closed, the right controller can now point, type, swipe and grab the keyboard just like the left. Thanks to @jdguillot for tracking down the cause and testing the fix (#28).
+- In Languages and Layouts, **Clear learned words** now sits between **Typing suggestions** and **Pull for Shift**.
 - With swipe typing on, switching windows while holding a letter or drawing a swipe cancels the gesture. Switching languages after a swipe lets the word finish in its original field.
 - When typing with both hands, holding a completion or swipe alternative no longer applies it to a later word. If the candidate row fits without scrolling, the laser can drift within the choice you pressed.
 - In the dictation editor, sliding from another key onto **Send** no longer submits the draft. If focus changes while you hold **Send** or a conversion would exceed the editor’s character limit, the draft stays open.
