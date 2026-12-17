@@ -130,7 +130,8 @@ void OutputController::native_press(unsigned pointer, const std::vector<int>& co
     entry->repeat_code = repeat_code;
     entry->first_repeat = first_repeat;
     entry->stream_paced = stream_paced;
-    entry->hold_target = focus();
+    entry->swipe_target = swipe_target_;
+    entry->hold_target = swipe_target_ ? *swipe_target_ : focus();
     entry->held = true;
     entry->origin = Origin::DirectKey;
     active_[pointer] = entry;

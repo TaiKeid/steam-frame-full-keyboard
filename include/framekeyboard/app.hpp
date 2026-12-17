@@ -2049,8 +2049,13 @@ class App {
     // original field. Never promote a failed or redirected edit to a new key.
     struct SwipeDeletion {
         OutputFocus destination;
-        std::uint64_t failures, cancels;
+        std::uint64_t failures, cancels, queued;
         bool waiting;
+        bool current(const OutputController& output) const {
+            // Even a Tab within the same window can put the caret in another field.
+            return destination == output.focus() && failures == output.failures() &&
+                   cancels == output.cancels() && queued == output.queued();
+        }
     };
     struct ReadingRepeat {
         unsigned pointer{};

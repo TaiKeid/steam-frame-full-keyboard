@@ -774,6 +774,19 @@ void focus_change() {
                 "a key typed after the click is for the window clicked");
     }
 }
+void continued_backspace_keeps_original_target() {
+    Transport sink;
+    sink.window = 7;
+    OutputController output(sink);
+    output.set_enabled(true);
+    output.set_swipe_target(output.focus());
+    sink.window = 8; // The target changed between admission and dispatch.
+    output.native_press(0, {KEY_BACKSPACE}, KEY_BACKSPACE, 1);
+    output.set_swipe_target({});
+    output.tick(2);
+    output.release(0);
+    require(sink.events.empty(), "a continued Backspace cannot start in a different window");
+}
 // The target finished the front text in the frame another window took
 // focus: it arrived in the window before, so it is delivered rather than
 // kept and typed again. A whole commit and a finished Unicode entry report
@@ -1391,6 +1404,7 @@ int main() {
         focus_change();
         focus_change_after_delivery();
         taps_bound_to_activation();
+        continued_backspace_keeps_original_target();
         private_keys_do_not_enter_retry();
         automatic_spaces_after_late_failure();
         private_hint_during_streamed_swipe();

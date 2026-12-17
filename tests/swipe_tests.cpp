@@ -3577,6 +3577,57 @@ void purpose_change_retires_the_word() {
                 "after the field turns " + purpose + ", Backspace deletes one character");
     }
 }
+// A Tab from the other hand can move the caret within one window, change
+// windows or fail just as the initial Backspace hold is about to repeat.
+void tab_during_swipe_deletion() {
+    enum class Result { SameWindow, Activation, Window, Failure };
+    for (const auto result : {Result::SameWindow, Result::Activation, Result::Window, Result::Failure}) {
+        struct Receiver : TextSink {
+            Result result{};
+            bool pending{}, ack{};
+            Delivery deliver_key(int code, int value) override {
+                if (code == KEY_TAB && value == 1) {
+                    pending = !ack;
+                    if (pending) {
+                        return Delivery::Waiting;
+                    }
+                    if (result == Result::Activation) {
+                        ++serial;
+                    } else if (result == Result::Window) {
+                        ++window;
+                    } else if (result == Result::Failure) {
+                        return Delivery::Failure;
+                    }
+                }
+                return TextSink::deliver_key(code, value);
+            }
+        } sink;
+        sink.window = 7;
+        sink.result = result;
+        TemporaryDirectory directory;
+        Settings settings;
+        settings.swipe_typing = true;
+        const auto app = swipe_app(directory.path, sink, settings);
+        swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, 2);
+        settle(*app, [&] { return has_control(app->view(), "swipe-candidate-1"); });
+        const auto [x, y] = key_point(*app, "Backspace");
+        const auto [tx, ty] = key_point(*app, "Tab");
+        require(app->down(0, x, y, 3), "delete the swiped word");
+        const auto deletions = [&] {
+            return std::count_if(sink.events.begin(), sink.events.end(),
+                                 [](const auto& e) { return e.first == KEY_BACKSPACE && e.second; });
+        };
+        require(deletions() == 5, "the initial word deletion completes");
+        app->down(1, tx, ty, 3.45);
+        app->up(1, tx, ty);
+        require(sink.pending, "Tab is awaiting acknowledgement");
+        sink.ack = true;
+        app->tick(3.51);
+        app->tick(3.56);
+        app->up(0, x, y);
+        require(!sink.pending && deletions() == 5, "a held deletion never follows Tab into a new field");
+    }
+}
 // An output acknowledgment can change focus inside admission. A successful
 // submission can do so before returning to App, too.
 void focus_changes_during_swipe_delivery() {
@@ -5561,6 +5612,7 @@ int main(int argc, char** argv) {
         decoded_word_stays_in_its_window();
         queued_swipe_edits_end_at_cursor_click();
         focus_changes_during_swipe_delivery();
+        tab_during_swipe_deletion();
         private_field_drops_queued_swipe_edits();
         purpose_change_drops_queued_automatic_spaces();
         held_flick_drops_hint_space();

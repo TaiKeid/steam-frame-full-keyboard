@@ -3193,8 +3193,7 @@ bool App::tick(double now) {
     }
     if (reading_repeat_ && reading_repeat_->swipe) {
         auto& deletion = *reading_repeat_->swipe;
-        if (deletion.destination != output_.focus() || deletion.failures != output_.failures() ||
-            deletion.cancels != output_.cancels() || reading_open()) {
+        if (!deletion.current(output_) || reading_open()) {
             reading_repeat_.reset();
         } else if (deletion.waiting) {
             // A slow field can still be receiving the word's Backspace taps.
@@ -8825,7 +8824,7 @@ std::optional<bool> App::delete_swiped_word(unsigned pointer, const Key& key, do
                           now + .5,
                           true,
                           SwipeDeletion{swipe_target_, output_.failures(), output_.cancels(),
-                                        to_target && output_.text_pending()}};
+                                        output_.queued(), to_target && output_.text_pending()}};
     }
     update_output_status();
     dirty = true;
@@ -10765,6 +10764,16 @@ void App::continue_held_backspace(double now) {
         follow_cursor();
         editor_repeat_ = EditorRepeat{pointer, EditorCommand::Backspace, {}, now + .04};
     } else if (output_.admit(true, now)) {
+        // Admission drains pending output and can itself change the destination.
+        // Keep the original target through dispatch of the first native down.
+        std::optional<SwipedOutput> destination;
+        if (const auto& swipe = reading_repeat_->swipe) {
+            if (!swipe->current(output_)) {
+                update_output_status();
+                return;
+            }
+            destination.emplace(output_, swipe->destination, false);
+        }
         if (keyboard_.continue_native(pointer, KEY_BACKSPACE, now)) {
             lose_word();
             forget_swiped_word();
