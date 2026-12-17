@@ -2,6 +2,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -93,6 +94,7 @@ class CjkEngine {
 // nothing and writes nothing.
 using CreateLazyCjkEngine = CjkEngine* (*)(const char*, const char*, std::shared_ptr<void>&,
                                            std::chrono::milliseconds);
+using RetainCjkModels = void (*)(void* loader, const std::set<std::string>& methods);
 using CreateCjkEngine = CjkEngine* (*)(const char* method, const char* learning_dir);
 // Optional, both or neither: loads what create() will need, called before the
 // engines' lock. The handle (nullptr: nothing prepared) is released after

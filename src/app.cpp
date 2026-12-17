@@ -3679,6 +3679,15 @@ void App::rebuild_cycle_entries() {
         append(favorite.selection);
     }
     cycle_entries_ = std::move(entries);
+    // Only changes to the configured languages trim the cache. Cycling or
+    // hiding the panel still keeps configured methods warm for five minutes.
+    if (chinese_models_.loader) {
+        std::set<std::string> methods{profiles_.languages.at(settings_.active.language).input_method};
+        for (const auto& entry : cycle_entries_) {
+            methods.insert(profiles_.languages.at(entry.language).input_method);
+        }
+        chinese_models_.retain(methods);
+    }
     swipe_support_.clear(); // Profiles may have changed.
     suggestion_support_.clear();
     swipe_in_cycle_ = std::any_of(cycle_entries_.begin(), cycle_entries_.end(),

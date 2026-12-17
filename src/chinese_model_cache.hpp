@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -73,6 +74,26 @@ template <class Model> class ChineseModelCache {
         changed_.notify_one();
     }
 
+    // A removed method has no grace period. Cancel queued loads and forget
+    // any in-flight slot so its result cannot repopulate the cache.
+    void retain(const std::set<std::string>& methods) {
+        std::lock_guard lock(mutex_);
+        if (!methods.contains(next_)) {
+            next_.clear();
+        }
+        for (auto it = slots_.begin(); it != slots_.end();) {
+            if (methods.contains(it->first)) {
+                ++it;
+            } else if (it->second.model) {
+                it->second.expires = Clock::time_point::min();
+                ++it;
+            } else {
+                it = slots_.erase(it);
+            }
+        }
+        changed_.notify_one();
+    }
+
   private:
     struct Slot {
         std::shared_ptr<Model> model;
@@ -82,23 +103,6 @@ template <class Model> class ChineseModelCache {
     void run() {
         std::unique_lock lock(mutex_);
         while (!stopping_) {
-            if (!next_.empty()) {
-                loading_ = std::exchange(next_, {});
-                lock.unlock();
-                std::shared_ptr<Model> model;
-                try {
-                    model = load_(loading_);
-                } catch (...) {
-                    // Never propagate an exception across the module thread.
-                }
-                lock.lock();
-                auto& slot = slots_.at(loading_);
-                slot.model = std::move(model);
-                slot.failed = !slot.model;
-                slot.expires = Clock::now() + lifetime_;
-                loading_.clear();
-                continue;
-            }
             auto next = Clock::time_point::max();
             const auto now = Clock::now();
             std::shared_ptr<Model> retired;
@@ -118,6 +122,28 @@ template <class Model> class ChineseModelCache {
                 lock.unlock();
                 retired.reset();
                 lock.lock();
+            } else if (!next_.empty()) {
+                loading_ = std::exchange(next_, {});
+                lock.unlock();
+                std::shared_ptr<Model> model;
+                try {
+                    model = load_(loading_);
+                } catch (...) {
+                    // Never propagate an exception across the module thread.
+                }
+                lock.lock();
+                auto it = slots_.find(loading_);
+                loading_.clear();
+                if (it != slots_.end()) {
+                    auto& slot = it->second;
+                    slot.model = std::move(model);
+                    slot.failed = !slot.model;
+                    slot.expires = Clock::now() + lifetime_;
+                } else {
+                    lock.unlock();
+                    model.reset();
+                    lock.lock();
+                }
             } else if (next == Clock::time_point::max()) {
                 changed_.wait(lock);
             } else {

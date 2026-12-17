@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,7 @@ class CjkComposer {
         std::shared_ptr<void> module;
         std::shared_ptr<void> loader;
         std::chrono::milliseconds lifetime{std::chrono::minutes(5)};
+        void retain(const std::set<std::string>& methods);
     };
     explicit CjkComposer(const std::string& method, const std::filesystem::path& learning_dir = {},
                          ModelCache* cache = nullptr);

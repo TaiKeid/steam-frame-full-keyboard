@@ -37,6 +37,7 @@ struct Module {
     void* handle{};
     CreateCjkEngine create{};
     CreateLazyCjkEngine create_lazy{};
+    RetainCjkModels retain_models{};
     PrepareCjkEngine prepare{};
     ReleasePreparedCjkEngine release{};
     SaveCjkLearning save{};
@@ -75,6 +76,8 @@ struct Module {
         }
         create_lazy =
             reinterpret_cast<CreateLazyCjkEngine>(dlsym(handle, "framekeyboard_create_lazy_cjk_v1"));
+        retain_models =
+            reinterpret_cast<RetainCjkModels>(dlsym(handle, "framekeyboard_retain_cjk_models_v1"));
         prepare = reinterpret_cast<PrepareCjkEngine>(dlsym(handle, "framekeyboard_prepare_cjk_v1"));
         release = reinterpret_cast<ReleasePreparedCjkEngine>(
             dlsym(handle, "framekeyboard_release_prepared_cjk_v1"));
@@ -323,6 +326,14 @@ CjkComposer::CjkComposer(const std::string& method, const std::filesystem::path&
       }()),
       phonetic_keys_(method == "chinese-zhuyin"), syllables_(method.starts_with("chinese-pinyin-")),
       traditional_phonetic_(phonetic_keys_ || method == "chinese-pinyin-traditional") {
+}
+void CjkComposer::ModelCache::retain(const std::set<std::string>& methods) {
+    std::lock_guard lock(engine_mutex());
+    if (module && loader) {
+        if (auto retain_models = static_cast<Module*>(module.get())->retain_models) {
+            retain_models(loader.get(), methods);
+        }
+    }
 }
 CjkComposer::~CjkComposer() {
     std::lock_guard lock(engine_mutex());

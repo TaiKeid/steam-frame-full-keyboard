@@ -4,7 +4,7 @@
 
 ### Chinese input
 
-- Two bundled offline models replace the previous Pinyin and Zhuyin engines. Simplified Pinyin uses one model. Traditional Pinyin and Zhuyin share the other. When you switch to a layout, its model loads in the background so you can type right away. The keyboard frees the memory after five minutes of inactivity.
+- Two bundled offline models replace the previous Pinyin and Zhuyin engines. Simplified Pinyin uses one model. Traditional Pinyin and Zhuyin share the other. When you switch to a layout, its model loads in the background so you can type right away. The keyboard releases inactive models after five minutes. Removing a method releases its model immediately, keeping shared weights while another method needs them.
 - Both Pinyin modes now keep up to 72 keystrokes editable, up from 30. Use the arrow keys to [correct a character or word](docs/languages.md#correcting-a-character-or-word-in-either-pinyin-method) without retyping the rest. In Traditional Pinyin, you can also narrow the choices by tone.
 - For [common phrases](docs/languages.md#shortcuts-and-mistaps-in-pinyin), type initials or mix them with full syllables. Try `nh` or `nih` for 你好 and `dwyx` for 等我一下. If you hit a neighboring key by mistake, you may see a correction you can tap.
 - Pinyin and Zhuyin now suggest gaming terms such as 开麦 / 開麥. Earlier text about teammates or voice chat can move them to the first choice.

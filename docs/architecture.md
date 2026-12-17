@@ -373,7 +373,9 @@ One background thread per keyboard serializes model loads and idle
 destruction. It keeps the latest waiting request and does file verification,
 table construction and weight packing outside the handoff and engine locks.
 An open reading pins its model. Finishing the reading, hiding the panel or
-leaving the method starts a five-minute grace period. The worker sleeps
+leaving the method starts a five-minute grace period. Applying or reloading
+a configuration retires removed methods immediately. The loader drops queued
+requests and discards a late load if its method is still absent. The worker sleeps
 until a request or expiry, so eviction works even when a hidden panel
 receives no ticks. An active Traditional method can keep the shared pack
 alive after the other method's graphs have gone.

@@ -2033,6 +2033,10 @@ framekeyboard_create_lazy_cjk_v1(const char* method, const char* learning_dir,
     }
     return new ModelEngine(method, learning_dir, std::static_pointer_cast<ModelCache>(loader));
 }
+extern "C" __attribute__((visibility("default"))) void
+framekeyboard_retain_cjk_models_v1(void* loader, const std::set<std::string>& methods) {
+    static_cast<ModelCache*>(loader)->retain(methods);
+}
 extern "C" __attribute__((visibility("default"))) void*
 framekeyboard_prepare_cjk_v1(const char* method, const char*) noexcept {
     try {

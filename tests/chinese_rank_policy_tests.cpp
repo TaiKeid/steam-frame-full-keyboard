@@ -146,21 +146,20 @@ void check_loader() {
     using Cache = ChineseModelCache<std::string>;
     static std::atomic<int> started{}, active{}, peak{};
     static std::atomic<bool> proceed{};
-    Cache cache(
-        [](const std::string& method) -> std::shared_ptr<std::string> {
-            ++started;
-            peak.store(std::max(peak.load(), ++active));
-            const auto until = Cache::Clock::now() + 3s;
-            while (!proceed && Cache::Clock::now() < until) {
-                std::this_thread::sleep_for(1ms);
-            }
-            --active;
-            if (method == "bad") {
-                throw std::runtime_error("unavailable");
-            }
-            return std::make_shared<std::string>(method);
-        },
-        80ms);
+    const auto load = [](const std::string& method) -> std::shared_ptr<std::string> {
+        ++started;
+        peak.store(std::max(peak.load(), ++active));
+        const auto until = Cache::Clock::now() + 3s;
+        while (!proceed && Cache::Clock::now() < until) {
+            std::this_thread::sleep_for(1ms);
+        }
+        --active;
+        if (method == "bad") {
+            throw std::runtime_error("unavailable");
+        }
+        return std::make_shared<std::string>(method);
+    };
+    Cache cache(load, 80ms);
     const auto wait = [](auto ready) {
         const auto until = Cache::Clock::now() + 5s;
         while (!ready()) {
@@ -210,6 +209,38 @@ void check_loader() {
         return bool(lease);
     });
     cache.release("one", lease);
+
+    // The ordinary five-minute lifetime must not delay an explicit removal.
+    Cache configured(load);
+    const auto loaded = [&](const std::string& method) {
+        wait([&] {
+            lease = configured.request(method);
+            return bool(lease);
+        });
+        std::weak_ptr<std::string> model = lease;
+        configured.release(method, lease);
+        return model;
+    };
+    auto pinyin = loaded("chinese-pinyin-traditional");
+    auto zhuyin = loaded("chinese-zhuyin");
+    configured.retain({"chinese-zhuyin"});
+    wait([&] { return pinyin.expired(); });
+    require(!zhuyin.expired(), "removing Pinyin keeps configured Zhuyin warm");
+    configured.retain({});
+    wait([&] { return zhuyin.expired(); });
+
+    proceed = false;
+    const int before = started;
+    require(!configured.request("cold"), "starting a cold load");
+    wait([&] { return started > before; });
+    require(!configured.request("queued"), "another method waits behind the cold load");
+    configured.retain({});
+    proceed = true;
+    // A subsequent load is also a barrier for the removed in-flight result.
+    auto kept = loaded("kept");
+    require(started == before + 2 && !kept.expired(), "removed queued model never loaded");
+    require(!configured.request("cold"), "a removed in-flight model did not reappear");
+    configured.retain({});
 }
 } // namespace
 int main(int argc, char** argv) {
@@ -257,6 +288,8 @@ int main(int argc, char** argv) {
         auto policy =
             reinterpret_cast<SetCjkRankCache>(dlsym(module, "framekeyboard_set_cjk_rank_cache_v1"));
         require(factory && policy, "the model module exposes the optional transient-cache policy");
+        require(dlsym(module, "framekeyboard_retain_cjk_models_v1") != nullptr,
+                "the model module can retire removed languages");
         auto list =
             reinterpret_cast<SetCandidateList>(dlsym(module, "framekeyboard_set_candidate_list_v1"));
         require(list, "model module exposes candidate expansion");

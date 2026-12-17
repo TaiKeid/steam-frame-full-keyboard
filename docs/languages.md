@@ -357,6 +357,10 @@ its model available. After a longer break, the model loads again in the
 background. Hiding a hosted keyboard can preserve the reading for the same
 field even after the model leaves memory.
 
+Removing a method and applying the change releases its model without the
+five-minute wait. Traditional Pinyin and Zhuyin can still share the weights
+while either method is using them. Removing a layout keeps your learned words.
+
 Full Keyboard ships both Q8_0 model packs in the keyboard bundle. The [official build](building.md#offline-chinese-models) includes the license and notices beside the weights in each model directory. Simplified Pinyin uses `zh-cn-15m` with its toneless Pinyin and pronunciation tables. Traditional Pinyin and Zhuyin share the adapted `zh-tw-15m` model and its Taiwan reading table. Zhuyin uses the tones you type. Traditional Pinyin considers the possible tones for each Pinyin syllable. An apostrophe fixes a syllable boundary, as in `xi'an`. The model ranks conversions using the reading and preceding text delivered to the current field.
 
 The row starts with up to five choices. If the first choices take longer
