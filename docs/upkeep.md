@@ -18,7 +18,7 @@ The checker uses Python 3, Git and curl. It reads the pins from the files that o
 
 **CHECK** means the pin differs or the upstream result was unavailable. Retry unavailable checks before drawing conclusions. A branch can move without changing the specific data we use. The optional libhangul row reads the last simulator build's `BUNDLED.txt` and shows **SKIPPED** if there is no local version. Review the named Leipzig corpus snapshots by hand when changing languages or vocabulary. Check system libraries separately [on SteamOS](#steamos-libraries).
 
-The private Chinese packs are skipped by default. With GitHub CLI signed in for model release access, run `tools/check-upstream.sh --models` to compare the latest published tag with the development pin. This reads release metadata only. Packaging verifies the actual archives and their contents.
+The checker compares the [public Chinese model release](https://github.com/TaiKeid/steam-frame-full-keyboard-models/releases/latest) with the development pin by default. It reads only release metadata. Packaging downloads and verifies both archives and their contents.
 
 For each change under consideration:
 

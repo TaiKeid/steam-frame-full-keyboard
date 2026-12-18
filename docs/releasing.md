@@ -7,7 +7,7 @@ The public name is **Full Keyboard for Steam Frame**; the launcher label is **Fu
 - Resolve independent-review findings and update the changelog.
 - Run the [upkeep checklist](upkeep.md): `tools/check-upstream.sh`, and the private-behavior checks after any SteamOS or Steam update since the last release.
 - The project owner sets the version in `CMakeLists.txt` and updates README archive examples in every README. Contributors must leave release versions unchanged; see [version ownership](../CONTRIBUTING.md#version-ownership).
-- Check GitHub CLI read access to the [model releases](https://github.com/TaiKeid/steam-frame-full-keyboard-models/releases). Record the selected tag and both archive hashes from the [official build](building.md#offline-chinese-models) with the release notes. The model release and keyboard release have separate versions.
+- Check the latest [public model release](https://github.com/TaiKeid/steam-frame-full-keyboard-models/releases). Record the selected tag and both archive hashes from the [official build](building.md#offline-chinese-models) with the release notes. The model release and keyboard release have separate versions.
 - In the staged keyboard and simulator, check each pack's `model.json` hashes, license and notices. Test all three phonetic methods without network access. Keep the source archives, previous packs and training files out of the keyboard package.
 - Run host tests and build the ARM64 package from a matching Frame sysroot.
 - Run the safe ARM64 core tests on Frame and record the manual checks in [acceptance](acceptance.md). Do not turn untested items into claims.
@@ -29,7 +29,6 @@ export FRAMEKEYBOARD_SYSROOT=/absolute/path/to/frame-sysroot
 export FRAMEKEYBOARD_EXECUTORCH_FRAME=/absolute/path/to/executorch-arm64
 export FRAMEKEYBOARD_WHISPER_HOST=/absolute/path/to/whisper-host
 export FRAMEKEYBOARD_WHISPER_FRAME=/absolute/path/to/whisper-arm64
-gh auth status --hostname github.com
 export FRAMEKEYBOARD_MOZC_FRAME=/absolute/path/to/mozc-arm64/mozc_server
 export FRAMEKEYBOARD_APPIMAGETOOL=/absolute/path/to/appimagetool
 export FRAMEKEYBOARD_APPIMAGE_RUNTIME=/absolute/path/to/runtime-aarch64

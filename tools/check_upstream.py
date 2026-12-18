@@ -25,8 +25,7 @@ def pin(file, pattern):
 
 
 def query(*args):
-    # No interactive Git prompts. In particular, never display gh's diagnostics
-    # from the optional private release check.
+    # No interactive Git prompts during unattended checks.
     try:
         return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=25,
                                        env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
@@ -253,21 +252,19 @@ def dictionaries():
               match[1].decode() if match else "")
 
 
-def chinese_packs(enabled):
+def chinese_packs():
     version = pin("cmake/chinese-models.cmake", r'model_tag STREQUAL "(v[\d.]+)"')
-    if not enabled:
-        return f"{'Chinese model packs':32} {version:23} {'use --models':23} SKIPPED"
     repo = pin("tools/chinese_release.py", r'^REPO = "([\w.-]+/[\w.-]+)"')
-    tag = query("gh", "api", "--hostname", "github.com",
-                f"repos/{repo}/releases/latest", "--jq", ".tag_name")
-    return row("Chinese model packs", version, tag.decode(errors="replace").strip())
+    data = metadata(f"https://api.github.com/repos/{repo}/releases/latest")
+    tag = data.get("tag_name") if isinstance(data, dict) else None
+    return row("Chinese model packs", version, tag if isinstance(tag, str) else "")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--models", action="store_true",
-                        help="use gh to check the private Chinese model release tag (metadata only)")
-    args = parser.parse_args()
+    # Older maintenance commands explicitly requested this now-public check.
+    parser.add_argument("--models", action="store_true", help=argparse.SUPPRESS)
+    parser.parse_args()
     print(f"{'Component':32} {'Pinned':23} {'Upstream':23} State")
     # Keep the output order stable while independent upstreams respond.
     groups = (engines, protocols, models, packages, appimages, dictionaries)
@@ -275,7 +272,7 @@ def main():
         for rows in pool.map(lambda group: list(group()), groups):
             for line in rows:
                 print(line)
-    print(chinese_packs(args.models))
+    print(chinese_packs())
     print("\nCHECK means a difference or unavailable upstream data. See docs/upkeep.md.")
 
 

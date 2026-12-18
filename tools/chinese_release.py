@@ -2,6 +2,7 @@
 """Fetch one published Full Keyboard model release and check the installed pair."""
 import argparse
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -10,20 +11,22 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from urllib.request import Request, urlopen
 
 REPO = "TaiKeid/steam-frame-full-keyboard-models"
 PACKS = ("zh-cn-15m.v1.q8_0", "zh-tw-15m.v1.q8_0")
 
 
 def github(endpoint, binary=False):
-    # gh handles private asset redirects. Never echo headers, signed URLs or stderr.
-    cmd = ["gh", "api", "--hostname", "github.com", f"repos/{REPO}/releases/{endpoint}"]
-    if binary:
-        cmd.extend(["-H", "Accept: application/octet-stream"])
+    accept = "application/octet-stream" if binary else "application/vnd.github+json"
+    request = Request(f"https://api.github.com/repos/{REPO}/releases/{endpoint}",
+                      headers={"Accept": accept})
     try:
-        return subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=180)
-    except (OSError, subprocess.SubprocessError):
-        raise ValueError(f"Cannot fetch {REPO} release. Check gh and repository read access.") from None
+        with urlopen(request, timeout=180) as response:
+            return response.read()
+    except (OSError, HTTPException):
+        # Asset redirects can include signed URLs. Report only the public endpoint.
+        raise ValueError(f"Cannot fetch {REPO} release endpoint {endpoint}.") from None
 
 
 def sha(data):

@@ -46,7 +46,7 @@ Arch Linux ARM keeps no archive of old packages, so keep the downloaded package 
 
 The keyboard and simulator use the CPU GGML library from the whisper.cpp prefix above. Simplified Pinyin uses `zh-cn-15m.v1.q8_0.tar.gz`. Traditional Pinyin and Zhuyin share `zh-tw-15m.v1.q8_0.tar.gz`. The installed keyboard works offline from first launch.
 
-**Official ARM64 packages.** Set both `FRAMEKEYBOARD_WHISPER_HOST` and `FRAMEKEYBOARD_WHISPER_FRAME` as shown above. Install GitHub CLI and sign in with read access to [Full Keyboard models](https://github.com/TaiKeid/steam-frame-full-keyboard-models/releases) using `gh auth login`. A build service can supply `GH_TOKEN` through its secret store. Keep credentials out of build arguments, logs and source files. Run `./scripts/package.sh` as described [below](#cross-build-and-package).
+**Official ARM64 packages.** Set both `FRAMEKEYBOARD_WHISPER_HOST` and `FRAMEKEYBOARD_WHISPER_FRAME` as shown above. Python downloads the [public model release](https://github.com/TaiKeid/steam-frame-full-keyboard-models/releases) over HTTPS without a GitHub login. Run `./scripts/package.sh` as described [below](#cross-build-and-package).
 
 `scripts/build.sh frame-arm64-release` resolves the latest published release once and downloads both archives and its `SHA256SUMS` by asset ID. It checks archive digests, pack format, file hashes, licenses and notices. CMake rechecks the selected digests and enforces the original pins for v1.1.0. Before cross-compilation, an isolated native build in `build/model-check-host` loads the selected pair with the keyboard decoder and runs Simplified Pinyin, Traditional Pinyin and Zhuyin. Packaging repeats this check on the installed files using the same host executable. Neither step runs an ARM64 binary on the host. Later compatible releases can supply updated weights under the same pack names and change candidate order. An inaccessible or incompatible release stops the build. Local development copies cannot silently replace it. The release tag and hashes are recorded in `build/frame-arm64-release/model-release/release.json` on the build host.
 
@@ -65,7 +65,7 @@ export FRAMEKEYBOARD_MODEL_PACK_DIR=/path/to/keyboard-models/dist
 python3 tools/prepare_chinese_15m.py "$FRAMEKEYBOARD_MODEL_PACK_DIR"
 ```
 
-The helper verifies the source archives and exports. It writes only the new 15M archives and checks existing copies before reuse. The v1.1.0 archives were compressed with Python 3.14 and zlib-ng 1.3.1. Other compressors can produce different archive hashes for identical contents. Use the release archives for pinned builds. Keep model files and development packages private and outside Git.
+The helper verifies the source archives and exports. It writes only the new 15M archives and checks existing copies before reuse. The v1.1.0 archives were compressed with Python 3.14 and zlib-ng 1.3.1. Other compressors can produce different archive hashes for identical contents. Use the release archives for pinned builds. Keep model files and development packages outside the keyboard repository.
 
 The OpenVR 2.18.4 header is vendored, but `libopenvr_api.so` comes from an installed SteamVR runtime or a separately supplied SDK library. The build searches common Linux Steam paths. Override discovery with `-DOPENVR_LIBRARY=/absolute/path/to/libopenvr_api.so` when configuring CMake.
 

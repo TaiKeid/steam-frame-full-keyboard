@@ -1,4 +1,4 @@
-"""Build the two private 15M archives from pinned Q8 exports and v1 reading data."""
+"""Build the two 15M model archives from pinned Q8 exports and v1 reading data."""
 
 import argparse
 import gzip

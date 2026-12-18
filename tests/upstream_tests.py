@@ -134,18 +134,17 @@ class UpstreamTests(unittest.TestCase):
         self.query.return_value = b"set(GGML_VERSION_MAJOR 1)"
         self.assertEqual(check.ggml_version("main"), "")
 
-    def test_private_release_is_opt_in_and_metadata_only(self):
-        self.assertTrue(check.chinese_packs(False).endswith("SKIPPED"))
-        self.query.assert_not_called()
+    def test_public_model_check_reads_only_release_metadata(self):
         version = check.pin("cmake/chinese-models.cmake", r'model_tag STREQUAL "(v[\d.]+)"')
-        self.query.return_value = (version + "\n").encode()
-        self.assertTrue(check.chinese_packs(True).endswith("current"))
+        self.query.return_value = ('{"tag_name":"' + version + '"}').encode()
+        self.assertTrue(check.chinese_packs().endswith("current"))
+        self.query.assert_called_once()
         command = self.query.call_args.args
-        self.assertEqual(command[:2], ("gh", "api"))
-        self.assertTrue(command[-3].endswith("/releases/latest"))
-        self.assertEqual(command[-2:], ("--jq", ".tag_name"))
+        self.assertEqual(command[0], "curl")
+        self.assertEqual(command[-1], "https://api.github.com/repos/TaiKeid/"
+                         "steam-frame-full-keyboard-models/releases/latest")
         self.query.return_value = b""
-        self.assertTrue(check.chinese_packs(True).endswith("CHECK"))
+        self.assertTrue(check.chinese_packs().endswith("CHECK"))
 
     def test_network_failure_returns_no_data(self):
         with patch.object(check.subprocess, "check_output", side_effect=subprocess.TimeoutExpired("git", 25)):

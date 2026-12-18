@@ -56,9 +56,25 @@ class ReleaseTests(unittest.TestCase):
         responses = {"latest": json.dumps(dict(tag_name="v1.2.0", draft=False,
                                                 prerelease=False, assets=assets)).encode()}
         responses.update({f"assets/{a['id']}": blobs[a["name"]] for a in assets})
-        with patch.object(release, "github", side_effect=lambda key, **kw: responses.pop(key)):
+
+        def public_download(request, timeout):
+            prefix = f"https://api.github.com/repos/{release.REPO}/releases/"
+            self.assertTrue(request.full_url.startswith(prefix))
+            key = request.full_url[len(prefix):]
+            self.assertIsNone(request.get_header("Authorization"))
+            self.assertEqual(request.get_header("Accept"), "application/vnd.github+json"
+                             if key == "latest" else "application/octet-stream")
+            return io.BytesIO(responses.pop(key))
+
+        with patch.object(release, "urlopen", side_effect=public_download):
             release.fetch(self.folder)
         self.assertFalse(responses)
+
+    def test_download_failure_does_not_print_redirect(self):
+        with patch.object(release, "urlopen", side_effect=OSError("private redirect")):
+            with self.assertRaisesRegex(ValueError, "Cannot fetch") as error:
+                release.github("assets/1", binary=True)
+        self.assertNotIn("private redirect", str(error.exception))
 
     def test_latest_and_layout(self):
         self.fetch()
