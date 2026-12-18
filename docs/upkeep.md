@@ -104,12 +104,12 @@ After any update above, run these in order and stop at the first failure:
 
 ## Last check
 
-2026-12-16, for 0.21.0 development
+2026-12-17, for 0.21.0
 
 - Updated ExecuTorch to 1.6.0 for swipe typing and the simulator's IBus library and Japanese emoji dictionary to 1.5.35-1. The Frame still uses its system IBus files.
 - Updated to whisper.cpp 1.9.6 with GGML 1.0.0. Chinese conversion now passes the causal mask to softmax. On future upgrades, update the package versions in `CMakeLists.txt` together with the source pin and verify the linked archives on both targets.
-- Updated the OpenVR header to 2.18.4. The Frame runtime exposed `IVROverlay_029` and `IVRInput_012` as well as the streaming client's separate `FnTable:IVROverlay_026`. Check controller input and streaming in the headset before release.
-- Regenerated the Japanese word and kaomoji lists from Mozc. The word list replaced 574 of 20,000 reading and word pairs. Kept ヤバい as the first completion for やば through the chat preferences. Updated the simulator's Cangjie and Quick tables to ibus-table-chinese 1.8.15-1.
+- Updated the OpenVR header to 2.18.4. The Frame runtime exposed `IVROverlay_029` and `IVRInput_012` as well as the streaming client's separate `FnTable:IVROverlay_026`. The owner reported successful VR testing on SteamOS 0.5.12. Verify typing in an active stream after updating separately.
+- Regenerated the Japanese word and kaomoji lists from Mozc. The word list replaced 574 of 20,000 reading and word pairs. Kept ヤバい as the first completion for やば through the chat preferences. The [subsequent Mozc changes](https://github.com/google/mozc/compare/0066d6ddd63723c814b795ca0ff950b32224b8dc...ab464869f973) left both input directories unchanged, so the data pin stays at `0066d6ddd637`. Updated the simulator's Cangjie and Quick tables to ibus-table-chinese 1.8.15-1.
 - Updated to Emoji 18.0. The picker checks the installed font, so the nine new base emoji and ten tone variants stay hidden where unsupported. Noto Color Emoji 2.051 on the Frame still covers the previous 1,914 base entries.
 - Updated the Vulkan texture code to frame-perf-overlay 0.4.0 and retained local upload and error handling. The wlroots XML added a deprecation notice. The standard data-control XML is identical in wayland-protocols 1.50.
 

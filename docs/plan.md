@@ -29,11 +29,8 @@ Full Keyboard for Steam Frame is an alternative keyboard for local dashboard app
 - Chinese with libime for Pinyin and McBopomofo for Zhuyin, learning and typing as PC input methods do; swipe typing and suggestions in 25 more languages; the interface in Czech, Latin American Spanish and European Portuguese; Key vibration; and an installer that sets the keyboard up without a terminal (0.17.0). See [installer](installer.md).
 - Streaming support: typing into games and applications that Steam streams from a PC, every key and shortcut, and text in any language from a Windows PC; a more finished look for the keys with Hover fade, a calmer swipe trail and toolbar tooltips; and an installer that says whether it updates, downgrades or reinstalls (0.18.0). See [streamed games](streamed-games.md).
 - A Curved keyboard bent at its side handles; Ctrl, Alt and Super held down while their key is held, and every sticky modifier locked by a long hold or a double tap; a theme picker with pictures of each theme, twelve more themes and swipe trails in each theme's colors (0.19.0).
-
-## In development
-
-- [Offline Chinese conversion](languages.md#chinese-engines) with the latest [published 15M model pair](building.md#offline-chinese-models) in official packages, on-demand candidate expansion, Pinyin segment correction and Traditional personalization.
-- [Physical key replay](simulator.md#replay-a-physical-key-sequence) in the desktop simulator.
+- [Offline Chinese conversion](languages.md#chinese-engines) with two [bundled models](building.md#offline-chinese-models), on-demand candidate expansion, Pinyin segment correction and Traditional personalization (0.21.0).
+- Quick English on Chinese keyboards and [physical key replay](simulator.md#replay-a-physical-key-sequence) in the desktop simulator (0.21.0).
 
 ## Before each release
 
