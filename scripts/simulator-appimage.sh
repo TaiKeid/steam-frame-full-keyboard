@@ -76,9 +76,7 @@ if [[ $pack_swipe == 1 ]]; then
 else
     echo 'Packing without the swipe engine: swipe typing will stay off.' >&2
 fi
-mkdir -p "$appdir/usr/lib/framekeyboard/chinese"
-cp -r "$build/engines/chinese/zh-cn-15m.v1.q8_0" "$build/engines/chinese/zh-tw-15m.v1.q8_0" \
-    "$appdir/usr/lib/framekeyboard/chinese/"
+cmake --install "$build" --prefix "$appdir/usr" --component chinese-models
 # Japanese converts with Mozc's server where the build has it, Anthy otherwise.
 if [[ $pack_mozc == 1 ]]; then
     install -m 755 "$build/engines/framekeyboard-mozc" "$appdir/usr/lib/framekeyboard/"

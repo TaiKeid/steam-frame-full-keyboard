@@ -39,13 +39,15 @@ function(framekeyboard_model_pack name digest)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${archive}")
     file(REMOVE_RECURSE "${model_output}/${name}")
     file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${model_output}")
-    install(DIRECTORY "${model_output}/${name}" DESTINATION lib/framekeyboard/chinese)
+    # The simulator installs just this component into its AppDir.
+    install(DIRECTORY "${model_output}/${name}" DESTINATION lib/framekeyboard/chinese
+            COMPONENT chinese-models)
     # Keep the original notices tree intact, with an immediately visible
     # attribution document beside the weights and their LICENSE.
     install(FILES "${model_output}/${name}/notices/ATTRIBUTIONS.md"
-            DESTINATION "lib/framekeyboard/chinese/${name}" RENAME NOTICES.md)
+            DESTINATION "lib/framekeyboard/chinese/${name}" RENAME NOTICES.md COMPONENT chinese-models)
     install(FILES "${model_output}/${name}/notices/MASSIVE-NOTICE.md"
-            DESTINATION "lib/framekeyboard/chinese/${name}")
+            DESTINATION "lib/framekeyboard/chinese/${name}" COMPONENT chinese-models)
 endfunction()
 
 if(model_packs AND FRAMEKEYBOARD_WHISPER_DIR)
