@@ -617,7 +617,8 @@ class Engine:
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True)
         except OSError:
             return False
-        self.model, self.buffer = model, b""
+        # EOF describes this child's pipe only, including its startup read.
+        self.model, self.buffer, self.ended = model, b"", False
         # Cancel owns the process throughout model loading, not only recognition.
         # Killing it closes stdout and wakes the readiness wait immediately.
         connection.attach_process(self.process)

@@ -854,6 +854,20 @@ class Device(unittest.TestCase):
         self.assertEqual(d.Engine(None).recognize(str(model), "en", "", PCM, d.Connection()),
                          ("error", "device-failed"))
 
+    def test_startup_eof_does_not_mask_the_next_child_timeout(self):
+        runner, model, _ = fake_engine(self)
+        engine = d.Engine(str(runner))
+        self.addCleanup(engine.close)
+        target = d.Target(device=str(model), language="ja", engine=engine)
+        sparse_file(target.nano, d.NANO[1])
+        nano = Path(engine.nano_path)
+        nano.write_text("#!/bin/sh\nexit 1\n")
+        nano.chmod(0o755)
+        runner.write_text("#!/bin/sh\nexec sleep 10\n")
+        with mock.patch.object(d, "DEVICE_START_TIMEOUT", 0.35):
+            self.assertEqual(d.recognize_device(target, PCM, "", d.Connection()), ("error", "timeout"))
+        self.assertIsNone(engine.process)
+
     def test_nano_startup_timeout_does_not_launch_whisper(self):
         runner, model, log = fake_engine(self)
         engine = d.Engine(str(runner))
