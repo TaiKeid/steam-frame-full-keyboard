@@ -936,7 +936,7 @@ void queued_case_tests() {
                 require(sink.text.front() == (turkish ? "Input İdentifier" : "Input Identifier"),
                         "direct text uses the recording profile for uppercase i");
             } else {
-                wait_until(app, [&] { return !editor_text(app).empty(); });
+                wait_until(app, [&] { return editor_text(app).ends_with("identifier"); });
                 require(editor_text(app) == (turkish ? "ınput identifier" : "input identifier"),
                         "editor text uses the recording profile for lowercase I");
             }
