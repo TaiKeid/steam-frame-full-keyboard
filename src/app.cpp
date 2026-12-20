@@ -10931,12 +10931,14 @@ constexpr int nano_bytes = 323258208;
 App::ModelSizes App::model_sizes(const std::string& model) const {
     std::error_code error;
     const bool whisper = model_ready(model);
-    const int nano = fs::is_regular_file(models_dir_ / nano_file, error) ? 0 : nano_bytes;
+    const bool installed = fs::is_regular_file(models_dir_ / nano_file, error);
+    const bool supported = !options_.dictation_helper.empty() || Dictation::nano_available();
+    const int nano = supported && !installed ? nano_bytes : 0;
     const auto mb = [](int bytes) { return (bytes + 500000) / 1000000; };
     return {mb(nano + (whisper ? 0 : device_model_bytes(model))),
             mb(nano + (whisper ? 0 : device_model_kept_bytes(model))),
             nano ? (whisper ? "Cohere Nano" : "Cohere Nano + Whisper small") : "Whisper small",
-            nano ? (whisper ? "Whisper small" : "") : (whisper ? "" : "Cohere Nano")};
+            nano ? (whisper ? "Whisper small" : "") : (!whisper && installed ? "Cohere Nano" : "")};
 }
 
 void App::start_download(const std::string& model) {

@@ -68,6 +68,7 @@ class Dictation {
     Dictation& operator=(const Dictation&) = delete;
 
     bool running() const { return fd_ >= 0; }
+    static bool nano_available();
     // An open helper can accept work; a lost helper must finish cleanup before
     // another can start. tick() reaps it without blocking the VR thread, and
     // kills its group if it is still there kill_after seconds later: the

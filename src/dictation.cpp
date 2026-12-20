@@ -88,6 +88,22 @@ Dictation::~Dictation() {
     wait_stopped(1);
 }
 
+bool Dictation::nano_available() {
+    // Resolve the same pair of siblings as the helper, including development builds.
+    std::error_code error;
+    const auto dir = std::filesystem::canonical("/proc/self/exe", error).parent_path();
+    if (error) {
+        return false;
+    }
+    for (const auto& path : {dir.parent_path() / "lib/framekeyboard", dir / "engines"}) {
+        if (std::filesystem::is_regular_file(path / "framekeyboard-whisper", error)) {
+            const auto nano = path / "framekeyboard-cohere";
+            return std::filesystem::is_regular_file(nano, error) && access(nano.c_str(), X_OK) == 0;
+        }
+    }
+    return false;
+}
+
 bool Dictation::start() {
     if (fd_ >= 0) {
         return true;

@@ -76,6 +76,7 @@ DEVICE_START_TIMEOUT = 30.0
 # and a new model loads first.
 DEVICE_TIMEOUT = 30.0
 DEVICE_THREADS = 4
+NANO_RETRY = 60.0  # Don't evict warm Whisper on every phrase after a failed Nano launch.
 # The on-device models (docs/dictation.md, On-device recognition), from
 # Hugging Face ggerganov/whisper.cpp at a pinned revision: the file fetched,
 # its size and SHA-256. The 4-bit model is made on the Frame from the f16 file.
@@ -515,6 +516,11 @@ class Engine:
         self.buffer = b""
         self.ended = False  # its output closed
         self.used = 0.0
+        self.nano_path = path and os.path.join(os.path.dirname(path), "framekeyboard-cohere")
+        self.nano_retry_at = 0.0
+
+    def nano_available(self):
+        return bool(self.nano_path and os.path.isfile(self.nano_path) and os.access(self.nano_path, os.X_OK))
 
     def recognize(self, model, language, prompt, pcm, connection):
         with self.lock:
@@ -522,11 +528,16 @@ class Engine:
                 return "error", "cancelled"
             if not os.path.isfile(model):
                 return "error", "model-missing"
+            nano = os.path.basename(model) == NANO[0]
+            if nano and (time.monotonic() < self.nano_retry_at or not self.nano_available()):
+                return "error", "device-failed"
             if self.process and (self.process.poll() is not None or self.model != model):
                 self._stop()
             try:
                 if self.process is None:
                     if not self._start(model, connection):
+                        if nano and not connection.aborted:
+                            self.nano_retry_at = time.monotonic() + NANO_RETRY
                         return "error", "cancelled" if connection.aborted else "device-failed"
                 else:
                     connection.attach_process(self.process)
@@ -549,6 +560,8 @@ class Engine:
                 # stream counts as dead, not as slow.
                 died = self.ended or self.process.poll() is not None
                 self._stop()
+                if nano and died and not connection.aborted:
+                    self.nano_retry_at = time.monotonic() + NANO_RETRY
                 return "error", ("cancelled" if connection.aborted else
                                  "device-failed" if died else "timeout")
             try:
@@ -580,9 +593,7 @@ class Engine:
     def _start(self, model, connection):
         if connection.aborted:
             raise Failure("cancelled")
-        path = self.path
-        if path and os.path.basename(model) == NANO[0]:
-            path = os.path.join(os.path.dirname(path), "framekeyboard-cohere")
+        path = self.nano_path if os.path.basename(model) == NANO[0] else self.path
         if not path or not os.path.isfile(path):
             return False
         try:
@@ -651,10 +662,11 @@ class Download(threading.Thread):
     model file that exists is a whole, verified one. `report(state, **values)`
     must be safe to call from this thread."""
 
-    def __init__(self, name, directory, quantize, ca_file, report, origin=(MODEL_HOST, 443)):
+    def __init__(self, name, directory, quantize, ca_file, report, origin=(MODEL_HOST, 443), nano=True):
         super().__init__(daemon=True)
         self.name, self.directory, self.quantize = name, directory, quantize
         self.origin = origin  # tests serve the model locally
+        self.nano = nano
         self.ca_file, self.report = ca_file, report
         self.cancelled = False
         self.client = None
@@ -678,8 +690,10 @@ class Download(threading.Thread):
             # Install Whisper first so a cancelled Nano download leaves every
             # language usable. An upgrade reuses its already installed Whisper.
             files = [(MODELS[self.name], model_file(self.name),
-                      f"/ggerganov/whisper.cpp/resolve/{MODEL_REVISION}"),
-                     (NANO, NANO[0], f"/sakasegawa/cohere-transcribe-2.0-nano-GGUF/resolve/{NANO_REVISION}")]
+                      f"/ggerganov/whisper.cpp/resolve/{MODEL_REVISION}")]
+            if self.nano:
+                files.append((NANO, NANO[0],
+                              f"/sakasegawa/cohere-transcribe-2.0-nano-GGUF/resolve/{NANO_REVISION}"))
             missing = [(spec, base) for spec, output, base in files
                        if not os.path.isfile(os.path.join(self.directory, output))]
             total = sum(spec[1] for spec, _ in missing)
@@ -1249,7 +1263,8 @@ class Helper:
             self.download_events.put(dict(state=state, **values))
             with contextlib.suppress(OSError):
                 os.write(self.wake_write, b"x")
-        self.download = Download(name, directory, self.quantize, self.ca_file, report)
+        self.download = Download(name, directory, self.quantize, self.ca_file, report,
+                                 nano=self.engine.nano_available())
         self.download.start()
 
     def start_test(self, message):

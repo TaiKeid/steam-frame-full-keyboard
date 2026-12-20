@@ -652,6 +652,27 @@ def fake_engine(test):
 
 
 class Device(unittest.TestCase):
+    def test_unavailable_nano_keeps_whisper_warm_until_retry(self):
+        runner, model, log = fake_engine(self)
+        engine = d.Engine(str(runner))
+        self.addCleanup(engine.close)
+        target = d.Target(device=str(model), language="ja", engine=engine)
+        Path(target.nano).touch()
+        def phrase():
+            self.assertEqual(d.recognize_device(target, PCM, "", d.Connection())[0], "text")
+            return engine.process
+        self.assertIs(phrase(), phrase(), "no Nano runner")
+        nano = Path(engine.nano_path)
+        nano.write_text("#!/bin/sh\nexit 1\n")
+        nano.chmod(0o755)
+        self.assertIs(phrase(), phrase(), "failed launch uses a cooldown")
+        self.assertEqual(log.read_text().count("start "), 2)
+        nano.unlink()
+        nano.symlink_to(runner)
+        engine.nano_retry_at = time.monotonic() - 1
+        phrase()
+        self.assertEqual(engine.model, target.nano)
+
     def test_bundled_profiles_route_by_spoken_language_and_output_script(self):
         supported = set("ar de el en es fr it ja ko nl pl pt vi".split())
         counts = collections.Counter()
