@@ -3170,7 +3170,7 @@ void hosted_download_tests() {
         options.input = InputBackend::Ei;
         options.start_enabled = true;
         options.hosted_fd = 99;
-        use_fake_helper(options, directory.path, mode);
+        use_fake_helper(options, directory.path, mode.c_str());
         write_config(directory.path, R"(,"dictation":"device")");
         fs::create_directories(options.models_dir);
         installed_model(options.models_dir / "ggml-small-q8_0.bin");
