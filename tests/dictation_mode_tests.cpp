@@ -902,9 +902,9 @@ void live_tests() {
         App app(options, sink);
         press(app, "Dictation");
         wait_until(app, [&] { return app.view().dictation->notice_error; });
-        require(app.view().dictation->notice ==
-                    (std::string(reason) == "timeout" ? "The speech server did not answer in time."
-                                                      : "Recognition on the device took too long."),
+        require(app.view().dictation->notice == (std::string(reason) == "timeout"
+                                                     ? "The speech server did not answer in time."
+                                                     : "Recognition on the device took too long."),
                 "server mode attributes a timeout to the engine that actually ran");
     }
 }
@@ -934,8 +934,9 @@ void queued_case_tests() {
             options.input = InputBackend::Ei;
             options.start_enabled = true;
             use_fake_helper(options, directory.path, "casing");
-            write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")" +
-                                             std::string(direct ? R"(,"dictation_direct":true)" : ""),
+            write_config(directory.path,
+                         R"(,"dictation":"server","dictation_server":"127.0.0.1")" +
+                             std::string(direct ? R"(,"dictation_direct":true)" : ""),
                          turkish ? "tr-tr" : "en-us", turkish ? "international-full" : "en-us-full");
             Sink sink;
             App app(options, sink);

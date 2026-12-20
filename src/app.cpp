@@ -879,8 +879,7 @@ std::vector<Control> App::controls() const {
 }
 void App::refresh_runners() {
     // Probe on settings/capture transitions, not in the per-frame mic check.
-    runners_ = options_.dictation_helper.empty() ? Dictation::runners()
-                                                : Dictation::Runners{true, true};
+    runners_ = options_.dictation_helper.empty() ? Dictation::runners() : Dictation::Runners{true, true};
 }
 
 void App::update_settings_ui() {
@@ -6567,7 +6566,8 @@ void App::action(const ControlAction& command) {
         const bool changed = pending_dictation_ != settings_.dictation ||
                              pending_dictation_fallback_ != settings_.dictation_fallback ||
                              pending_dictation_device_model_ != settings_.dictation_device_model;
-        if (changed && runners_.whisper && needs_model(pending_dictation_, pending_dictation_fallback_) && !download_ &&
+        if (changed && runners_.whisper &&
+            needs_model(pending_dictation_, pending_dictation_fallback_) && !download_ &&
             !model_ready(pending_dictation_device_model_)) {
             // The model is downloaded only once the user agrees; Download
             // then applies the settings too.
@@ -10734,12 +10734,12 @@ void App::dictation_event(const Dictation::Event& event, double now) {
                       << std::flush;
             status_ = event.reason == "cancelled" && event.text != "ready"
                           ? ""
-                          : tr(event.text == "ready"        ? "dictation.model-ready"
+                          : tr(event.text == "ready"             ? "dictation.model-ready"
                                : event.reason == "device-failed" ? "dictation.problem.device-failed"
-                               : event.reason == "checksum" ? "dictation.download-corrupted"
-                               : event.reason == "disk"     ? "dictation.download-disk"
-                               : event.reason == "quantize" ? "dictation.model-not-prepared"
-                                                            : "dictation.download-failed");
+                               : event.reason == "checksum"      ? "dictation.download-corrupted"
+                               : event.reason == "disk"          ? "dictation.download-disk"
+                               : event.reason == "quantize"      ? "dictation.model-not-prepared"
+                                                                 : "dictation.download-failed");
             download_.reset();
             host_download_finished(event.text == "ready"         ? "ready"
                                    : event.reason == "cancelled" ? "cancelled"
@@ -10945,8 +10945,9 @@ fs::path App::model_path(const std::string& model) const {
 bool App::model_ready(const std::string& model) const {
     // File size is a cheap readiness check. Hashing belongs on the download worker.
     std::error_code error;
-    return runners_.whisper && valid_device_model(model) && fs::file_size(model_path(model), error) ==
-                                            static_cast<std::uintmax_t>(device_model_kept_bytes(model));
+    return runners_.whisper && valid_device_model(model) &&
+           fs::file_size(model_path(model), error) ==
+               static_cast<std::uintmax_t>(device_model_kept_bytes(model));
 }
 
 namespace {
