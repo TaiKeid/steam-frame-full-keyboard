@@ -42,6 +42,7 @@ class Dictation {
         bool ok{};
         std::string text;              // Recognized text; never logged.
         bool device{};                 // Text: recognized on the Frame by the fallback.
+        bool unspaced{}, restricted{}; // Ready: original phrase profile. text carries its hint.
         bool unfiltered{};             // Microphone: a play session's filters are running.
         std::uint64_t done{}, total{}; // Download progress in bytes.
         std::string reason;            // Always one of the protocol's fixed codes.

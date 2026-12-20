@@ -830,10 +830,6 @@ def recognize_device(target, pcm, prompt, connection):
             return kind, value
         # Empty results can occur on voiced clips. Never retry rejected
         # annotations, timeouts or cancelled requests.
-    # A queued phrase can outlive a profile switch. Don't replace its script
-    # hint with the newly selected keyboard's hint.
-    if target.device_prompt and not prompt.startswith(target.device_prompt):
-        prompt = target.device_prompt
     kind, value = target.engine.recognize(target.device, target.language, prompt, pcm, connection)
     return finish(kind, value, target, pcm)
 
@@ -1199,6 +1195,12 @@ class Helper:
         self.queue.append(phrase)
 
     # Recognition
+    def request_prompt(self, ident, target):
+        # Ask for current context with the hint, permission and spacing of
+        # the capture that owns this phrase, including the first partial.
+        self.send("ready", id=ident, hint=target.device_prompt, restricted=target.withhold_context,
+                  unspaced=target.language in ("ja", "zh"))
+
     def pump(self):
         if self.inflight:
             return
@@ -1209,7 +1211,7 @@ class Helper:
         if head.prompt is None:
             if not head.ready_sent:
                 head.ready_sent = True
-                self.send("ready", id=head.id)
+                self.request_prompt(head.id, head.target)
             return
         connection = Connection()
         self.inflight = ("phrase", head, connection)
@@ -1229,7 +1231,7 @@ class Helper:
         if self.live_prompt is None:
             if not self.live_asked:
                 self.live_asked = True
-                self.send("ready", id=self.current)
+                self.request_prompt(self.current, self.target)
             return
         connection = Connection()
         self.inflight = ("partial", self.current, connection)

@@ -10099,11 +10099,11 @@ void App::stop_direct(std::string_view key, bool cancel_output) {
     dirty = true;
 }
 
-void App::direct_phrase(const std::string& phrase) {
+void App::direct_phrase(const std::string& phrase, bool spaced) {
     if (host_.context && host_.hints.autocapitalize != "sentences") {
         const auto cased = hint_case(phrase);
         if (cased != phrase) {
-            direct_phrase(cased);
+            direct_phrase(cased, spaced);
             return;
         }
     }
@@ -10118,8 +10118,7 @@ void App::direct_phrase(const std::string& phrase) {
     }
     // In space-separated languages every phrase after the session's first
     // starts with a space; the target's text is never read.
-    const auto& language = profiles_.languages.at(settings_.active.language).dictation_language;
-    if (direct_typed_ && language != "ja" && language != "zh") {
+    if (direct_typed_ && spaced) {
         text.insert(0, " ");
     }
     direct_typed_ = true;
@@ -10131,9 +10130,6 @@ void App::direct_phrase(const std::string& phrase) {
 }
 
 namespace {
-bool spaced_language(const std::string& language) {
-    return language != "ja" && language != "zh";
-}
 // Whether two guesses' words are the same word, ignoring case and the
 // punctuation around it, which Whisper often settles only later.
 bool same_word(const std::string& a, const std::string& b) {
@@ -10191,13 +10187,12 @@ std::size_t live_end(const std::vector<std::string>& typed, const std::vector<st
 }
 } // namespace
 
-std::vector<std::string> App::live_tokens(const std::string& text) const {
-    const auto& language = profiles_.languages.at(settings_.active.language).dictation_language;
+std::vector<std::string> App::live_tokens(const std::string& text, bool spaced) const {
     std::vector<std::string> tokens;
     std::string word;
     for (const char* p = text.c_str(); *p; p = g_utf8_next_char(p)) {
         const std::string character(p, static_cast<std::size_t>(g_utf8_next_char(p) - p));
-        if (!spaced_language(language)) {
+        if (!spaced) {
             tokens.push_back(character);
         } else if (g_unichar_isspace(g_utf8_get_char(p))) {
             if (!word.empty()) {
@@ -10215,9 +10210,7 @@ std::vector<std::string> App::live_tokens(const std::string& text) const {
 }
 
 std::string App::live_join(const std::vector<std::string>& tokens, std::size_t from,
-                           std::size_t to) const {
-    const bool spaced =
-        spaced_language(profiles_.languages.at(settings_.active.language).dictation_language);
+                           std::size_t to, bool spaced) const {
     std::string result;
     for (auto i = from; i < to && i < tokens.size(); ++i) {
         if (spaced && !result.empty()) {
@@ -10228,12 +10221,12 @@ std::string App::live_join(const std::vector<std::string>& tokens, std::size_t f
     return result;
 }
 
-void App::live_partial(std::uint64_t id, const std::string& text) {
+void App::live_partial(std::uint64_t id, const std::string& text, bool spaced) {
     if (!live_ || live_->id != id) {
         live_ = LiveWords{id, {}, {}};
     }
     auto& live = *live_;
-    live.guesses.push_back(live_tokens(text));
+    live.guesses.push_back(live_tokens(text, spaced));
     if (live.guesses.size() > 3) {
         live.guesses.pop_front();
     }
@@ -10257,13 +10250,13 @@ void App::live_partial(std::uint64_t id, const std::string& text) {
     const auto end =
         live_end(live.typed, {newest.begin(), newest.begin() + static_cast<std::ptrdiff_t>(agreed)});
     if (agreed > end) {
-        direct_phrase(live_join(newest, end, agreed));
+        direct_phrase(live_join(newest, end, agreed, spaced), spaced);
         live.typed.insert(live.typed.end(), newest.begin() + static_cast<std::ptrdiff_t>(end),
                           newest.begin() + static_cast<std::ptrdiff_t>(agreed));
     }
 }
 
-std::string App::live_rest(std::uint64_t id, const std::string& text) {
+std::string App::live_rest(std::uint64_t id, const std::string& text, bool spaced) {
     if (!live_ || live_->id != id || live_->typed.empty()) {
         live_.reset();
         return text;
@@ -10273,8 +10266,8 @@ std::string App::live_rest(std::uint64_t id, const std::string& text) {
     // Typed words cannot be revised. The final text continues where the
     // typed words end in it, so a word the final text added, dropped or
     // rewrote is neither repeated nor lost.
-    const auto words = live_tokens(text);
-    return live_join(words, live_end(typed, words), words.size());
+    const auto words = live_tokens(text, spaced);
+    return live_join(words, live_end(typed, words), words.size(), spaced);
 }
 
 void App::flush_direct(double now) {
@@ -10562,34 +10555,34 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         break;
     }
     case Kind::Phrase:
-        pending_phrases_.emplace(event.id, 0);
+        pending_phrases_.try_emplace(event.id);
         speaking_id_ = event.id;
         break;
     case Kind::Ready: {
         // Answered at once: the profile's prompt, then the text before the
         // cursor now, together within Whisper's 200 code points.
         // Type as I speak uses the phrases of its session instead.
-        const auto& prompt = profiles_.languages.at(settings_.active.language).dictation_prompt;
+        const auto& prompt = event.text;
         const auto room = 200 - static_cast<std::size_t>(g_utf8_strlen(prompt.c_str(), -1));
         // A server a shell chose gets only the profile's prompt: the text
         // before the cursor is unsent, and leaves the keyboard only by the
         // user's choice (docs/integration.md, Dictation).
-        const bool withheld = settings_.dictation_server_by_shell && settings_.dictation == "server" &&
-                              settings_.dictation_url.empty();
+        const bool withheld = event.restricted;
         dictation_->prompt(event.id, prompt + (withheld  ? std::string{}
                                                : direct_ ? tail(direct_context_, room)
                                                          : editor_.context(room)));
-        pending_phrases_[event.id] = now;
+        pending_phrases_[event.id] = {now, !event.unspaced};
         break;
     }
     case Kind::Partial:
         if (direct_ && pending_phrases_.contains(event.id)) {
-            live_partial(event.id, event.text);
+            live_partial(event.id, event.text, pending_phrases_.at(event.id).spaced);
             flush_direct(now);
         }
         break;
     case Kind::Text: {
-        if (!pending_phrases_.erase(event.id)) {
+        const auto pending = pending_phrases_.extract(event.id);
+        if (pending.empty()) {
             break; // canceled meanwhile
         }
         send_progress(now);
@@ -10602,15 +10595,15 @@ void App::dictation_event(const Dictation::Event& event, double now) {
             dirty = true;
         }
         if (direct_) {
-            direct_phrase(live_rest(event.id, event.text));
+            const bool spaced = pending.mapped().spaced;
+            direct_phrase(live_rest(event.id, event.text, spaced), spaced);
             flush_direct(now);
             break;
         }
         if (!dictation_open_) {
             break;
         }
-        const auto& language = profiles_.languages.at(settings_.active.language);
-        const bool spaced = language.dictation_language != "ja" && language.dictation_language != "zh";
+        const bool spaced = pending.mapped().spaced;
         finish_reveal();
         // The phrase and its joining spaces go in at the cursor in one piece,
         // so joining and Undo work as usual; the view reveals it word by word.
@@ -11041,7 +11034,7 @@ bool App::tick_dictation(double now) {
     }
     const bool waiting =
         std::any_of(pending_phrases_.begin(), pending_phrases_.end(),
-                    [&](const auto& phrase) { return phrase.second > 0 && now - phrase.second > 1; });
+                    [&](const auto& phrase) { return phrase.second.started > 0 && now - phrase.second.started > 1; });
     if (waiting != waiting_) {
         waiting_ = waiting;
         dirty = true;

@@ -360,6 +360,7 @@ if scenario == "liveshift":
 if scenario == "verylong":
     replies = [" ".join("word%d" % i for i in range(60))]
 phrase = 0
+metadata = {}
 def send(**m):
     peer.send(json.dumps(m).encode())
 while True:
@@ -370,7 +371,7 @@ while True:
     op = message["op"]
     if op == "capture" and not message["on"]:
         if scenario != "silent":
-            send(op="ready", id=phrase)
+            send(op="ready", id=phrase, **metadata)
         send(op="paused")
         continue
     if op == "test":
@@ -397,6 +398,8 @@ while True:
         send(op="test", ok=scenario != "fail", **({} if scenario != "fail" else {"reason": "unreachable"}))
         continue
     if op == "configure":
+        metadata = dict(hint=message.get("device_prompt", ""), restricted=message.get("withhold_context", False),
+                        unspaced=message.get("language") in ("ja", "zh"))
         with open(os.path.join(os.path.dirname(sys.argv[0]), "configures"), "a") as log:
             log.write(json.dumps(message) + "\n")
         continue
@@ -440,7 +443,7 @@ while True:
                 send(op="partial", id=phrase, text=guess)
         if scenario in ("direct", "slowdirect"):
             # The first phrase ends at a pause while capture goes on.
-            send(op="ready", id=phrase)
+            send(op="ready", id=phrase, **metadata)
             phrase += 1
             send(op="phrase", id=phrase)
     elif op == "prompt":

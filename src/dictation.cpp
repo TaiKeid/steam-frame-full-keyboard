@@ -342,6 +342,18 @@ void Dictation::tick(double now, bool keep_alive) {
                 event.kind = Event::Kind::Phrase;
             } else if (op == "ready") {
                 event.kind = Event::Kind::Ready;
+                json_object* hint{};
+                if (json_object_object_get_ex(message.get(), "hint", &hint)) {
+                    const auto* value = json_object_get_string(hint);
+                    if (!json_object_is_type(hint, json_type_string) ||
+                        !g_utf8_validate(value, json_object_get_string_len(hint), nullptr) ||
+                        g_utf8_strlen(value, -1) > static_cast<glong>(max_prompt)) {
+                        continue;
+                    }
+                    event.text = value;
+                }
+                event.unspaced = json_object_get_boolean(json_object_object_get(message.get(), "unspaced"));
+                event.restricted = json_object_get_boolean(json_object_object_get(message.get(), "restricted"));
             } else if (op == "dropped") {
                 event.kind = Event::Kind::Dropped;
                 event.reason = reason_of(message.get());

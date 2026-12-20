@@ -676,7 +676,7 @@ class Device(unittest.TestCase):
         def recognize(script, prompt):
             target = d.Target(language="zh", script=script, device=str(model), engine=engine,
                               device_prompt=prompt)
-            result = d.recognize(target, None, PCM, "different profile", d.Connection(), None)
+            result = d.recognize(target, None, PCM, prompt, d.Connection(), None)
             self.assertEqual(result[0], "text")
             return engine.process
         old = recognize("Hans", "simplified")
@@ -686,7 +686,7 @@ class Device(unittest.TestCase):
         self.assertIsNotNone(old.poll())
         self.assertEqual(engine.model, str(nano))
         self.assertIs(first, recognize("Hans", "simplified"))
-        self.assertNotIn("different profile", log.read_text())
+        self.assertNotIn("prompt simplified", log.read_text())
         second = recognize("Hant", "traditional")
         self.assertIsNotNone(first.poll())
         self.assertEqual(engine.model, str(model))
@@ -1178,6 +1178,18 @@ class Helper(unittest.TestCase):
         self.assertEqual(self.server.requests, [])
         self.assertEqual(log.read_text().count("start"), 1)
         self.assertIn("prompt Before.\n", log.read_text())
+
+    def test_delayed_prompt_uses_the_original_target(self):
+        helper = object.__new__(d.Helper)
+        helper.send = mock.Mock()
+        helper.inflight = None
+        target = d.Target(server="old", language="zh", script="Hant",
+                          device_prompt="original", withhold_context=True)
+        helper.queue = [d.Phrase(7, PCM, target, None)]
+        helper.target = d.Target(server="new", language="en")
+        helper.pump()
+        helper.send.assert_called_once_with("ready", id=7, hint="original", restricted=True,
+                                            unspaced=True)
 
     def test_chinese_script_reaches_the_offline_worker(self):
         engine, model, log = fake_engine(self)

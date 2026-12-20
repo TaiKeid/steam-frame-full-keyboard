@@ -1896,7 +1896,7 @@ class App {
     // Stops capture and drops every phrase not yet typed, with the status
     // `key` names, if any.
     void stop_direct(std::string_view key, bool cancel_output = true);
-    void direct_phrase(const std::string& text);
+    void direct_phrase(const std::string& text, bool spaced);
     // Live words (docs/dictation.md, Type as I speak): the phrase being
     // spoken, its last partial guesses and the words typed from them. A word
     // is typed once three guesses in a row agree on it exactly.
@@ -1907,12 +1907,12 @@ class App {
     };
     std::optional<LiveWords> live_;
     // Words, or in Japanese and Chinese characters.
-    std::vector<std::string> live_tokens(const std::string& text) const;
+    std::vector<std::string> live_tokens(const std::string& text, bool spaced) const;
     std::string live_join(const std::vector<std::string>& tokens, std::size_t from,
-                          std::size_t to) const;
-    void live_partial(std::uint64_t id, const std::string& text);
+                          std::size_t to, bool spaced) const;
+    void live_partial(std::uint64_t id, const std::string& text, bool spaced);
     // The final text's words not yet typed live.
-    std::string live_rest(std::uint64_t id, const std::string& text);
+    std::string live_rest(std::uint64_t id, const std::string& text, bool spaced);
     // Hands waiting phrases to the output queue as room appears.
     void flush_direct(double now);
     void tick_direct(double now);
@@ -2028,7 +2028,11 @@ class App {
     double editor_line_height() const;
     // Phrases announced and not yet inserted or dropped, with the time each
     // was handed to the recognizer (zero while still being spoken).
-    std::map<std::uint64_t, double> pending_phrases_;
+    struct PendingPhrase {
+        double started{};
+        bool spaced{true};
+    };
+    std::map<std::uint64_t, PendingPhrase> pending_phrases_;
     bool waiting_{}; // A phrase has waited over a second for its text.
     std::string notice_;
     bool notice_error_{};
