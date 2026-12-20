@@ -247,9 +247,10 @@ void settings_tests() {
                      R"("language":"zh","script":")" + script + "\"" + prompt + "}}");
         return parse_language(json).dictation_prompt;
     };
-    require(mandarin("Hant", "") == "好的，沒問題。" && mandarin("Hans", "") == "好的，没问题。" &&
-                mandarin("Hant", R"(,"prompt":"自訂")") == "自訂" && mandarin("", "").empty(),
-            "explicit Mandarin scripts default to the right Whisper hint without overriding custom prompts");
+    require(
+        mandarin("Hant", "") == "好的，沒問題。" && mandarin("Hans", "") == "好的，没问题。" &&
+            mandarin("Hant", R"(,"prompt":"自訂")") == "自訂" && mandarin("", "").empty(),
+        "explicit Mandarin scripts default to the right Whisper hint without overriding custom prompts");
     bool rejected = false;
     try {
         parse_language(profile(longest + "e"));
