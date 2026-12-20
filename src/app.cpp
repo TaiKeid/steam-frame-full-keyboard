@@ -987,6 +987,13 @@ void App::update_settings_ui() {
                                              {{"download", download}, {"kept", kept}});
         }
         dictation_fields.push_back(row);
+        if (settings_.developer_options) {
+            dictation_fields.push_back(field(ControlKind::ChooseDeviceModel,
+                                             dropdown("device-model", tr("setting.device-model"), model,
+                                                      {{"small-q8_0", tr("setting.device-model.q8")},
+                                                       {"small-q5_1", tr("setting.device-model.q5")},
+                                                       {"small-q4_0", tr("setting.device-model.q4")}})));
+        }
         // Upgrades and interrupted downloads must allow cleanup offline,
         // even when the missing file would not fit on disk.
         if (!partial.empty()) {
@@ -995,13 +1002,6 @@ void App::update_settings_ui() {
                                              ControlStyle::Button});
             remove.action.value = model;
             dictation_fields.push_back(std::move(remove));
-        }
-        if (settings_.developer_options) {
-            dictation_fields.push_back(field(ControlKind::ChooseDeviceModel,
-                                             dropdown("device-model", tr("setting.device-model"), model,
-                                                      {{"small-q8_0", tr("setting.device-model.q8")},
-                                                       {"small-q5_1", tr("setting.device-model.q5")},
-                                                       {"small-q4_0", tr("setting.device-model.q4")}})));
         }
     }
     // With dictation off, the card shows only the mode.
