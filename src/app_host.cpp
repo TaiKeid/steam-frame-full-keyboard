@@ -532,7 +532,7 @@ std::pair<std::string, std::string> App::host_settings_set(json_object* values, 
     if (before.typing_suggestions != settings_.typing_suggestions) {
         lose_word();
     }
-    if (dictation_open_ && !dictation_available()) {
+    if (dictation_open_ && !dictation_available(true)) {
         close_dictation();
     }
     update_settings_ui();

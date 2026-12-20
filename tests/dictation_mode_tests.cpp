@@ -2878,6 +2878,33 @@ void partial_model_test() {
     }
 }
 
+void upgrade_during_capture_test() {
+    TemporaryDirectory directory;
+    Options options;
+    options.config_dir = directory.path;
+    options.models_dir = directory.path / "models";
+    options.mode = Mode::Vr;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    use_fake_helper(options, directory.path, "main");
+    write_config(directory.path, R"(,"dictation":"device")");
+    fs::create_directories(options.models_dir);
+    installed_model(options.models_dir / "ggml-small-q8_0.bin");
+    Sink sink;
+    App app(options, sink);
+    open_editor(app);
+    wait_until(app, [&] { return editor_text(app) == "Hello there."; });
+    press(app, "Dictation");
+    open_settings(app);
+    click(app, "model-action");
+    click(app, "confirm-accept");
+    wait_until(app, [&] { return app.view().dictation_download == .5; });
+    require(app.dictation_open() && !app.listening(), "upgrade pauses without closing the editor");
+    wait_until(app, [&] { return !app.view().dictation_download; });
+    click(app, "settings");
+    wait_until(app, [&] { return editor_text(app) == "Hello there. Again."; });
+}
+
 void held_cancel_test() {
     TemporaryDirectory directory;
     Options options;
@@ -5075,6 +5102,7 @@ int main(int argc, char** argv) {
         terminal_paste_tests();
         device_tests();
         held_cancel_test();
+        upgrade_during_capture_test();
         partial_model_test();
         fallback_tests();
         microphone_tests();

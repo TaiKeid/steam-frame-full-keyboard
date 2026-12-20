@@ -3187,7 +3187,7 @@ bool App::tick(double now) {
     if (dictation_open_) {
         // Type as I speak never uses the editor: turning it on returns to
         // the main keyboard. The editor's text stays in memory, as on Esc.
-        if (!dictation_available() || settings_.dictation_direct) {
+        if (!dictation_available(true) || settings_.dictation_direct) {
             close_dictation(); // the profile or settings no longer allow it
         } else {
             refresh_dictation_layout();
@@ -9348,7 +9348,7 @@ void App::save_emoji() {
     }
 }
 
-bool App::dictation_available() const {
+bool App::dictation_available(bool keep_editor) const {
     if (options_.mode == Mode::RenderDictation) {
         return true; // image exports show the mode whatever the settings
     }
@@ -9357,7 +9357,9 @@ bool App::dictation_available() const {
         return false; // no dictation into a password or PIN
     }
     if (settings_.dictation == "device") {
-        return !download_ && model_ready(settings_.dictation_device_model);
+        // Download blocks new recordings. A usable Whisper installation
+        // still owns the editor and any phrases captured before the pause.
+        return (!download_ || keep_editor) && model_ready(settings_.dictation_device_model);
     }
     return settings_.dictation == "server" &&
            (!settings_.dictation_server.empty() || !settings_.dictation_url.empty());

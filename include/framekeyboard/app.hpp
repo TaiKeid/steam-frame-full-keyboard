@@ -1783,7 +1783,7 @@ class App {
         double next{};
         bool extend{}; // Shift was on when it was pressed: a move extends the selection.
     };
-    bool dictation_available() const;
+    bool dictation_available(bool keep_editor = false) const;
     bool editor_editable() const;
     std::string test_address() const;
     // `run_end`: with cancel_delivery, why a shortcut bar run ends (stop_shortcut_run).
