@@ -209,10 +209,10 @@ class PhraseDetector:
         self.history = collections.deque(maxlen=PREROLL_FRAMES)
         self.history_levels = collections.deque(maxlen=PREROLL_FRAMES)
         self.reset()
-        self.idle = 0  # frames since the last speech, for the 60 s stop
-        self.counter = 0
 
     def reset(self):
+        self.recent.clear()
+        self.idle = self.counter = 0
         self.phrase = None
         self.levels = []  # each phrase frame's level, re-checked against the final floor
         self.speech = self.quiet = self.run = self.frames = 0
@@ -1068,6 +1068,9 @@ class Helper:
         if op == "alive":
             return
         if op == "configure":
+            # Never replace a live capture's destination before sealing its audio.
+            if self.capturing:
+                self.finish_capture()
             self.configure(message)
         elif op == "capture" and isinstance(message.get("on"), bool):
             self.set_capture(message["on"])
@@ -1135,14 +1138,20 @@ class Helper:
                 raise Failure("not-configured")
             self.start_recorder()
             self.capturing = True
-            self.detector.idle = 0
         elif not on:
             if self.capturing:
-                self.stop_recorder()
-                self.capturing = False
-                self.end_phrase(self.detector.finish())  # pausing ends the phrase being spoken
+                self.finish_capture()
             # Every phrase spoken before the pause has now been announced.
             self.send("paused")
+
+    def finish_capture(self):
+        self.stop_recorder()
+        self.capturing = False
+        # A completed phrase owns its bytes and original target. Discard any
+        # pre-roll and partial frame even when speech never reached onset.
+        self.end_phrase(self.detector.finish())
+        self.detector.reset()
+        self.pending_audio = b""
 
     def start_recorder(self, direct=True):
         # Tests pass their own recorder, which is used as given.
@@ -1285,8 +1294,7 @@ class Helper:
         elif kind == "end":
             self.end_phrase(event[1])
         elif kind == "silence":
-            self.stop_recorder()
-            self.capturing = False
+            self.finish_capture()
             self.send("capture", on=False, reason="silence")
 
     def end_phrase(self, pcm):
@@ -1505,6 +1513,7 @@ class Helper:
             self.stop_recorder()
             self.capturing = False
         self.detector.reset()
+        self.pending_audio = b""
         self.current = None
         self.live_prompt, self.live_asked, self.live_frames = None, False, 0
         self.queue.clear()

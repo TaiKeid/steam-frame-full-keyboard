@@ -167,6 +167,81 @@ class Targets(unittest.TestCase):
             self.assertIsNone(d.read_key(str(Path(directory) / "missing")))
 
 
+class CaptureBoundaries(unittest.TestCase):
+    """Real detector, phrase queue and dispatcher, without a microphone or server."""
+
+    def setUp(self):
+        h = self.helper = d.Helper.__new__(d.Helper)
+        h.detector = d.PhraseDetector()
+        h.direct = h.capturing = False
+        h.current = h.target = h.inflight = None
+        h.live_prompt, h.live_asked, h.live_frames = None, False, 0
+        h.next_id = 1
+        h.queue, h.jobs = collections.deque(), queue.Queue()
+        h.send, h.send_level = mock.Mock(), mock.Mock()
+        h.start_recorder, h.stop_recorder = mock.Mock(), mock.Mock()
+        h.engine = mock.Mock()
+        h.engine.recognize.return_value = ("text", "local")
+        h.pending_audio = b""
+
+    def start(self, **config):
+        self.helper.command(dict(op="configure", language="ru", **config))
+        self.helper.set_capture(True)
+
+    def feed(self, marker, count):
+        frame = marker.to_bytes(2, "little") * FRAME
+        for _ in range(count):
+            for event in self.helper.detector.feed(frame):
+                self.helper.handle(event)
+        return frame * count
+
+    def next_job(self):
+        h = self.helper
+        h.pump()
+        if h.jobs.empty():
+            ident = h.queue[0].id if h.queue else h.current
+            h.command(dict(op="prompt", id=ident, text=""))
+            h.pump()
+        return h.jobs.get_nowait()
+
+    def test_capture_boundaries_discard_preroll_before_live_and_final_requests(self):
+        for original in (dict(device="/model"), dict(server="old"), dict(server="new")):
+            with self.subTest(original=original):
+                h = self.helper
+                self.start(**original)
+                self.feed(20, 13)
+                self.feed(4000, 1)
+                self.assertIsNone(h.current)
+                h.pending_audio = b"\x11"
+                h.set_capture(False)
+                self.assertFalse(h.pending_audio or h.detector.history or h.detector.run)
+                self.start(server="new", live=True)
+                # Retain normal pre-roll, but only from this capture.
+                expected = self.feed(30, 3) + self.feed(3000, d.LIVE_FIRST_FRAMES)
+                for final in (False, True):
+                    if final:
+                        h.set_capture(False)
+                    target, _, pcm, _, _, is_final = self.next_job()
+                    self.assertEqual(target.host, "new")
+                    self.assertEqual(is_final, final)
+                    self.assertTrue(pcm == expected, "only new capture samples reach the worker")
+                    h.inflight = None
+                h.queue.clear()
+
+    def test_pause_seals_active_phrase_before_starting_another_capture(self):
+        h = self.helper
+        self.start(device="/model")
+        first = self.feed(3000, 15)
+        h.set_capture(False)
+        self.start(server="new")
+        second = self.feed(4000, 15)
+        h.set_capture(False)
+        self.assertEqual(len(h.queue), 2)
+        self.assertFalse(h.queue[0].target.paths)
+        self.assertEqual(h.queue[1].target.host, "new")
+        self.assertTrue(h.queue[0].pcm == first and h.queue[1].pcm == second)
+
+
 class Ownership(unittest.TestCase):
     def test_timeout_origin_survives_server_backoff_and_reconfiguration(self):
         helper = d.Helper.__new__(d.Helper)
