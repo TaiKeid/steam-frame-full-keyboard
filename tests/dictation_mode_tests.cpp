@@ -2815,6 +2815,7 @@ void partial_model_test() {
     Options options;
     options.config_dir = directory.path;
     options.models_dir = directory.path / "models";
+    use_fake_helper(options, directory.path, "silent");
     options.mode = Mode::Vr;
     options.input = InputBackend::Ei;
     options.start_enabled = true;
