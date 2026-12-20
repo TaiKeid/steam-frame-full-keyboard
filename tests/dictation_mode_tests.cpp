@@ -419,6 +419,12 @@ while True:
         import time
         if scenario == "heldcancel":
             until = time.monotonic() + 10
+            while not os.path.exists(message["directory"] + ".prepare") and time.monotonic() < until:
+                time.sleep(.01)
+            send(op="download", state="quantizing")
+            while not os.path.exists(message["directory"] + ".resume") and time.monotonic() < until:
+                time.sleep(.01)
+            send(op="download", state="progress", done=75, total=100)
             while not os.path.exists(message["directory"] + ".finish") and time.monotonic() < until:
                 time.sleep(.01)
         time.sleep(0.5)
@@ -2889,6 +2895,10 @@ void held_cancel_test() {
     click(app, "confirm-accept");
     wait_until(app, [&] { return app.view().dictation_download == .5; });
     require(field_label(app, "50% downloaded"), "Settings updates progress without reopening");
+    std::ofstream(directory.path / "models.prepare").close();
+    wait_until(app, [&] { return field_label(app, "Preparing"); });
+    std::ofstream(directory.path / "models.resume").close();
+    wait_until(app, [&] { return field_label(app, "75% downloaded"); });
     const auto view = app.view();
     const auto button = std::find_if(view.controls.begin(), view.controls.end(),
                                      [](const Control& c) { return c.id == "model-action"; });
