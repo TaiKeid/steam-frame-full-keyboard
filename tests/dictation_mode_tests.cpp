@@ -442,7 +442,10 @@ while True:
                 time.sleep(.01)
         time.sleep(0.5)
         os.makedirs(message["directory"], exist_ok=True)
-        open(os.path.join(message["directory"], "ggml-small-q8_0.bin"), "wb").truncate(264464607)
+        if message["model"] == "small-q5_1":
+            open(os.path.join(message["directory"], "ggml-small-q5_1.bin"), "wb").truncate(190085487)
+        else:
+            open(os.path.join(message["directory"], "ggml-small-q8_0.bin"), "wb").truncate(264464607)
         open(os.path.join(message["directory"], "cohere-transcribe-456M-v2.0-Q5_K.gguf"), "wb").truncate(323258208)
         send(op="download", state="ready")
         continue
@@ -3136,6 +3139,58 @@ void download_format_test() {
     require(control_enabled(app, "device-model"), "format is available again after completion");
 }
 
+void reopened_download_format_test() {
+    TemporaryDirectory directory;
+    Options options;
+    options.config_dir = directory.path;
+    options.models_dir = directory.path / "models";
+    options.mode = Mode::Vr;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    use_fake_helper(options, directory.path, "heldcancel");
+    write_config(directory.path, R"(,"dictation":"off","developer_options":true)");
+    Sink sink;
+    App app(options, sink);
+    const auto choose_device = [&] {
+        open_settings(app);
+        click(app, "dictation");
+        click(app, "choose:dictation:device");
+    };
+    choose_device();
+    click(app, "device-model");
+    click(app, "choose:device-model:small-q5_1");
+    click(app, "model-action");
+    click(app, "confirm-accept");
+    wait_until(app, [&] { return app.view().dictation_download == .5; });
+    app.back(); // Discard the format choice but keep the Q5 transfer.
+    choose_device();
+    click(app, "dictation-direct");
+    require(!control_enabled(app, "apply"), "a Q5 download cannot satisfy a missing Q8 selection");
+    click(app, "apply");
+    app.flush_settings();
+    std::vector<std::string> errors;
+    const auto before = load_settings(directory.path, errors);
+    require(app.view().settings && before.dictation == "off" && before.dictation_device_model == "small-q8_0",
+            "Back restored the saved selection and the incompatible Apply did not save");
+    for (const auto* suffix : {"prepare", "resume", "finish"}) {
+        std::ofstream(directory.path / (std::string("models.") + suffix)).close();
+    }
+    wait_until(app, [&] { return !app.view().dictation_download; });
+    require(control_enabled(app, "apply"), "edits can be applied once the worker is free");
+    click(app, "apply");
+    require(app.view().confirm && app.view().confirm->body.find("264 MB") != std::string::npos,
+            "Q8 requires separate consent and Nano is already installed");
+    click(app, "confirm-cancel");
+    click(app, "device-model");
+    click(app, "choose:device-model:small-q5_1");
+    click(app, "apply");
+    app.flush_settings();
+    const auto saved = load_settings(directory.path, errors);
+    require(errors.empty() && saved.dictation_direct && saved.dictation_device_model == "small-q5_1" &&
+                app.view().dictation_available && !fs::exists(options.models_dir / "ggml-small-q8_0.bin"),
+            "the installed format and unrelated edits can be saved without a second download");
+}
+
 void held_cancel_test() {
     TemporaryDirectory directory;
     Options options;
@@ -5523,6 +5578,7 @@ int main(int argc, char** argv) {
         device_tests();
         held_cancel_test();
         download_format_test();
+        reopened_download_format_test();
         delete_while_pending_test();
         dropped_phrase_repaint_test();
         upgrade_during_capture_test();

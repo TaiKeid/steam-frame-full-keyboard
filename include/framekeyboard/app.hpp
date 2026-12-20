@@ -1989,6 +1989,7 @@ class App {
         std::string names;
     };
     ModelSizes model_sizes(const std::string& model) const;
+    bool pending_model_needs_download() const;
     std::string download_note() const;
     // Settings that need the model: On device, or the server with fallback.
     static bool needs_model(const std::string& mode, bool fallback) {

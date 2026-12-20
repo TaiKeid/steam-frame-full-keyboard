@@ -530,6 +530,7 @@ std::vector<Control> App::controls() const {
         add({ControlKind::Settings},
             {"settings", tr("tooltip.settings-back"), {18, 12, 60, 42}, false, Icon::Back});
         add({ControlKind::Apply}, {"apply", tr("tooltip.apply"), {88, 12, 60, 42}, false, Icon::Apply});
+        result.back().enabled = !download_ || !pending_model_needs_download();
         add({ControlKind::Reload},
             {"reload", tr("tooltip.reload"), {158, 12, 60, 42}, false, Icon::Reload});
         add({ControlKind::Updates},
@@ -6576,14 +6577,12 @@ void App::action(const ControlAction& command) {
         release_input(false); // like a move: the reading stays
         recenter_ = true;
     } else if (kind == ControlKind::Apply) {
-        // Only a change to the settings that need the model asks: with On
-        // device as the default, any other Apply must not offer a download.
-        const bool changed = pending_dictation_ != settings_.dictation ||
-                             pending_dictation_fallback_ != settings_.dictation_fallback ||
-                             pending_dictation_device_model_ != settings_.dictation_device_model;
-        if (changed && runners_.whisper &&
-            needs_model(pending_dictation_, pending_dictation_fallback_) && !download_ &&
-            !model_ready(pending_dictation_device_model_)) {
+        if (pending_model_needs_download()) {
+            // A different transfer still owns the download worker. Keep the
+            // edits open until it ends, including Apply from another dialog.
+            if (download_) {
+                return;
+            }
             // The model is downloaded only once the user agrees; Download
             // then applies the settings too.
             settings_ui_.close_popup();
@@ -11004,6 +11003,17 @@ App::ModelSizes App::model_sizes(const std::string& model) const {
     return {mb(nano + (whisper ? 0 : device_model_bytes(model))),
             mb(nano + (whisper ? 0 : device_model_kept_bytes(model))),
             nano ? (whisper ? "Cohere Nano" : "Cohere Nano + Whisper small") : "Whisper small"};
+}
+
+bool App::pending_model_needs_download() const {
+    // Back discards an unapplied format choice without cancelling the file
+    // transfer. Only the same format can fulfill a later Apply.
+    const bool changed = pending_dictation_ != settings_.dictation ||
+                         pending_dictation_fallback_ != settings_.dictation_fallback ||
+                         pending_dictation_device_model_ != settings_.dictation_device_model;
+    return changed && runners_.whisper && needs_model(pending_dictation_, pending_dictation_fallback_) &&
+           (!download_ || download_->model != pending_dictation_device_model_) &&
+           !model_ready(pending_dictation_device_model_);
 }
 
 void App::start_download(const std::string& model) {
