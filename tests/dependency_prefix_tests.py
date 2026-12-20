@@ -59,6 +59,21 @@ endforeach()
         self.assertNotEqual(missing.returncode, 0)
         self.assertIn("ggml-cpu", missing.stdout)
 
+    def test_disabled_runners_do_not_survive_reconfiguration(self):
+        engines = self.build / "engines"
+        engines.mkdir(parents=True)
+        for name in ("framekeyboard-cohere", "framekeyboard-whisper", "whisper-quantize", "unrelated"):
+            (engines / name).touch()
+        result = subprocess.run(["cmake", "--preset", "simulator", "-B", str(self.build),
+                                 "-DFRAMEKEYBOARD_COHERE_DIR=", "-DFRAMEKEYBOARD_WHISPER_DIR=",
+                                 "-DFRAMEKEYBOARD_MODEL_PACK_DIR=", "-DFRAMEKEYBOARD_EXECUTORCH_DIR=",
+                                 "-DFRAMEKEYBOARD_MOZC_SERVER="], cwd=ROOT,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue((engines / "unrelated").exists())
+        for name in ("framekeyboard-cohere", "framekeyboard-whisper", "whisper-quantize"):
+            self.assertFalse((engines / name).exists(), name)
+
     def test_swipe_package_version(self):
         # Configure the real simulator preset. No cross toolchain or model
         # download is needed to check which prefixes packaging accepts.

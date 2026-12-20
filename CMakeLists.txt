@@ -200,6 +200,9 @@ if(FRAMEKEYBOARD_COHERE_DIR)
     install(TARGETS cohere_engine RUNTIME DESTINATION lib/framekeyboard)
     install(FILES third_party/speech.cpp/LICENSE third_party/speech.cpp/LICENSE.ggml
             DESTINATION third_party/speech.cpp)
+else()
+    # The helper discovers sibling runners by path even after a reconfigure.
+    file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/engines/framekeyboard-cohere")
 endif()
 
 # Optional on-device dictation engine: whisper.cpp at a pinned commit, built
@@ -226,10 +229,14 @@ if(FRAMEKEYBOARD_WHISPER_DIR)
             \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/lib/framekeyboard/whisper-quantize\"
             COMMAND_ERROR_IS_FATAL ANY)
     endif()")
-elseif(CMAKE_CROSSCOMPILING)
-    message(WARNING "FRAMEKEYBOARD_WHISPER_DIR is unset: this release cannot offer on-device dictation")
 else()
-    message(STATUS "On-device dictation engine unavailable: set FRAMEKEYBOARD_WHISPER_DIR to build it")
+    file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/engines/framekeyboard-whisper"
+                "${CMAKE_CURRENT_BINARY_DIR}/engines/whisper-quantize")
+    if(CMAKE_CROSSCOMPILING)
+        message(WARNING "FRAMEKEYBOARD_WHISPER_DIR is unset: this release cannot offer on-device dictation")
+    else()
+        message(STATUS "On-device dictation engine unavailable: set FRAMEKEYBOARD_WHISPER_DIR to build it")
+    endif()
 endif()
 # Optional Japanese conversion engine: Mozc's server, a prebuilt program
 # fetched by tools/fetch-mozc.sh outside Git (docs/japanese.md, Mozc). It is
