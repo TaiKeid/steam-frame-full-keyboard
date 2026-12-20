@@ -300,6 +300,13 @@ def wav_bytes(pcm):
     return output.getvalue()
 
 
+class ServerRetry:
+    """Only the recognition worker writes this monotonic deadline."""
+
+    def __init__(self):
+        self.until = 0.0
+
+
 class Target:
     """Where phrases go: the user's own server (host:port) or a configured URL."""
 
@@ -323,9 +330,7 @@ class Target:
         if device and (language in NANO_LANGUAGES or (language == "zh" and script == "Hans")):
             self.nano = os.path.join(os.path.dirname(device), NANO[0])
         self.fallback = bool(fallback and device)
-        # Monotonic time until which the fallback skips the server (server_down).
-        # Written by the worker only; the helper thread reads it for live words.
-        self.down_until = 0.0
+        self.retry = ServerRetry()
         self.paths = []
         if device and not server and not url:
             self.https, self.host, self.port = False, None, 0
@@ -354,6 +359,14 @@ class Target:
             raise Failure("not-configured")
         self.model, self.language = model, language
         self.path_index = 0  # advanced, by the worker only, once a fallback path worked
+
+    def share_retry(self, previous):
+        # A pause can leave requests in flight. Share only reachability, so
+        # their eventual result reaches a resumed capture on the same endpoint.
+        if (previous and self.paths and self.paths == previous.paths and
+                self.https == previous.https and self.port == previous.port and
+                self.host.lower() == previous.host.lower()):
+            self.retry = previous.retry
 
 
 def read_key(path):
@@ -885,7 +898,7 @@ class Download(threading.Thread):
 
 def server_down(target):
     """Whether the fallback is skipping a server that just could not answer."""
-    return target.fallback and time.monotonic() < target.down_until
+    return target.fallback and time.monotonic() < target.retry.until
 
 
 def recognize_device(target, pcm, prompt, connection):
@@ -924,9 +937,9 @@ def recognize(target, key, pcm, prompt, connection, ca_file, fallback=True):
     else:
         result = recognize_server(target, key, pcm, prompt, connection, ca_file)
         if result[0] != "error":
-            target.down_until = 0.0
-        elif result[1] in ("unreachable", "timeout") and not connection.aborted:
-            target.down_until = time.monotonic() + SERVER_RETRY
+            target.retry.until = 0.0
+        elif target.fallback and result[1] in ("unreachable", "timeout") and not connection.aborted:
+            target.retry.until = time.monotonic() + SERVER_RETRY
     if (fallback and target.fallback and result[0] == "error" and result[1] in ("unreachable", "timeout")
             and not connection.aborted):
         kind, value = recognize_device(target, pcm, prompt, connection)
@@ -1088,11 +1101,13 @@ class Helper:
                 if not (message.get("server") or message.get("url")):
                     raise Failure("device-failed")
                 device = None  # Missing local capability must not disable a server.
-            self.target = Target(message.get("server"), message.get("url"), message.get("model"),
-                                 message.get("language"), device,
-                                 message.get("fallback") is True, self.engine, message.get("script"),
-                                 message.get("device_prompt", ""), message.get("withhold_context") is True,
-                                 message.get("turkic") is True)
+            target = Target(message.get("server"), message.get("url"), message.get("model"),
+                            message.get("language"), device,
+                            message.get("fallback") is True, self.engine, message.get("script"),
+                            message.get("device_prompt", ""), message.get("withhold_context") is True,
+                            message.get("turkic") is True)
+            target.share_retry(self.target)
+            self.target = target
         except Failure:
             self.target = None
             raise
@@ -1351,6 +1366,9 @@ class Helper:
             try:
                 target = Target(message.get("server"), message.get("url"), message.get("model"),
                                 message.get("language"), None, False, self.engine)
+                # An explicit test bypasses backoff. A successful answer from
+                # the configured endpoint restores normal routing immediately.
+                target.share_retry(self.target)
                 key = read_key(self.key_file) if target.https else None
             except Failure as failure:
                 self.send("test", ok=False, reason=str(failure))

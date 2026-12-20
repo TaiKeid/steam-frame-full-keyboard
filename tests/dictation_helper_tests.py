@@ -178,7 +178,7 @@ class Ownership(unittest.TestCase):
         remote = d.Target(server="remote")
         fallback = d.Target(server="remote", device="/model", fallback=True,
                             language="ru", engine=engine)
-        fallback.down_until = time.monotonic() + d.SERVER_RETRY
+        fallback.retry.until = time.monotonic() + d.SERVER_RETRY
         with mock.patch.object(d, "recognize_server", return_value=("error", "timeout")) as server:
             for target in (local, fallback, remote):
                 expected = "timeout" if target is remote else "device-timeout"
@@ -220,6 +220,7 @@ class Ownership(unittest.TestCase):
         # while earlier phrases still wait their turn; they stay with theirs.
         helper = d.Helper.__new__(d.Helper)
         helper.engine, helper.key_file = None, "/nonexistent-key"
+        helper.target = None
         helper.queue, helper.jobs, helper.inflight = collections.deque(), queue.Queue(), None
         helper.current, helper.live_prompt, helper.live_asked = 1, "", True
         helper.configure({"server": "old.invalid:8031", "language": "en"})
@@ -405,6 +406,59 @@ class Requests(unittest.TestCase):
             self.assertEqual(self.server.requests[-1][2]["prompt"], b"hint")
         d.recognize(self.target, None, PCM, "draft", d.Connection(), None)
         self.assertEqual(self.server.requests[-1][2]["prompt"], b"draft")
+
+    def test_resume_shares_only_the_unchanged_endpoints_retry_deadline(self):
+        helper = d.Helper.__new__(d.Helper)
+        helper.target = helper.inflight = None
+        helper.engine = mock.Mock()
+        helper.engine.recognize.return_value = ("text", "local")
+        helper.current, helper.live_prompt, helper.live_frames = 7, "", 0
+        helper.jobs, helper.capturing = queue.Queue(), True
+        helper.detector = mock.Mock(phrase=PCM * 4)
+        config = dict(server="desk", device="/models/fixture.bin", fallback=True, live=True,
+                      language="ru", device_prompt="original")
+        helper.configure(config)
+        old = helper.target
+        with mock.patch.object(d.time, "monotonic", return_value=100) as clock, \
+                mock.patch.object(d, "recognize_server") as server:
+            server.return_value = ("error", "unreachable")
+            self.assertEqual(self.recognize(old), ("device-text", "local"))
+            for seconds in (1, 5, d.SERVER_RETRY - 1):
+                clock.return_value = 100 + seconds
+                helper.configure(dict(config, server="DESK:8031", language="uk", device_prompt="new"))
+                self.assertIsNot(helper.target, old)
+                self.assertEqual(self.recognize(helper.target), ("device-text", "local"))
+                helper.pump_live()
+                self.assertTrue(helper.jobs.empty())
+            self.assertEqual((old.language, old.device_prompt), ("ru", "original"))
+            server.assert_called_once()
+            clock.return_value = 100 + d.SERVER_RETRY
+            server.return_value = ("text", "remote")
+            self.assertEqual(self.recognize(helper.target), ("text", "remote"))
+            self.assertEqual(server.call_count, 2)
+            self.assertEqual(old.retry.until, 0)
+            # A late failure affects a resumed target, but never another port.
+            server.return_value = ("error", "timeout")
+            self.recognize(old)
+            self.assertTrue(d.server_down(helper.target))
+            helper.configure(dict(config, server="desk:8032"))
+            self.assertFalse(d.server_down(helper.target))
+            helper.pump_live()
+            self.assertEqual(helper.jobs.qsize(), 1)
+            self.assertTrue(d.server_down(old))
+
+    def test_retry_is_scoped_to_transport_host_port_and_path(self):
+        old = d.Target(url="https://desk/v1", device="/model", fallback=True)
+        old.retry.until = time.monotonic() + d.SERVER_RETRY
+        for url in ("http://desk/v1", "https://other/v1", "https://desk:444/v1", "https://desk/v2"):
+            target = d.Target(url=url, device="/model", fallback=True)
+            target.share_retry(old)
+            self.assertFalse(d.server_down(target))
+        probe = d.Target(url="https://desk:443/v1/")
+        probe.share_retry(old)
+        with mock.patch.object(d, "recognize_server", return_value=("text", "ok")):
+            self.assertEqual(self.recognize(probe), ("text", "ok"))
+        self.assertFalse(d.server_down(old))
 
     def test_the_fallback_skips_a_server_that_just_failed(self):
         # With the fallback, a server that is down is asked once, then skipped
