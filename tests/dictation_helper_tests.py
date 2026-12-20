@@ -647,7 +647,8 @@ class Downloads(unittest.TestCase):
         self.assertEqual([p.name for p in self.models_dir.iterdir()], ["ggml-small-q8_0.bin"])
 
     def test_a_wrong_file_is_never_kept(self):
-        self.served["ggml-small-q8_0.bin"] = self.content[:-1] + b"x"
+        # Replacing a random byte with a constant can leave it unchanged.
+        self.served["ggml-small-q8_0.bin"] = self.content[:-1] + bytes([self.content[-1] ^ 1])
         self.assertEqual(self.download("small-q8_0")[-1], {"state": "failed", "reason": "checksum"})
         self.assertEqual(list(self.models_dir.iterdir()), [])
 
