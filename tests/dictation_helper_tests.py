@@ -686,7 +686,9 @@ class Device(unittest.TestCase):
         self.assertIsNotNone(old.poll())
         self.assertEqual(engine.model, str(nano))
         self.assertIs(first, recognize("Hans", "simplified"))
-        self.assertNotIn("prompt simplified", log.read_text())
+        # The first phrase used Whisper before Nano was installed.
+        self.assertEqual(log.read_text().count("prompt simplified"), 1)
+        self.assertEqual(log.read_text().count("prompt \n"), 2)
         second = recognize("Hant", "traditional")
         self.assertIsNotNone(first.poll())
         self.assertEqual(engine.model, str(model))
