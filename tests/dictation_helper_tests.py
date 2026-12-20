@@ -706,6 +706,28 @@ def fake_engine(test):
 
 
 class Device(unittest.TestCase):
+    def test_remote_session_does_not_extend_local_engine_lifetime(self):
+        runner, model, _ = fake_engine(self)
+        helper = d.Helper.__new__(d.Helper)
+        helper.engine = d.Engine(str(runner))
+        self.addCleanup(helper.engine.close)
+        helper.jobs, helper.results = queue.Queue(), queue.Queue()
+        helper.capturing = True
+        helper.target = d.Target(server="remote")
+        helper.engine.recognize(str(model), "ja", "", PCM, d.Connection())
+        child = helper.engine.process
+        with mock.patch.object(d, "DEVICE_IDLE", 0.2):
+            worker = threading.Thread(target=helper.work, daemon=True)
+            worker.start()
+            try:
+                child.wait(timeout=3)
+                self.assertTrue(helper.capturing)
+            finally:
+                helper.jobs.put(None)
+                worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertIsNone(helper.engine.process)
+
     def test_unavailable_nano_keeps_whisper_warm_until_retry(self):
         runner, model, log = fake_engine(self)
         engine = d.Engine(str(runner))

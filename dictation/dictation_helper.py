@@ -516,8 +516,8 @@ def clean(text, language, seconds):
 
 class Engine:
     """One native engine, started on the first on-device phrase and kept
-    loaded until unused for DEVICE_IDLE. Only the worker thread recognizes;
-    the main loop only unloads it, under the same lock."""
+    loaded until unused for DEVICE_IDLE. The worker recognizes and unloads
+    the engine. Shutdown takes the same lock to release any remaining child."""
 
     def __init__(self, path):
         self.path = path
@@ -1337,17 +1337,29 @@ class Helper:
 
     def work(self):
         while True:
-            job = self.jobs.get()
+            # Only local inference refreshes this deadline. A remote-only
+            # session can keep the capture loop busy for hours. Reap on the
+            # worker so waiting for the child never delays microphone reads.
+            try:
+                job = self.jobs.get(timeout=self.engine.idle_wait(time.monotonic()))
+            except queue.Empty:
+                self.engine.unload_if_idle(time.monotonic())
+                continue
             if job is None:
                 return
-            target, key, pcm, prompt, connection, fallback = job
-            try:
-                result = recognize(target, key, pcm, prompt, connection, self.ca_file, fallback)
-            except Exception:  # never let a worker failure leave text or traces behind
-                result = ("error", "bad-reply")
-            self.results.put((connection, result))
-            with contextlib.suppress(OSError):
-                os.write(self.wake_write, b"x")
+            self.engine.unload_if_idle(time.monotonic())
+            self.run_job(job)
+            del job  # Don't retain audio or prompts during the next idle wait.
+
+    def run_job(self, job):
+        target, key, pcm, prompt, connection, fallback = job
+        try:
+            result = recognize(target, key, pcm, prompt, connection, self.ca_file, fallback)
+        except Exception:  # never let a worker failure leave text or traces behind
+            result = ("error", "bad-reply")
+        self.results.put((connection, result))
+        with contextlib.suppress(OSError):
+            os.write(self.wake_write, b"x")
 
     def finish_request(self):
         with contextlib.suppress(BlockingIOError):
@@ -1441,10 +1453,10 @@ class Helper:
                 watched = [self.peer, self.wake_read]
                 if self.recorder:
                     watched.append(self.recorder.stdout)
-                # Idle, the helper sleeps until a packet, a download event or
-                # the engine's unload; it checks timeouts only while busy.
+                # The worker owns engine eviction. The capture loop can sleep
+                # indefinitely when no recorder or requests need attention.
                 busy = self.capturing or self.queue or self.inflight
-                timeout = 0.25 if busy else self.engine.idle_wait(time.monotonic())
+                timeout = 0.25 if busy else None
                 readable, _, _ = select.select(watched, [], [], timeout)
                 if self.peer in readable:
                     data, _, flags, _ = self.peer.recvmsg(MAX_PACKET)
@@ -1479,8 +1491,6 @@ class Helper:
                         self.capturing = False
                         self.fail(str(failure))
                 self.check_timeout()
-                if not (self.capturing or self.queue or self.inflight):
-                    self.engine.unload_if_idle(time.monotonic())
                 if (self.capturing or self.queue or self.inflight) and \
                         time.monotonic() - self.last_packet > ALIVE_TIMEOUT:
                     self.fail("keyboard-stalled")
