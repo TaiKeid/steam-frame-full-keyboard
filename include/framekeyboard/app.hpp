@@ -1972,11 +1972,13 @@ class App {
     fs::path model_path(const std::string& model) const;
     // Whisper alone keeps upgraded installations usable until Nano is downloaded.
     bool model_ready(const std::string& model) const;
-    bool has_model_files(const std::string& model) const;
+    struct ModelFiles {
+        bool whisper{}, nano{};
+    };
+    ModelFiles model_files(const std::string& model) const;
     struct ModelSizes {
         int download, kept; // MB still needed for the pair
         std::string names;
-        std::string partial; // Installed component when only one file is present.
     };
     ModelSizes model_sizes(const std::string& model) const;
     std::string download_note() const;

@@ -2939,14 +2939,30 @@ void partial_model_test() {
     write_config(directory.path, R"(,"dictation":"device")");
     fs::create_directories(options.models_dir);
     std::ofstream(options.models_dir / "ggml-small-q5_1.bin") << "other";
-    {
-        std::ofstream(options.models_dir / "ggml-small-q8_0.bin") << "short";
-        std::ofstream(options.models_dir / "cohere-transcribe-456M-v2.0-Q5_K.gguf").close();
+    const auto whisper = options.models_dir / "ggml-small-q8_0.bin";
+    const auto nano = options.models_dir / "cohere-transcribe-456M-v2.0-Q5_K.gguf";
+    for (int files : {1, 2, 3}) {
+        if (files & 1) {
+            std::ofstream(whisper).close();
+            fs::resize_file(whisper, 250000000);
+        }
+        if (files & 2) {
+            std::ofstream(nano).close();
+        }
         Sink sink;
         App app(options, sink);
         open_settings(app);
         require(!app.dictation_model_ready() && field_label(app, "588 MB"),
                 "truncated files must be repaired before use");
+        require(control_enabled(app, "model-remove") &&
+                    field_label(app, "Whisper small") == bool(files & 1) &&
+                    field_label(app, "Cohere Nano") == bool(files & 2),
+                "Delete lists the actual files even when none are usable");
+        click(app, "model-remove");
+        require(!fs::exists(whisper) && !fs::exists(nano) &&
+                    fs::exists(options.models_dir / "ggml-small-q5_1.bin") &&
+                    !has_control(app, "model-remove") && !app.dictation_helper_running(),
+                "cleanup requires no download and preserves other formats");
     }
     for (const auto* file : {"ggml-small-q8_0.bin", "cohere-transcribe-456M-v2.0-Q5_K.gguf"}) {
         installed_model(options.models_dir / file);

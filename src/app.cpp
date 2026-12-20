@@ -977,18 +977,15 @@ void App::update_settings_ui() {
         // Capture intent on press. Completion can change this same row to
         // Delete before the controller is released.
         row.action.value = model;
-        std::string partial;
+        ModelFiles removable;
         if (download_) {
             row.action = {ControlKind::ModelCancel, 0, download_->model};
             row.value = tr("button.model-cancel");
             row.note = download_note();
         } else if (!runners_.whisper) {
-            row.enabled = has_model_files(model);
-            if (row.enabled) {
-                row.action.kind = ControlKind::ModelDelete;
-                row.value = tr("button.model-delete");
-            }
+            row.enabled = false;
             row.note = tr("dictation.problem.device-failed");
+            removable = model_files(model);
         } else if (const auto sizes = model_sizes(model); sizes.download == 0) {
             row.action.kind = ControlKind::ModelDelete;
             row.value = tr("button.model-delete");
@@ -996,7 +993,7 @@ void App::update_settings_ui() {
         } else {
             // 4-bit downloads more than it keeps, which a lone size makes look odd.
             const auto download = sizes.download, kept = sizes.kept;
-            partial = sizes.partial;
+            removable = model_files(model);
             row.note = download == kept ? tr("setting.model-action.size", {{"download", download}})
                                         : tr("setting.model-action.size-kept",
                                              {{"download", download}, {"kept", kept}});
@@ -1011,12 +1008,16 @@ void App::update_settings_ui() {
             format.enabled = !download_;
             dictation_fields.push_back(field(ControlKind::ChooseDeviceModel, std::move(format)));
         }
-        // Upgrades and interrupted downloads must allow cleanup offline,
-        // even when the missing file would not fit on disk.
-        if (!partial.empty()) {
-            auto remove = field(
-                ControlKind::ModelDelete,
-                SettingField{"model-remove", partial, tr("button.model-delete"), ControlStyle::Button});
+        // Cleanup follows file presence, not readiness. A damaged file may
+        // occupy the last space needed for its verified replacement.
+        if (removable.whisper || removable.nano) {
+            auto remove = field(ControlKind::ModelDelete,
+                                SettingField{"model-remove",
+                                             removable.whisper ? "Whisper small" : "Cohere Nano",
+                                             tr("button.model-delete"), ControlStyle::Button});
+            if (removable.whisper && removable.nano) {
+                remove.note = "Cohere Nano";
+            }
             remove.action.value = model;
             dictation_fields.push_back(std::move(remove));
         }
@@ -1776,7 +1777,7 @@ PanelView App::build_view(bool picker) const {
                                            tr("popup.dictation-active.body")};
     } else if (settings_open_ && confirm_ != Confirm::None) {
         const auto& model = pending_dictation_device_model_;
-        const auto [download, kept, names, partial] = model_sizes(model);
+        const auto [download, kept, names] = model_sizes(model);
         v.confirm = PanelView::ConfirmView{
             confirm_popup_bounds, tr("popup.download-model.title"),
             download == kept
@@ -10961,10 +10962,10 @@ constexpr auto nano_file = "cohere-transcribe-456M-v2.0-Q5_K.gguf";
 constexpr int nano_bytes = 323258208;
 } // namespace
 
-bool App::has_model_files(const std::string& model) const {
+App::ModelFiles App::model_files(const std::string& model) const {
     std::error_code error;
-    return fs::is_regular_file(model_path(model), error) ||
-           fs::is_regular_file(models_dir_ / nano_file, error);
+    return {fs::is_regular_file(model_path(model), error),
+            fs::is_regular_file(models_dir_ / nano_file, error)};
 }
 
 App::ModelSizes App::model_sizes(const std::string& model) const {
@@ -10978,8 +10979,7 @@ App::ModelSizes App::model_sizes(const std::string& model) const {
     const auto mb = [](int bytes) { return (bytes + 500000) / 1000000; };
     return {mb(nano + (whisper ? 0 : device_model_bytes(model))),
             mb(nano + (whisper ? 0 : device_model_kept_bytes(model))),
-            nano ? (whisper ? "Cohere Nano" : "Cohere Nano + Whisper small") : "Whisper small",
-            nano ? (whisper ? "Whisper small" : "") : (!whisper && installed ? "Cohere Nano" : "")};
+            nano ? (whisper ? "Cohere Nano" : "Cohere Nano + Whisper small") : "Whisper small"};
 }
 
 void App::start_download(const std::string& model) {
@@ -11006,8 +11006,13 @@ void App::delete_model(const std::string& model) {
         return;
     }
     std::error_code error;
-    fs::remove(model_path(model), error);
-    fs::remove(models_dir_ / nano_file, error);
+    const auto files = model_files(model);
+    if (files.whisper) {
+        fs::remove(model_path(model), error);
+    }
+    if (files.nano) {
+        fs::remove(models_dir_ / nano_file, error);
+    }
     std::cout << "Model deleted (" << model << ").\n" << std::flush;
     dirty = true;
 }
