@@ -383,12 +383,20 @@ class Connection:
         self.device_deadline = None
 
     def device_time_left(self):
-        # Only the worker uses this clock. Server waiting precedes the local
-        # budget, which covers both engines including startup and switching.
-        now = time.monotonic()
-        if self.device_deadline is None:
-            self.device_deadline = now + DEVICE_TIMEOUT
-        return self.device_deadline - now
+        # Enter the device phase once, after any server wait. The watchdog
+        # must see the same phase even if the UI has since changed modes.
+        with self.lock:
+            now = time.monotonic()
+            if self.device_deadline is None:
+                if self.aborted:
+                    return 0
+                self.device_deadline = now + DEVICE_TIMEOUT
+            return self.device_deadline - now
+
+    def timeout_reason(self, target):
+        with self.lock:
+            local = not target.paths or self.device_deadline is not None
+            return "device-timeout" if local else "timeout"
 
     def attach(self, connection):
         with self.lock:
@@ -1380,6 +1388,8 @@ class Helper:
             result = recognize(target, key, pcm, prompt, connection, self.ca_file, fallback)
         except Exception:  # never let a worker failure leave text or traces behind
             result = ("error", "bad-reply")
+        if result == ("error", "timeout"):
+            result = ("error", connection.timeout_reason(target))
         self.results.put((connection, result))
         with contextlib.suppress(OSError):
             os.write(self.wake_write, b"x")
@@ -1451,7 +1461,7 @@ class Helper:
             if job == "test":
                 self.send("test", ok=False, reason="timeout")
             elif job != "partial" or self.partial_failure_stops_capture(phrase):
-                self.fail("timeout")
+                self.fail(connection.timeout_reason(phrase.target))
 
     def fail(self, reason):
         self.drop_all()

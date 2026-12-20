@@ -10557,16 +10557,14 @@ void App::tick_direct(double now) {
 
 namespace {
 // The key of what the editor says about a helper error; the codes are fixed.
-const char* dictation_problem(const std::string& reason, bool device) {
-    if (device && reason == "timeout") {
-        return "dictation.problem.device-timeout";
-    }
+const char* dictation_problem(const std::string& reason) {
     static const std::map<std::string, const char*> messages{
         {"no-microphone", "dictation.problem.no-microphone"},
         {"capture-stopped", "dictation.problem.capture-stopped"},
         {"not-configured", "dictation.problem.not-configured"},
         {"unreachable", "dictation.problem.unreachable"},
         {"timeout", "dictation.problem.timeout"},
+        {"device-timeout", "dictation.problem.device-timeout"},
         {"server-error", "dictation.problem.server-error"},
         {"bad-reply", "dictation.problem.bad-reply"},
         {"key-rejected", "dictation.problem.key-rejected"},
@@ -10677,8 +10675,7 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         capturing_ = false;
         mic_levels_.clear();
         if (event.reason != "silence") {
-            dictation_message(tr(dictation_problem(event.reason, settings_.dictation == "device")),
-                              true);
+            dictation_message(tr(dictation_problem(event.reason)), true);
         }
         dirty = true;
         break;
@@ -10710,8 +10707,7 @@ void App::dictation_event(const Dictation::Event& event, double now) {
             update_settings_ui();
         }
         if (dictation_open_ || (direct_ && active)) {
-            dictation_message(tr(dictation_problem(event.reason, settings_.dictation == "device")),
-                              true);
+            dictation_message(tr(dictation_problem(event.reason)), true);
         }
         dirty = true;
         break;

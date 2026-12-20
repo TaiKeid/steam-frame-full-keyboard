@@ -449,6 +449,9 @@ while True:
     if scenario == "silent":
         continue
     if op == "capture" and message["on"]:
+        if scenario in ("timeout", "device-timeout"):
+            send(op="error", reason=scenario)
+            continue
         if scenario == "fail":
             send(op="error", reason="unreachable")
             continue
@@ -892,6 +895,17 @@ void live_tests() {
         require(view.dictation->notice_error &&
                     view.dictation->notice == "The speech server cannot be reached.",
                 "a recognizer failure stops listening and says why");
+    }
+    for (const auto* reason : {"timeout", "device-timeout"}) {
+        options.dictation_arguments = {"--scenario", reason};
+        Sink sink;
+        App app(options, sink);
+        press(app, "Dictation");
+        wait_until(app, [&] { return app.view().dictation->notice_error; });
+        require(app.view().dictation->notice ==
+                    (std::string(reason) == "timeout" ? "The speech server did not answer in time."
+                                                      : "Recognition on the device took too long."),
+                "server mode attributes a timeout to the engine that actually ran");
     }
 }
 

@@ -443,7 +443,7 @@ Helper to keyboard:
 | `{"op":"test","ok":true}` / `{"op":"test","ok":false,"reason":R}` | The Test result. |
 | `{"op":"download","state":S,…}` | Download state: `progress` with `done` and `total` bytes, at most once per percent; `quantizing`; `ready`; or `failed` with a reason. |
 
-Error codes: `no-microphone`, `capture-stopped`, `not-configured`, `unreachable`, `timeout`, `server-error`, `bad-reply`, `key-rejected`, `rate-limited`, `backlog-full`, `keyboard-stalled`, `invalid-command`.
+Error codes: `no-microphone`, `capture-stopped`, `not-configured`, `unreachable`, `timeout` (server), `device-timeout` (including local fallback), `server-error`, `bad-reply`, `key-rejected`, `rate-limited`, `backlog-full`, `keyboard-stalled`, `invalid-command`.
 
 - **Timing:** phrase detection counts samples, not wall-clock time, so a test recorder can stream a recording at full speed. Only `alive` and the request timeouts use the clock.
 - **Backlog:** at most 8 phrases and 120 s of audio wait for recognition. Beyond that, the helper reports `backlog-full`.

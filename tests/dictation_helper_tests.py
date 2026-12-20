@@ -168,6 +168,31 @@ class Targets(unittest.TestCase):
 
 
 class Ownership(unittest.TestCase):
+    def test_timeout_origin_survives_server_backoff_and_reconfiguration(self):
+        helper = d.Helper.__new__(d.Helper)
+        helper.results, helper.ca_file = queue.Queue(), None
+        helper.wake_write = -1
+        engine = mock.Mock()
+        engine.recognize.return_value = ("error", "timeout")
+        local = d.Target(device="/model", language="ru", engine=engine)
+        remote = d.Target(server="remote")
+        fallback = d.Target(server="remote", device="/model", fallback=True,
+                            language="ru", engine=engine)
+        fallback.down_until = time.monotonic() + d.SERVER_RETRY
+        with mock.patch.object(d, "recognize_server", return_value=("error", "timeout")) as server:
+            for target in (local, fallback, remote):
+                expected = "timeout" if target is remote else "device-timeout"
+                helper.target = local if target is remote else remote
+                conn = d.Connection()
+                helper.run_job((target, None, PCM, "", conn, True))
+                self.assertEqual(helper.results.get_nowait()[1], ("error", expected))
+                helper.inflight = ("phrase", d.Phrase(1, PCM, target, None), conn)
+                helper.started = time.monotonic() - helper.request_limit() - 2
+                helper.fail = mock.Mock()
+                helper.check_timeout()
+                helper.fail.assert_called_once_with(expected)
+            server.assert_called_once()
+
     def test_stale_partial_cannot_abort_new_capture_or_use_its_timeout(self):
         for fallback in (False, True):
             helper = d.Helper.__new__(d.Helper)

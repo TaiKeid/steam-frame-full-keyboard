@@ -38,7 +38,8 @@ const std::set<std::string>& known_reasons() {
                                                "helper-exited", "silence",          "busy",
                                                "empty",         "invalid",          "too-long",
                                                "model-missing", "device-failed",    "checksum",
-                                               "disk",          "quantize",         "cancelled"};
+                                               "disk",          "quantize",         "cancelled",
+                                               "device-timeout"};
     return reasons;
 }
 std::string reason_of(json_object* packet) {
