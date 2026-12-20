@@ -184,13 +184,31 @@ else()
         message(STATUS "Swipe engine unavailable: set FRAMEKEYBOARD_EXECUTORCH_DIR to build it")
     endif()
 endif()
+# speech.cpp uses its own ggml revision. Keep it out of the keyboard and
+# Whisper link graphs, even when all three targets are built together.
+set(FRAMEKEYBOARD_COHERE_DIR "" CACHE PATH "CPU speech.cpp prefix from tools/build-cohere.sh")
+if(FRAMEKEYBOARD_COHERE_DIR)
+    add_executable(cohere_engine src/dictation_engine.cpp src/cohere_engine.cpp)
+    target_include_directories(cohere_engine PRIVATE "${FRAMEKEYBOARD_COHERE_DIR}/include")
+    foreach(lib IN ITEMS speech-static coheretranscribe speechcommon ggml ggml-cpu ggml-base)
+        target_link_libraries(cohere_engine PRIVATE "${FRAMEKEYBOARD_COHERE_DIR}/lib/lib${lib}.a")
+    endforeach()
+    target_link_libraries(cohere_engine PRIVATE PkgConfig::NATIVE ${CMAKE_DL_LIBS})
+    target_compile_options(cohere_engine PRIVATE -Wall -Wextra)
+    set_target_properties(cohere_engine PROPERTIES OUTPUT_NAME "framekeyboard-cohere"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/engines")
+    install(TARGETS cohere_engine RUNTIME DESTINATION lib/framekeyboard)
+    install(FILES third_party/speech.cpp/LICENSE third_party/speech.cpp/LICENSE.ggml
+            DESTINATION third_party/speech.cpp)
+endif()
+
 # Optional on-device dictation engine: whisper.cpp at a pinned commit, built
 # by tools/build-whisper.sh outside Git (docs/dictation.md, On-device
 # recognition). Without it, dictation offers only the speech server.
 set(FRAMEKEYBOARD_WHISPER_DIR "" CACHE PATH "whisper.cpp install prefix for the on-device dictation engine")
 if(FRAMEKEYBOARD_WHISPER_DIR)
     include(cmake/whisper.cmake)
-    add_executable(whisper_engine src/whisper_engine.cpp)
+    add_executable(whisper_engine src/dictation_engine.cpp src/whisper_engine.cpp)
     target_link_libraries(whisper_engine PRIVATE whisper PkgConfig::NATIVE)
     target_compile_options(whisper_engine PRIVATE -Wall -Wextra)
     if(CMAKE_CROSSCOMPILING)

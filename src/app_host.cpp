@@ -781,11 +781,11 @@ std::pair<std::string, JsonPtr> App::host_dictation_request(const std::string& o
             json_object_object_add(fields.get(), "downloading",
                                    json_object_new_boolean(download_.has_value()));
             json_object_object_add(fields.get(), "megabytes",
-                                   json_object_new_int(device_model_megabytes(model)));
+                                   json_object_new_int(model_sizes(model).download));
             return {std::string{}, std::move(fields)};
         }
         if (name == "download") {
-            if (model_ready(model)) {
+            if (model_sizes(model).download == 0) {
                 return {std::string{}, std::move(none)};
             }
             if (download_) {

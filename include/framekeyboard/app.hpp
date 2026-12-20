@@ -1963,7 +1963,13 @@ class App {
     // On-device models (docs/dictation.md, On-device recognition).
     fs::path models_dir_;
     fs::path model_path(const std::string& model) const;
+    // Whisper alone keeps upgraded installations usable until Nano is downloaded.
     bool model_ready(const std::string& model) const;
+    struct ModelSizes {
+        int download, kept; // MB still needed for the pair
+        std::string names;
+    };
+    ModelSizes model_sizes(const std::string& model) const;
     // Settings that need the model: On device, or the server with fallback.
     static bool needs_model(const std::string& mode, bool fallback) {
         return mode == "device" || (mode == "server" && fallback);

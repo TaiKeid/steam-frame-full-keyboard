@@ -114,6 +114,15 @@ color emoji font, which is not redistributed.
 
 ## On-device dictation
 
+`framekeyboard-cohere` statically links the Cohere family from
+[speech.cpp 0.18.2](https://github.com/nyosegawa/speech.cpp/tree/cada7450294d428390737296067faa742cb79d5f)
+and its [ggml revision](https://github.com/nyosegawa/ggml/tree/2e0321200c448d94b3528ff69e432125967a8430)
+(MIT, `speech.cpp/LICENSE` and `speech.cpp/LICENSE.ggml`). `tools/build-cohere.sh`
+verifies both source archives before building. Users download the
+[Nano Q5_K conversion](https://huggingface.co/sakasegawa/cohere-transcribe-2.0-nano-GGUF/tree/4155e4a616703c5ca9c62e75b3fb73c12abaaecf)
+of [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
+(Apache 2.0) directly from Hugging Face through Settings.
+
 The optional `framekeyboard-whisper` engine statically links
 [whisper.cpp v1.9.6](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.6)
 and its bundled GGML 1.0.0 (commit `96ec4d9823e9d0211944172da35f9f29134af990`,

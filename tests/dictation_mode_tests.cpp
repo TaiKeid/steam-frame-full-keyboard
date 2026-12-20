@@ -209,6 +209,10 @@ void settings_tests() {
                 languages.at("zh-tw-pinyin").dictation_prompt == "好的，沒問題。" &&
                 languages.at("zh-tw-pinyin").dictation_language == "zh",
             "Chinese prompts fix the script");
+    require(languages.at("zh-cn-pinyin").dictation_script == "Hans", "Simplified uses Nano");
+    for (const auto* id : {"zh-tw-pinyin", "zh-tw-zhuyin", "zh-tw-quick", "zh-tw-cangjie"}) {
+        require(languages.at(id).dictation_script == "Hant", "Traditional keeps prompted Whisper");
+    }
     require(languages.at("ja-jis").dictation_language.empty(),
             "external JIS, which types through a system IME, has no dictation");
     for (const auto& [id, code] : std::map<std::string, std::string>{
@@ -408,6 +412,7 @@ while True:
         time.sleep(0.5)
         os.makedirs(message["directory"], exist_ok=True)
         open(os.path.join(message["directory"], "ggml-small-q8_0.bin"), "wb").write(b"model")
+        open(os.path.join(message["directory"], "cohere-transcribe-456M-v2.0-Q5_K.gguf"), "wb").write(b"nano")
         send(op="download", state="ready")
         continue
     if scenario == "silent":
@@ -2808,7 +2813,8 @@ void device_tests() {
     click(app, "apply");
     auto view = app.view();
     require(view.settings && view.confirm && view.confirm->title == "Download the speech model?" &&
-                view.confirm->body.find("264 MB") != std::string::npos,
+                view.confirm->body.find("588 MB") != std::string::npos &&
+                view.confirm->body.find("Cohere Nano + Whisper small") != std::string::npos,
             "Apply asks before downloading, naming the size");
     click(app, "confirm-cancel");
     click(app, "settings"); // Back
@@ -2852,7 +2858,9 @@ void device_tests() {
     open_settings(app);
     require(field_label(app, "Ready"), "the model row says the model is ready");
     click(app, "model-action");
-    require(!fs::exists(directory.path / "models/ggml-small-q8_0.bin") && field_label(app, "264 MB"),
+    require(!fs::exists(directory.path / "models/ggml-small-q8_0.bin") &&
+                !fs::exists(directory.path / "models/cohere-transcribe-456M-v2.0-Q5_K.gguf") &&
+                field_label(app, "588 MB"),
             "Delete removes the model");
     click(app, "apply");
     require(!app.view().confirm && !app.view().dictation_available,
@@ -2937,9 +2945,15 @@ void fallback_tests() {
             "the fallback shows the model row, and development builds its format");
     click(app, "device-model");
     click(app, "choose:device-model:small-q4_0");
-    require(field_label(app, "488 → 145 MB"), "4-bit shows what it downloads and what it keeps");
+    require(field_label(app, "811 → 468 MB"), "4-bit shows what it downloads and what it keeps");
     click(app, "device-model");
     click(app, "choose:device-model:small-q8_0");
+    require(field_label(app, "323 MB"), "an upgrade offers only Nano");
+    click(app, "model-action");
+    require(app.view().confirm && app.view().confirm->body.find("Cohere Nano") != std::string::npos &&
+                app.view().confirm->body.find("Whisper") == std::string::npos,
+            "the confirmation only names the missing file");
+    click(app, "confirm-cancel");
     click(app, "apply");
     require(!app.view().confirm, "a model already there needs no download");
     require(app.view().dictation_where == Icon::Computer, "self-hosted, the mic key shows the computer");
@@ -4002,7 +4016,8 @@ void card_tests() {
     click(app, "dictation-test");
     wait_until(app, [&] { return field_label(app, "Reachable"); });
     click(app, "dictation-server");
-    require(std::any_of(app.view().controls.begin(), app.view().controls.end(),
+    const auto picker = app.view();
+    require(std::any_of(picker.controls.begin(), picker.controls.end(),
                         [](const Control& c) { return c.id == "address-recent-0"; }),
             "a tested server is offered among the recent ones");
     click(app, "address-recent-1");

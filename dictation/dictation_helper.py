@@ -1,6 +1,6 @@
 """Dictation capture and recognition over a private socket.
 
-Opens no listeners and writes no files. Audio and text live only in memory,
+Opens no listeners. Only model installation writes files. Audio and text live only in memory,
 nothing is printed, and the keyboard learns only fixed status codes.
 """
 import argparse
@@ -88,6 +88,12 @@ MODELS = {
     "small-q4_0": ("ggml-small.bin", 487601967,
                    "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"),
 }
+NANO_REVISION = "4155e4a616703c5ca9c62e75b3fb73c12abaaecf"
+NANO = ("cohere-transcribe-456M-v2.0-Q5_K.gguf", 323258208,
+        "3d302912d2d61db4de9af715f36223272f968001694c5151c7d618ad4929614f")
+# Mandarin needs an explicit Simplified profile. Older or custom zh profiles
+# without a script retain their Whisper prompt, just like Traditional Chinese.
+NANO_LANGUAGES = frozenset("ar de el en es fr it ja ko nl pl pt vi".split())
 MODEL_HOST = "huggingface.co"
 DOWNLOAD_TIMEOUT = 30.0
 DOWNLOAD_CHUNK = 1 << 20
@@ -295,13 +301,22 @@ class Target:
     """Where phrases go: the user's own server (host:port) or a configured URL."""
 
     def __init__(self, server=None, url=None, model=None, language=None, device=None, fallback=False,
-                 engine=None):
+                 engine=None, script=None, device_prompt=""):
         # On device: `device` is the model file; with a server, `fallback`
         # lets a phrase the server could not take be recognized there.
         if device is not None and (not isinstance(device, str) or not os.path.isabs(device) or
                                    len(device) > 4096):
             raise Failure("not-configured")
+        if language is not None and (not isinstance(language, str) or
+                                     not re.fullmatch(r"[a-z]{2,3}", language)):
+            raise Failure("not-configured")
+        if not isinstance(device_prompt, str) or len(device_prompt) > MAX_PROMPT:
+            raise Failure("not-configured")
         self.device, self.engine = device, engine
+        self.device_prompt = device_prompt
+        self.nano = None
+        if device and (language in NANO_LANGUAGES or (language == "zh" and script == "Hans")):
+            self.nano = os.path.join(os.path.dirname(device), NANO[0])
         self.fallback = bool(fallback and device)
         # Monotonic time until which the fallback skips the server (server_down).
         # Written by the worker only; the helper thread reads it for live words.
@@ -310,9 +325,6 @@ class Target:
         if device and not server and not url:
             self.https, self.host, self.port = False, None, 0
             self.model, self.language = None, language
-            if language is not None and (not isinstance(language, str) or
-                                         not re.fullmatch(r"[a-z]{2,3}", language)):
-                raise Failure("not-configured")
             return
         if bool(server) == bool(url):
             raise Failure("not-configured")
@@ -334,9 +346,6 @@ class Target:
         if not 0 < self.port < 65536:
             raise Failure("not-configured")
         if model is not None and (not isinstance(model, str) or len(model) > 128):
-            raise Failure("not-configured")
-        if language is not None and (not isinstance(language, str) or
-                                     not re.fullmatch(r"[a-z]{2,3}", language)):
             raise Failure("not-configured")
         self.model, self.language = model, language
         self.path_index = 0  # advanced, by the worker only, once a fallback path worked
@@ -493,7 +502,7 @@ def clean(text, language, seconds):
 
 
 class Engine:
-    """framekeyboard-whisper, started on the first on-device phrase and kept
+    """One native engine, started on the first on-device phrase and kept
     loaded until unused for DEVICE_IDLE. Only the worker thread recognizes;
     the main loop only unloads it, under the same lock."""
 
@@ -570,11 +579,14 @@ class Engine:
     def _start(self, model, connection):
         if connection.aborted:
             raise Failure("cancelled")
-        if not self.path or not os.path.isfile(self.path):
+        path = self.path
+        if path and os.path.basename(model) == NANO[0]:
+            path = os.path.join(os.path.dirname(path), "framekeyboard-cohere")
+        if not path or not os.path.isfile(path):
             return False
         try:
             self.process = subprocess.Popen(
-                [self.path, "--model", model, "--threads", str(DEVICE_THREADS)], stdin=subprocess.PIPE,
+                [path, "--model", model, "--threads", str(DEVICE_THREADS)], stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True)
         except OSError:
             return False
@@ -633,7 +645,7 @@ def model_host(host):
 
 
 class Download(threading.Thread):
-    """Fetches one model into `directory` on its own thread. A temporary
+    """Fetches the missing models on a single worker. A temporary
     file is renamed into place only after its size and SHA-256 match, so a
     model file that exists is a whole, verified one. `report(state, **values)`
     must be safe to call from this thread."""
@@ -662,7 +674,24 @@ class Download(threading.Thread):
         # Every exit reports ready or failed: the keyboard waits for one, and
         # keeps the on-device mic unavailable until it comes.
         try:
-            self.fetch()
+            # Install Whisper first so a cancelled Nano download leaves every
+            # language usable. An upgrade reuses its already installed Whisper.
+            files = [(MODELS[self.name], model_file(self.name),
+                      f"/ggerganov/whisper.cpp/resolve/{MODEL_REVISION}"),
+                     (NANO, NANO[0], f"/sakasegawa/cohere-transcribe-2.0-nano-GGUF/resolve/{NANO_REVISION}")]
+            missing = [(spec, base) for spec, output, base in files
+                       if not os.path.isfile(os.path.join(self.directory, output))]
+            total = sum(spec[1] for spec, _ in missing)
+            offset = 0
+            for spec, base in missing:
+                if self.cancelled:
+                    raise Failure("cancelled")
+                try:
+                    self.fetch(spec, base, offset, total)
+                finally:
+                    with contextlib.suppress(OSError):
+                        os.unlink(os.path.join(self.directory, spec[0] + ".part"))
+                offset += spec[1]
             self.report("ready")
         except Failure as failure:
             self.report("failed", reason="cancelled" if self.cancelled else str(failure))
@@ -670,19 +699,16 @@ class Download(threading.Thread):
             self.report("failed", reason="cancelled" if self.cancelled else "disk")
         except Exception:
             self.report("failed", reason="cancelled" if self.cancelled else "unreachable")
-        finally:
-            with contextlib.suppress(OSError):
-                os.unlink(os.path.join(self.directory, MODELS[self.name][0] + ".part"))
 
-    def fetch(self):
-        source, size, digest = MODELS[self.name]
+    def fetch(self, spec, base, offset, total):
+        source, size, digest = spec
         try:
             os.makedirs(self.directory, mode=0o700, exist_ok=True)
         except OSError:
             raise Failure("disk")
         final = os.path.join(self.directory, source)
         part = final + ".part"
-        (host, port), path = self.origin, f"/ggerganov/whisper.cpp/resolve/{MODEL_REVISION}/{source}"
+        (host, port), path = self.origin, f"{base}/{source}"
         for _ in range(5):
             context = ssl.create_default_context(cafile=self.ca_file)
             self.client = http.client.HTTPSConnection(host, port, timeout=DOWNLOAD_TIMEOUT, context=context)
@@ -700,7 +726,7 @@ class Download(threading.Thread):
                     continue
                 if response.status != 200:
                     raise Failure("unreachable")
-                self.save(response, part, size, digest)
+                self.save(response, part, size, digest, offset, total)
                 break
             except (OSError, http.client.HTTPException):
                 raise Failure("unreachable")
@@ -709,13 +735,15 @@ class Download(threading.Thread):
         else:
             raise Failure("unreachable")
         try:
+            if self.cancelled:
+                raise Failure("cancelled")
             os.replace(part, final)
         except OSError:
             raise Failure("disk")
-        if self.name == "small-q4_0":
+        if self.name == "small-q4_0" and source == MODELS[self.name][0]:
             self.make_q4(final)
 
-    def save(self, response, part, size, digest):
+    def save(self, response, part, size, digest, offset, total):
         hashed, done, reported = hashlib.sha256(), 0, -1
         try:
             with open(part, "wb") as output:
@@ -737,7 +765,7 @@ class Download(threading.Thread):
                     percent = done * 100 // size
                     if percent != reported:
                         reported = percent
-                        self.report("progress", done=done, total=size)
+                        self.report("progress", done=offset + done, total=total)
         except OSError:
             raise Failure("disk")
         if done != size or hashed.hexdigest() != digest:
@@ -783,13 +811,38 @@ def server_down(target):
     return target.fallback and time.monotonic() < target.down_until
 
 
+def recognize_device(target, pcm, prompt, connection):
+    """Resolve one complete phrase locally. Only the final result is delivered."""
+    if connection.aborted:
+        return "error", "cancelled"
+    if not any(pcm):
+        return "dropped", "empty"
+    if target.nano and os.path.isfile(target.nano):
+        # Nano has no text prompt. Keep the context for a possible Whisper
+        # pass, within the same cancellable job and overall phrase deadline.
+        kind, value = target.engine.recognize(target.nano, target.language, "", pcm, connection)
+        if connection.aborted:
+            return "error", "cancelled"
+        if kind == "text" and value.strip():
+            return finish(kind, value, target, pcm)
+        if kind == "error" and value not in ("device-failed", "model-missing"):
+            return kind, value
+        # Empty results can occur on voiced clips. Never retry rejected
+        # annotations, timeouts or cancelled requests.
+    # A queued phrase can outlive a profile switch. Don't replace its script
+    # hint with the newly selected keyboard's hint.
+    if target.device_prompt and not prompt.startswith(target.device_prompt):
+        prompt = target.device_prompt
+    kind, value = target.engine.recognize(target.device, target.language, prompt, pcm, connection)
+    return finish(kind, value, target, pcm)
+
+
 def recognize(target, key, pcm, prompt, connection, ca_file, fallback=True):
     """Runs on the worker thread. Returns ("text", text), ("device-text", text)
     when the fallback recognized it on the Frame, ("dropped", reason) or
     ("error", code)."""
     if target.device and not target.paths:
-        kind, value = target.engine.recognize(target.device, target.language, prompt, pcm, connection)
-        return finish(kind, value, target, pcm)
+        return recognize_device(target, pcm, prompt, connection)
     if fallback and server_down(target):
         result = ("error", "unreachable")  # Not asked again until SERVER_RETRY has passed.
     else:
@@ -800,8 +853,7 @@ def recognize(target, key, pcm, prompt, connection, ca_file, fallback=True):
             target.down_until = time.monotonic() + SERVER_RETRY
     if (fallback and target.fallback and result[0] == "error" and result[1] in ("unreachable", "timeout")
             and not connection.aborted):
-        kind, value = target.engine.recognize(target.device, target.language, prompt, pcm, connection)
-        kind, value = finish(kind, value, target, pcm)
+        kind, value = recognize_device(target, pcm, prompt, connection)
         return ("device-text", value) if kind == "text" else (kind, value)
     return result
 
@@ -954,7 +1006,8 @@ class Helper:
         try:
             self.target = Target(message.get("server"), message.get("url"), message.get("model"),
                                  message.get("language"), message.get("device"),
-                                 message.get("fallback") is True, self.engine)
+                                 message.get("fallback") is True, self.engine, message.get("script"),
+                                 message.get("device_prompt", ""))
         except Failure:
             self.target = None
             raise

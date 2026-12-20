@@ -412,6 +412,10 @@ class Downloads(unittest.TestCase):
         self.ca = str(ca / "ca.pem")
         self.content = os.urandom(3 << 20)
         self.served = {"ggml-small-q8_0.bin": self.content, "ggml-small.bin": self.content}
+        self.nano = b"nano" * (1 << 19)
+        self.served[d.NANO[0]] = self.nano
+        self.addCleanup(setattr, d, "NANO", d.NANO)
+        d.NANO = (d.NANO[0], len(self.nano), hashlib.sha256(self.nano).hexdigest())
         self.redirect = None
         outer = self
 
@@ -463,14 +467,44 @@ class Downloads(unittest.TestCase):
         job.join(30)
         return events
 
-    def test_a_verified_model_is_renamed_into_place(self):
+    def test_one_download_verifies_both_models_with_one_progress_total(self):
         events = self.download("small-q8_0")
         self.assertEqual(events[-1], {"state": "ready"})
         progress = [e for e in events if e["state"] == "progress"]
-        self.assertTrue(progress and progress[-1]["done"] == len(self.content))
+        total = len(self.content) + len(self.nano)
+        self.assertEqual({e["total"] for e in progress}, {total})
+        self.assertEqual([e["done"] for e in progress], list(range(d.DOWNLOAD_CHUNK, total + 1, d.DOWNLOAD_CHUNK)))
+        self.assertEqual([event["state"] for event in events].count("ready"), 1)
         self.assertEqual((self.models_dir / "ggml-small-q8_0.bin").read_bytes(), self.content)
         self.assertEqual(stat.S_IMODE(os.stat(self.models_dir).st_mode), 0o700)
-        self.assertEqual(sorted(p.name for p in self.models_dir.iterdir()), ["ggml-small-q8_0.bin"])
+        self.assertEqual((self.models_dir / d.NANO[0]).read_bytes(), self.nano)
+        self.assertEqual({p.name for p in self.models_dir.iterdir()}, {"ggml-small-q8_0.bin", d.NANO[0]})
+        self.assertEqual(self.download("small-q8_0"), [{"state": "ready"}])
+
+    def test_nano_failure_and_retry_reuse_whisper(self):
+        self.served[d.NANO[0]] = self.nano[:-1] + b"x"
+        self.assertEqual(self.download("small-q8_0")[-1], {"state": "failed", "reason": "checksum"})
+        self.assertEqual([p.name for p in self.models_dir.iterdir()], ["ggml-small-q8_0.bin"])
+        del self.served["ggml-small-q8_0.bin"]
+        self.served[d.NANO[0]] = self.nano
+        events = self.download("small-q8_0")
+        self.assertEqual(events[-1], {"state": "ready"})
+        self.assertEqual(events[-2]["total"], len(self.nano))
+        self.assertEqual((self.models_dir / d.NANO[0]).read_bytes(), self.nano)
+
+    def test_cancelling_the_second_file_keeps_verified_whisper(self):
+        events = []
+        def report(state, **data):
+            events.append((state, data))
+            if state == "progress" and data["done"] > len(self.content):
+                job.cancel()
+        job = d.Download("small-q8_0", str(self.models_dir), None, self.ca, report,
+                         origin=("127.0.0.1", self.port))
+        job.start()
+        job.join(10)
+        self.assertFalse(job.is_alive())
+        self.assertEqual(events[-1], ("failed", {"reason": "cancelled"}))
+        self.assertEqual([p.name for p in self.models_dir.iterdir()], ["ggml-small-q8_0.bin"])
 
     def test_a_wrong_file_is_never_kept(self):
         self.served["ggml-small-q8_0.bin"] = self.content[:-1] + b"x"
@@ -490,12 +524,12 @@ class Downloads(unittest.TestCase):
         tool.write_text(f"#!/bin/sh\n[ \"$3\" = q4_0 ] && cp \"$1\" \"$2\"\n")
         tool.chmod(0o755)
         events = self.download("small-q4_0", str(tool))
-        self.assertEqual([e["state"] for e in events][-2:], ["quantizing", "ready"])
-        self.assertEqual(sorted(p.name for p in self.models_dir.iterdir()), ["ggml-small-q4_0.bin"])
+        self.assertEqual([e["state"] for e in events if e["state"] != "progress"], ["quantizing", "ready"])
+        self.assertEqual({p.name for p in self.models_dir.iterdir()}, {"ggml-small-q4_0.bin", d.NANO[0]})
         tool.write_text("#!/bin/sh\nexit 1\n")
         (self.models_dir / "ggml-small-q4_0.bin").unlink()
         self.assertEqual(self.download("small-q4_0", str(tool))[-1], {"state": "failed", "reason": "quantize"})
-        self.assertEqual(list(self.models_dir.iterdir()), [])
+        self.assertEqual(list(self.models_dir.iterdir()), [self.models_dir / d.NANO[0]])
 
     def test_a_failed_rename_still_ends_the_download(self):
         # Something in the model's place: the verified file cannot go there.
@@ -606,6 +640,88 @@ def fake_engine(test):
 
 
 class Device(unittest.TestCase):
+    def test_bundled_profiles_route_by_spoken_language_and_output_script(self):
+        supported = set("ar de el en es fr it ja ko nl pl pt vi".split())
+        counts = collections.Counter()
+        for file in (HELPER.parent.parent / "languages").glob("*.json"):
+            profile = json.loads(file.read_text()).get("dictation")
+            if not profile:
+                continue
+            language = profile["language"]
+            target = d.Target(language=language, script=profile.get("script"), device="/models/whisper")
+            expected = language in supported or file.stem == "zh-cn-pinyin"
+            self.assertEqual(bool(target.nano), expected, file.name)
+            counts[expected] += 1
+        self.assertEqual(counts, {True: 31, False: 45})
+        self.assertIsNone(d.Target(language="zh", device="/models/whisper").nano)
+
+    def test_switching_engines_reaps_the_previous_process_and_keeps_script(self):
+        runner, model, log = fake_engine(self)
+        (runner.parent / "framekeyboard-cohere").symlink_to(runner)
+        nano = model.parent / d.NANO[0]
+        engine = d.Engine(str(runner))
+        self.addCleanup(engine.close)
+        def recognize(script, prompt):
+            target = d.Target(language="zh", script=script, device=str(model), engine=engine,
+                              device_prompt=prompt)
+            result = d.recognize(target, None, PCM, "different profile", d.Connection(), None)
+            self.assertEqual(result[0], "text")
+            return engine.process
+        old = recognize("Hans", "simplified")
+        self.assertEqual(engine.model, str(model))
+        nano.touch()
+        first = recognize("Hans", "simplified")
+        self.assertIsNotNone(old.poll())
+        self.assertEqual(engine.model, str(nano))
+        self.assertIs(first, recognize("Hans", "simplified"))
+        self.assertNotIn("different profile", log.read_text())
+        second = recognize("Hant", "traditional")
+        self.assertIsNotNone(first.poll())
+        self.assertEqual(engine.model, str(model))
+        self.assertIn("prompt traditional", log.read_text())
+        recognize("Hans", "simplified")
+        self.assertIsNotNone(second.poll())
+        self.assertEqual(engine.model, str(nano))
+
+    def test_nano_retry_only_for_recoverable_failure_or_empty_speech(self):
+        with tempfile.TemporaryDirectory() as directory:
+            engine = mock.Mock()
+            target = d.Target(device=str(Path(directory) / "whisper"), language="ja", engine=engine)
+            Path(target.nano).touch()
+            for result in [("text", ""), ("error", "device-failed"), ("error", "model-missing")]:
+                engine.reset_mock()
+                engine.recognize.side_effect = [result, ("text", "recovered")]
+                conn = d.Connection()
+                self.assertEqual(d.recognize(target, None, PCM, "hint", conn, None), ("text", "recovered"))
+                self.assertEqual(engine.recognize.call_args_list, [
+                    mock.call(target.nano, "ja", "", PCM, conn),
+                    mock.call(target.device, "ja", "hint", PCM, conn)])
+            engine.reset_mock()
+            self.assertEqual(d.recognize(target, None, zeros(1), "", d.Connection(), None),
+                             ("dropped", "empty"))
+            engine.recognize.assert_not_called()
+            for result, pcm in [(("text", "valid"), PCM),
+                                (("text", "[music]"), PCM), (("error", "timeout"), PCM),
+                                (("error", "cancelled"), PCM)]:
+                engine.reset_mock()
+                engine.recognize.side_effect = [result]
+                d.recognize(target, None, pcm, "hint", d.Connection(), None)
+                engine.recognize.assert_called_once()
+
+    def test_network_fallback_uses_the_same_local_router_only_for_final_phrases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            engine = mock.Mock()
+            engine.recognize.return_value = ("text", "local")
+            target = d.Target(server="127.0.0.1", device=str(Path(directory) / "whisper"),
+                              language="ja", engine=engine, fallback=True)
+            Path(target.nano).touch()
+            with mock.patch.object(d, "recognize_server", return_value=("error", "timeout")):
+                d.recognize(target, None, PCM, "", d.Connection(), None, fallback=False)
+                engine.recognize.assert_not_called()
+                result = d.recognize(target, None, PCM, "", d.Connection(), None)
+                self.assertEqual(result, ("device-text", "local"))
+                self.assertEqual(engine.recognize.call_args.args[0], target.nano)
+
     def test_engine_loads_once_and_unloads_when_idle(self):
         engine, model, log = fake_engine(self)
         e = d.Engine(str(engine))
@@ -1050,6 +1166,21 @@ class Helper(unittest.TestCase):
         self.assertEqual(self.server.requests, [])
         self.assertEqual(log.read_text().count("start"), 1)
         self.assertIn("prompt Before.\n", log.read_text())
+
+    def test_chinese_script_reaches_the_offline_worker(self):
+        engine, model, log = fake_engine(self)
+        (model.parent / d.NANO[0]).touch()
+        (engine.parent / "framekeyboard-cohere").symlink_to(engine)
+        for script, expected in [("Hans", d.NANO[0]), ("Hant", model.name)]:
+            helper = Process(self, TWO_PHRASES, engine=engine)
+            helper.send(op="configure", device=str(model), language="zh", script=script)
+            helper.send(op="capture", on=True)
+            helper.send(op="prompt", id=helper.receive("ready")["id"], text="")
+            self.assertEqual(helper.receive("text")["id"], 1)
+            self.assertIn("start " + str(model.parent / expected), log.read_text())
+            helper.send(op="cancel")
+            helper.receive("cancelled")
+        self.assertEqual(self.server.requests, [])
 
     def test_a_character_the_engine_cut_in_two_is_dropped(self):
         engine, model, log = fake_engine(self)

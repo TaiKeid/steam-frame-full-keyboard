@@ -10,6 +10,7 @@
       "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug",
                          "FRAMEKEYBOARD_EXECUTORCH_DIR": "$env{FRAMEKEYBOARD_EXECUTORCH_HOST}",
                          "FRAMEKEYBOARD_WHISPER_DIR": "$env{FRAMEKEYBOARD_WHISPER_HOST}",
+                         "FRAMEKEYBOARD_COHERE_DIR": "$env{FRAMEKEYBOARD_COHERE_HOST}",
                          "FRAMEKEYBOARD_MOZC_SERVER": "$env{FRAMEKEYBOARD_MOZC_HOST}"}
     },
     {
@@ -35,6 +36,7 @@
                          "FRAMEKEYBOARD_VR": "OFF",
                          "FRAMEKEYBOARD_VERIFY_EXECUTORCH": "ON",
                          "FRAMEKEYBOARD_WHISPER_DIR": "$env{FRAMEKEYBOARD_WHISPER_HOST}",
+                         "FRAMEKEYBOARD_COHERE_DIR": "$env{FRAMEKEYBOARD_COHERE_HOST}",
                          "BUILD_TESTING": "OFF",
                          "FRAMEKEYBOARD_EXECUTORCH_DIR": "$env{FRAMEKEYBOARD_EXECUTORCH_HOST}",
                          "FRAMEKEYBOARD_MOZC_SERVER": "$env{FRAMEKEYBOARD_MOZC_HOST}"}
@@ -48,6 +50,7 @@
       "cacheVariables": {"CMAKE_BUILD_TYPE": "RelWithDebInfo",
                          "FRAMEKEYBOARD_EXECUTORCH_DIR": "$env{FRAMEKEYBOARD_EXECUTORCH_FRAME}",
                          "FRAMEKEYBOARD_WHISPER_DIR": "$env{FRAMEKEYBOARD_WHISPER_FRAME}",
+                         "FRAMEKEYBOARD_COHERE_DIR": "$env{FRAMEKEYBOARD_COHERE_FRAME}",
                          "FRAMEKEYBOARD_MOZC_SERVER": "$env{FRAMEKEYBOARD_MOZC_FRAME}"}
     },
     {

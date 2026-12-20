@@ -279,9 +279,9 @@
         "popup.dictation-active.confirm": "Proceed",
         "popup.dictation-active.title": "Dictation is active",
         "popup.download-model.body":
-            "Whisper small, {download} MB from Hugging Face, for dictation on the device.",
+            "{models}, {download} MB from Hugging Face, for dictation on the device.",
         "popup.download-model.body-kept":
-            "Whisper small, {download} MB from Hugging Face, made into a {kept} MB 4-bit model on the device.",
+            "{models} · Hugging Face · {download} MB → {kept} MB",
         "popup.download-model.confirm": "Download",
         "popup.download-model.title": "Download the speech model?",
         "popup.save-languages.body": "You changed your languages. Do you want to save or discard them?",

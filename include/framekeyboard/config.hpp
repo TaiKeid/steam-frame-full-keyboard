@@ -94,6 +94,7 @@ struct Language {
     std::map<std::string, std::string> swipe_replace;
     // Whisper language code for dictation; empty means the profile has no dictation.
     std::string dictation_language;
+    std::string dictation_script; // Hans or Hant for Mandarin. Unspecified keeps Whisper.
     // Text put before each phrase's context in Whisper's prompt, to fix the
     // script or punctuation style (docs/dictation.md, Script prompts).
     std::string dictation_prompt;
@@ -237,12 +238,12 @@ bool valid_haptic_effect(const std::string& effect);
 bool valid_haptic_volume(int volume);
 bool valid_key_flick_distance(double distance);
 // The on-device models (docs/dictation.md, On-device recognition): whether a
-// name is one, the file it is used from, and its download size in MB.
+// name is one, the file it is used from, and its download size in bytes.
 bool valid_device_model(const std::string& model);
 std::string device_model_file(const std::string& model);
-int device_model_megabytes(const std::string& model);
+int device_model_bytes(const std::string& model);
 // The size kept once downloaded: smaller for 4-bit, which is made from f16.
-int device_model_kept_megabytes(const std::string& model);
+int device_model_kept_bytes(const std::string& model);
 // Whether a valid server address is on the user's own network: private and
 // link-local IPv4 and IPv6, loopback, Tailscale's 100.64.0.0/10 and ts.net
 // names, single-label names and the local suffixes. Others get a warning,

@@ -329,6 +329,7 @@ The picker is a second view of the same panel. `emoji_layout()` derives its keys
 | Dictation Send | `src/dictation_send.cpp` cuts the text into deliveries; App sends them one at a time through `OutputController` |
 | Clipboard writer | `src/clipboard.cpp`: owns the X clipboard on every display and sets a nested Wayland desktop's clipboard through data-control (the standard ext protocol, or wlroots' older one), for paste Send and the Desktop's Unicode paste, on its own thread; reports the desktop's own clipboard apart, since its applications paste only from that; never reads either |
 | Dictation helper and its client | `dictation/dictation_helper.py`, `src/dictation.cpp`, `include/framekeyboard/dictation.hpp`; protocol in [dictation](dictation.md#helper-protocol) |
+| Offline recognizers | `src/dictation_engine.cpp` runs the shared pipe protocol. `src/cohere_engine.cpp` and `src/whisper_engine.cpp` each link their own static inference runtime. |
 | Preview and command-line entry | `src/preview.cpp`, `src/main.cpp` |
 | Desktop simulator | `src/simulator/`: `App` typing into a text field of its own in an SDL window, the `framekeyboard-simulator` target, linked with the keyboard's core and without OpenVR or Vulkan; see [simulator](simulator.md) |
 | Installer | `src/installer/`: window, screens and wizard `installer.cpp`; real tasks `system_backend.cpp`, `--simulate` `simulated_backend.cpp`; see [installer](installer.md) |

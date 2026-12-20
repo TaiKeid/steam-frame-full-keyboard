@@ -56,6 +56,7 @@
   },
   "dictation": {
     "language": "zh",
+    "script": "Hans",
     "prompt": "好的，没问题。"
   }
 }

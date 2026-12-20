@@ -525,6 +525,12 @@ Language parse_language(const std::string& json) {
                          [](char c) { return c >= 'a' && c <= 'z'; })) {
             throw std::runtime_error("dictation language must be a Whisper language code");
         }
+        l.dictation_script = text(dictation, "script", "", true);
+        if (!l.dictation_script.empty() &&
+            (l.dictation_language != "zh" ||
+             (l.dictation_script != "Hans" && l.dictation_script != "Hant"))) {
+            throw std::runtime_error("dictation script must be Hans or Hant for zh");
+        }
         // The prompt shares Whisper's 200 code points with the editor's context.
         l.dictation_prompt = text(dictation, "prompt", "", true);
         if (!g_utf8_validate(l.dictation_prompt.c_str(), static_cast<gssize>(l.dictation_prompt.size()),
@@ -620,15 +626,15 @@ Profiles load_profiles(const fs::path& data_dir, const fs::path& user_dir, const
 }
 namespace {
 // The on-device models, as the helper names them (dictation_helper.py, MODELS):
-// the file used and the download size in MB. 4-bit downloads the f16 file.
+// the file used and the download size in bytes.
 // The 4-bit model downloads the 488 MB f16 file and is made on the device.
 struct DeviceModel {
     const char *name, *file;
-    int megabytes, kept_megabytes;
+    int bytes, kept_bytes;
 };
-constexpr DeviceModel device_models[]{{"small-q8_0", "ggml-small-q8_0.bin", 264, 264},
-                                      {"small-q5_1", "ggml-small-q5_1.bin", 190, 190},
-                                      {"small-q4_0", "ggml-small-q4_0.bin", 488, 145}};
+constexpr DeviceModel device_models[]{{"small-q8_0", "ggml-small-q8_0.bin", 264464607, 264464607},
+                                      {"small-q5_1", "ggml-small-q5_1.bin", 190085487, 190085487},
+                                      {"small-q4_0", "ggml-small-q4_0.bin", 487601967, 145000000}};
 const DeviceModel* device_model(const std::string& model) {
     for (const auto& entry : device_models) {
         if (model == entry.name) {
@@ -645,13 +651,13 @@ std::string device_model_file(const std::string& model) {
     const auto* entry = device_model(model);
     return entry ? entry->file : "";
 }
-int device_model_megabytes(const std::string& model) {
+int device_model_bytes(const std::string& model) {
     const auto* entry = device_model(model);
-    return entry ? entry->megabytes : 0;
+    return entry ? entry->bytes : 0;
 }
-int device_model_kept_megabytes(const std::string& model) {
+int device_model_kept_bytes(const std::string& model) {
     const auto* entry = device_model(model);
-    return entry ? entry->kept_megabytes : 0;
+    return entry ? entry->kept_bytes : 0;
 }
 bool valid_background_surface(const std::string& surface) {
     return surface == "visible" || surface == "semi-transparent" || surface == "invisible" ||

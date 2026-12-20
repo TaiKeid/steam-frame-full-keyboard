@@ -172,8 +172,8 @@ Full Keyboard 专为 **设备端体验** 而设计：Frame 仪表板、Steam 自
 
 在“设置”→ **语音输入**（Dictation）中选择一种模式，然后 **应用并保存**：
 
-- **本机**（On device）为默认选项，使用一个小型多语言 Whisper 模型在 Steam Frame 上识别语音，该模型在您确认后下载一次（264 MB）。英语和西班牙语的准确度最高；其他语言也可使用，但准确度较低。
-- **自建服务器**（Self-hosted）将语音发送到您在网络中的电脑上运行的 Whisper 服务器，在所有语言中都更快、更准确。[语音服务器设置](docs/speech-server.md) 介绍了 Linux、macOS 和 Windows 的设置；其中只有 Linux 和 macOS 的步骤经过验证。**测试**（Test）用于检查连接，**回退到本机识别**（Fall back to on device）会在无法连接服务器时改用头显识别。
+- **本机**（On device）是默认选项。日语、简体中文等支持的语言使用 Cohere Transcribe 2.0 Nano，繁体中文及其他不支持的语言使用 Whisper small。一次下载即可安装两个模型（共 588 MB）。如果已安装 Whisper，点击同一按钮只会下载 Nano（323 MB）。
+- **自建服务器**（Self-hosted）将语音发送到您在网络中的电脑上运行的 Whisper 服务器。[语音服务器设置](docs/speech-server.md) 介绍了 Linux、macOS 和 Windows 的设置；其中只有 Linux 和 macOS 的步骤经过验证。**测试**（Test）用于检查连接，**回退到本机识别**（Fall back to on device）会在无法连接服务器时改用头显识别。
 - **关闭**（Off）会隐藏麦克风键。
 
 除日语 JIS 外，语音输入适用于所有自带语言。麦克风键上的小图标显示语音在何处识别：头显图标表示本机识别，电脑图标表示您的服务器。开始录音时手柄会轻响一下，停止时会振动一次。
@@ -190,7 +190,7 @@ Full Keyboard 专为 **设备端体验** 而设计：Frame 仪表板、Steam 自
 
 ## 工作原理
 
-键盘是一个原生 C++20 应用。Cairo/Pango 绘制按键，Vulkan/OpenVR 显示面板，libei 将原生控制发送到 Frame 本地的 Gamescope 合成器。一个经过功能检查的 Gamescope 文本输入协议负责发送按所选布局解析出的字符，包括日语、中文和韩语的组字。开启串流支持后，发给 Steam 从 PC 串流的游戏的按键和文字会通过一个私有套接字，送到 Steam 串流客户端加载的一个小型库。它不运行浏览器。它只在以下情况下联网：每隔几小时检查更新并在您要求时安装更新、下载一次本机语音模型，以及连接您设置的语音服务器。
+键盘是一个原生 C++20 应用。Cairo/Pango 绘制按键，Vulkan/OpenVR 显示面板，libei 将原生控制发送到 Frame 本地的 Gamescope 合成器。一个经过功能检查的 Gamescope 文本输入协议负责发送按所选布局解析出的字符，包括日语、中文和韩语的组字。开启串流支持后，发给 Steam 从 PC 串流的游戏的按键和文字会通过一个私有套接字，送到 Steam 串流客户端加载的一个小型库。它不运行浏览器。它只在以下情况下联网：每隔几小时检查更新并在您要求时安装更新、下载本机语音识别模型，以及连接您设置的语音服务器。
 
 剪切、复制和粘贴只发送快捷键；应用从不读取剪贴板内容。只有当语音输入的 **发送** 或“输入”→ **KDE 桌面 Unicode**（KDE Desktop Unicode）设为 **粘贴** 时，它才会写入剪贴板，然后用 Ctrl+V 或终端自己的粘贴键粘贴；向 Moonlight 输入 ASCII 以外的字符时也会写入，由 Moonlight 在 PC 上粘贴。它不记录输入的文本，也不保存组字历史，只有日语[学习](docs/japanese.md#learning)、[中文学习](docs/languages.md#chinese-engines)和[输入建议](docs/configuration.md#typing-suggestions)保留的内容除外；表情面板会在本地保存您的“最近使用”和收藏表情，“清除”会清空“最近使用”。位置和配置偏好都保存在本地。
 

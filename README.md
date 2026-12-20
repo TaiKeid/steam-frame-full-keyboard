@@ -172,8 +172,8 @@ Use a new profile `id` to add a choice, or the same `id` to override a bundled o
 
 Choose a mode in Settings → **Dictation**, then **Apply and save**:
 
-- **On device**, the default, recognizes speech on the Steam Frame with a small multilingual Whisper model, downloaded once (264 MB) after you confirm. English and Spanish are the most accurate; other languages work with lower accuracy.
-- **Self-hosted** sends speech to a Whisper server you run on a computer on your network, which is faster and more accurate in every language. [Speech server setup](docs/speech-server.md) covers Linux, macOS and Windows; only the Linux and macOS steps have been verified. **Test** checks the connection, and **Fall back to on device** uses the headset when the server cannot be reached.
+- **On device**, the default, uses Cohere Transcribe 2.0 Nano for supported languages, including Japanese and Simplified Chinese. Traditional Chinese and other unsupported languages use Whisper small. One download installs both models (588 MB). If you already have Whisper, the same button adds Nano (323 MB).
+- **Self-hosted** sends speech to a Whisper server you run on a computer on your network. [Speech server setup](docs/speech-server.md) covers Linux, macOS and Windows; only the Linux and macOS steps have been verified. **Test** checks the connection, and **Fall back to on device** uses the headset when the server cannot be reached.
 - **Off** hides the mic key.
 
 Dictation works in every bundled language except Japanese JIS. A small icon on the mic key shows where speech is recognized: a headset for on device, a computer for your server. The controller ticks when listening starts and pulses when it stops.
@@ -190,7 +190,7 @@ See [dictation](docs/dictation.md) for the details.
 
 ## How it works
 
-The keyboard is a native C++20 app. Cairo/Pango draw the keys, Vulkan/OpenVR display the panel, and libei sends native controls to the Frame's local Gamescope compositor. A feature-checked Gamescope text-input protocol sends characters resolved from the selected layout, including Japanese, Chinese and Korean composition. With Streaming support, keys and text for a game Steam streams from a PC go over a private socket to a small library that Steam's streaming client loads. It does not run a browser. It goes online only to check for updates every few hours and install one when you ask, to download the on-device speech model once, and to reach a speech server you set up.
+The keyboard is a native C++20 app. Cairo/Pango draw the keys, Vulkan/OpenVR display the panel, and libei sends native controls to the Frame's local Gamescope compositor. A feature-checked Gamescope text-input protocol sends characters resolved from the selected layout, including Japanese, Chinese and Korean composition. With Streaming support, keys and text for a game Steam streams from a PC go over a private socket to a small library that Steam's streaming client loads. It does not run a browser. It goes online only to check for updates every few hours and install one when you ask, to download the on-device speech models, and to reach a speech server you set up.
 
 Cut, Copy and Paste send shortcuts; the app never reads clipboard contents. It writes to the clipboard only when dictation's **Send** or Typing → **KDE Desktop Unicode** is set to **Paste**, and then pastes with Ctrl+V, or a terminal's own paste key, and when it types characters beyond ASCII into Moonlight, which pastes them on the PC. It does not log typed text or save composition history, apart from what Japanese [learning](docs/japanese.md#learning), [Chinese learning](docs/languages.md#chinese-engines) and [typing suggestions](docs/configuration.md#typing-suggestions) keep; the emoji picker keeps your Recent and Favorites emoji locally, and Clear empties Recent. Placement and profile preferences are stored locally.
 

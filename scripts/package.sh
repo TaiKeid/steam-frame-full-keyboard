@@ -47,14 +47,14 @@ if [[ -f $swipe_engine ]]; then
 else
     echo 'Packaging without the swipe engine: swipe typing will stay disabled.' >&2
 fi
-# On-device dictation is the default, so a release must carry its engine.
-for engine in framekeyboard-whisper whisper-quantize; do
+# On-device dictation is the default. Both CPU runners must ship together.
+for engine in framekeyboard-cohere framekeyboard-whisper whisper-quantize; do
     if [[ ! -f $package_dir/lib/framekeyboard/$engine ]]; then
-        echo "Missing $engine: set FRAMEKEYBOARD_WHISPER_FRAME (docs/building.md)." >&2
+        echo "Missing $engine: set FRAMEKEYBOARD_COHERE_FRAME and FRAMEKEYBOARD_WHISPER_FRAME (docs/building.md)." >&2
         exit 1
     fi
     python3 tools/check_release_binary.py "$package_dir/lib/framekeyboard/$engine" \
-        "$project_dir" "$FRAMEKEYBOARD_SYSROOT" "$FRAMEKEYBOARD_WHISPER_FRAME"
+        "$project_dir" "$FRAMEKEYBOARD_SYSROOT" "$FRAMEKEYBOARD_WHISPER_FRAME" "$FRAMEKEYBOARD_COHERE_FRAME"
 done
 # Japanese converts with Mozc's server; a release without it falls back to
 # Anthy for good (docs/japanese.md, Mozc).

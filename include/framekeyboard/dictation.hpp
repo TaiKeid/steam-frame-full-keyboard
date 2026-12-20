@@ -55,6 +55,7 @@ class Dictation {
         // server and `fallback`, for phrases the server could not take.
         std::string device{};
         bool fallback{};
+        std::string script{}, device_prompt{}; // Snapshot the profile for queued local recognition.
     };
     // `helper` and `arguments` exist for tests; empty uses the installed helper.
     explicit Dictation(std::filesystem::path key_file, std::filesystem::path helper = {},
@@ -83,7 +84,7 @@ class Dictation {
     // Tests `target`, such as an address not yet applied, without changing
     // the one phrases still waiting are recognized with.
     bool test(const Target& target);
-    // Fetches an on-device model (`small-q8_0`, `small-q5_1` or `small-q4_0`)
+    // Fetches missing Nano and Whisper files (`small-q8_0`, `small-q5_1` or `small-q4_0`)
     // into `directory`; progress arrives as Download events.
     bool download(const std::string& model, const std::filesystem::path& directory);
     bool cancel_download();

@@ -973,13 +973,12 @@ void App::update_settings_ui() {
                            ? tr("setting.model-action.preparing")
                            : tr("setting.model-action.downloaded",
                                 {{"percent", static_cast<long long>(model_download_share() * 100)}});
-        } else if (model_ready(model)) {
+        } else if (const auto sizes = model_sizes(model); sizes.download == 0) {
             row.value = tr("button.model-delete");
             row.note = tr("setting.model-action.ready");
         } else {
             // 4-bit downloads more than it keeps, which a lone size makes look odd.
-            const long long download = device_model_megabytes(model),
-                            kept = device_model_kept_megabytes(model);
+            const auto download = sizes.download, kept = sizes.kept;
             row.note = download == kept ? tr("setting.model-action.size", {{"download", download}})
                                         : tr("setting.model-action.size-kept",
                                              {{"download", download}, {"kept", kept}});
@@ -1739,13 +1738,13 @@ PanelView App::build_view(bool picker) const {
                                            tr("popup.dictation-active.body")};
     } else if (settings_open_ && confirm_ != Confirm::None) {
         const auto& model = pending_dictation_device_model_;
-        const long long download = device_model_megabytes(model),
-                        kept = device_model_kept_megabytes(model);
+        const auto [download, kept, names] = model_sizes(model);
         v.confirm = PanelView::ConfirmView{
             confirm_popup_bounds, tr("popup.download-model.title"),
             download == kept
-                ? tr("popup.download-model.body", {{"download", download}})
-                : tr("popup.download-model.body-kept", {{"download", download}, {"kept", kept}})};
+                ? tr("popup.download-model.body", {{"models", names}, {"download", download}})
+                : tr("popup.download-model.body-kept",
+                     {{"models", names}, {"download", download}, {"kept", kept}})};
     }
     if (settings_open_ && address_) {
         PanelView::AddressView popup;
@@ -6555,7 +6554,7 @@ void App::action(const ControlAction& command) {
         hovered_.clear();
         if (download_) {
             dictation().cancel_download();
-        } else if (model_ready(pending_dictation_device_model_)) {
+        } else if (model_sizes(pending_dictation_device_model_).download == 0) {
             delete_model(pending_dictation_device_model_);
             update_settings_ui();
         } else {
@@ -9900,6 +9899,8 @@ bool App::start_capture() {
     const auto& language = profiles_.languages.at(settings_.active.language);
     Dictation::Target target;
     target.language = language.dictation_language;
+    target.script = language.dictation_script;
+    target.device_prompt = language.dictation_prompt;
     if (settings_.dictation == "device") {
         target.device = model_path(settings_.dictation_device_model).string();
     } else {
@@ -10681,6 +10682,7 @@ void App::dictation_event(const Dictation::Event& event, double now) {
             break;
         }
         if (event.text == "progress") {
+            download_->quantizing = false;
             download_->done = event.done;
             download_->total = event.total;
         } else if (event.text == "quantizing") {
@@ -10894,8 +10896,26 @@ bool App::model_ready(const std::string& model) const {
     return valid_device_model(model) && fs::is_regular_file(model_path(model), error);
 }
 
+namespace {
+// Match the helper's pinned Nano file. Only Settings needs to check this
+// second file. The mic remains available with just Whisper.
+constexpr auto nano_file = "cohere-transcribe-456M-v2.0-Q5_K.gguf";
+constexpr int nano_bytes = 323258208;
+} // namespace
+
+App::ModelSizes App::model_sizes(const std::string& model) const {
+    std::error_code error;
+    const bool whisper = model_ready(model);
+    const int nano = fs::is_regular_file(models_dir_ / nano_file, error) ? 0 : nano_bytes;
+    const auto mb = [](int bytes) { return (bytes + 500000) / 1000000; };
+    return {mb(nano + (whisper ? 0 : device_model_bytes(model))),
+            mb(nano + (whisper ? 0 : device_model_kept_bytes(model))),
+            nano ? (whisper ? "Cohere Nano" : "Cohere Nano + Whisper small") : "Whisper small"};
+}
+
 void App::start_download(const std::string& model) {
-    if (download_ || !valid_device_model(model) || model_ready(model)) {
+    const auto size = model_sizes(model).download;
+    if (download_ || !valid_device_model(model) || size == 0) {
         return;
     }
     pause_capture();
@@ -10904,8 +10924,7 @@ void App::start_download(const std::string& model) {
         dirty = true;
         return;
     }
-    download_ =
-        ModelDownload{model, 0, static_cast<std::uint64_t>(device_model_megabytes(model)) * 1000000};
+    download_ = ModelDownload{model, 0, static_cast<std::uint64_t>(size) * 1000000};
     std::cout << "Model download started (" << model << ").\n" << std::flush;
     dirty = true;
 }
@@ -10914,6 +10933,7 @@ void App::delete_model(const std::string& model) {
     pause_capture(); // It may be the model in use.
     std::error_code error;
     fs::remove(model_path(model), error);
+    fs::remove(models_dir_ / nano_file, error);
     std::cout << "Model deleted (" << model << ").\n" << std::flush;
     dirty = true;
 }
