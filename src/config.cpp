@@ -634,7 +634,7 @@ struct DeviceModel {
 };
 constexpr DeviceModel device_models[]{{"small-q8_0", "ggml-small-q8_0.bin", 264464607, 264464607},
                                       {"small-q5_1", "ggml-small-q5_1.bin", 190085487, 190085487},
-                                      {"small-q4_0", "ggml-small-q4_0.bin", 487601967, 145000000}};
+                                      {"small-q4_0", "ggml-small-q4_0.bin", 487601967, 145458015}};
 const DeviceModel* device_model(const std::string& model) {
     for (const auto& entry : device_models) {
         if (model == entry.name) {

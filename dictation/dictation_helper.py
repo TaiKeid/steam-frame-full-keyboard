@@ -89,6 +89,8 @@ MODELS = {
     "small-q4_0": ("ggml-small.bin", 487601967,
                    "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"),
 }
+# Size produced by the pinned whisper-quantize from the pinned f16 input.
+Q4_BYTES = 145458015
 NANO_REVISION = "4155e4a616703c5ca9c62e75b3fb73c12abaaecf"
 NANO = ("cohere-transcribe-456M-v2.0-Q5_K.gguf", 323258208,
         "3d302912d2d61db4de9af715f36223272f968001694c5151c7d618ad4929614f")
@@ -537,7 +539,7 @@ class Engine:
                 return "error", "cancelled"
             if connection.device_time_left() <= 0:
                 return "error", "timeout"
-            if not os.path.isfile(model):
+            if not model_installed(model):
                 return "error", "model-missing"
             nano = os.path.basename(model) == NANO[0]
             if nano and (time.monotonic() < self.nano_retry_at or not self.nano_available()):
@@ -669,6 +671,23 @@ def model_file(name):
     return "ggml-small-q4_0.bin" if name == "small-q4_0" else MODELS[name][0]
 
 
+def model_installed(path):
+    """Check published output sizes, including the converted 4-bit file."""
+    filename = os.path.basename(path)
+    try:
+        info = os.stat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        return False
+    if filename == NANO[0]:
+        return info.st_size == NANO[1]
+    for name, (_, size, _) in MODELS.items():
+        if filename == model_file(name):
+            return info.st_size == (Q4_BYTES if name == "small-q4_0" else size)
+    return True  # custom engine paths outside the built-in catalog
+
+
 def model_host(host):
     # Hugging Face redirects downloads to its CDN; content is checked by hash.
     return bool(host) and (host == MODEL_HOST or host.endswith("." + MODEL_HOST) or host.endswith(".hf.co"))
@@ -716,7 +735,7 @@ class Download(threading.Thread):
                 files.append((NANO, NANO[0],
                               f"/sakasegawa/cohere-transcribe-2.0-nano-GGUF/resolve/{NANO_REVISION}"))
             missing = [(spec, base) for spec, output, base in files
-                       if not os.path.isfile(os.path.join(self.directory, output))]
+                       if not model_installed(os.path.join(self.directory, output))]
             total = sum(spec[1] for spec, _ in missing)
             offset = 0
             for spec, base in missing:
@@ -831,7 +850,7 @@ class Download(threading.Thread):
                 self.converter = None
             if self.cancelled:
                 raise Failure("cancelled")
-            if code != 0:
+            if code != 0 or os.path.getsize(output + ".part") != Q4_BYTES:
                 raise Failure("quantize")
             os.replace(output + ".part", output)
         except OSError:
@@ -854,7 +873,7 @@ def recognize_device(target, pcm, prompt, connection):
     if not any(pcm):
         return "dropped", "empty"
     connection.device_time_left()
-    if target.nano and os.path.isfile(target.nano):
+    if target.nano and model_installed(target.nano):
         # Nano has no text prompt. Keep the context for a possible Whisper
         # pass, within the same cancellable job and overall phrase deadline.
         kind, value = target.engine.recognize(target.nano, target.language, "", pcm, connection)

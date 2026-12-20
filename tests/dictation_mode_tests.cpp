@@ -423,8 +423,8 @@ while True:
                 time.sleep(.01)
         time.sleep(0.5)
         os.makedirs(message["directory"], exist_ok=True)
-        open(os.path.join(message["directory"], "ggml-small-q8_0.bin"), "wb").write(b"model")
-        open(os.path.join(message["directory"], "cohere-transcribe-456M-v2.0-Q5_K.gguf"), "wb").write(b"nano")
+        open(os.path.join(message["directory"], "ggml-small-q8_0.bin"), "wb").truncate(264464607)
+        open(os.path.join(message["directory"], "cohere-transcribe-456M-v2.0-Q5_K.gguf"), "wb").truncate(323258208)
         send(op="download", state="ready")
         continue
     if scenario == "silent":
@@ -2805,6 +2805,11 @@ std::string configures(const fs::path& directory) {
 
 // On-device dictation: the model download after confirmation, progress on
 // the mic key, the device target, Delete, the fallback and its mark.
+void installed_model(const fs::path& file) {
+    std::ofstream(file).close();
+    fs::resize_file(file, file.extension() == ".gguf" ? 323258208 : 264464607);
+}
+
 void partial_model_test() {
     TemporaryDirectory directory;
     Options options;
@@ -2816,8 +2821,17 @@ void partial_model_test() {
     write_config(directory.path, R"(,"dictation":"device")");
     fs::create_directories(options.models_dir);
     std::ofstream(options.models_dir / "ggml-small-q5_1.bin") << "other";
+    {
+        std::ofstream(options.models_dir / "ggml-small-q8_0.bin") << "short";
+        std::ofstream(options.models_dir / "cohere-transcribe-456M-v2.0-Q5_K.gguf").close();
+        Sink sink;
+        App app(options, sink);
+        open_settings(app);
+        require(!app.dictation_model_ready() && field_label(app, "588 MB"),
+                "truncated files must be repaired before use");
+    }
     for (const auto* file : {"ggml-small-q8_0.bin", "cohere-transcribe-456M-v2.0-Q5_K.gguf"}) {
-        std::ofstream(options.models_dir / file) << "installed";
+        installed_model(options.models_dir / file);
         Sink sink;
         App app(options, sink);
         open_settings(app);
@@ -2979,7 +2993,7 @@ void fallback_tests() {
     write_config(directory.path,
                  R"(,"dictation":"server","dictation_server":"127.0.0.1","developer_options":true)");
     fs::create_directories(directory.path / "models");
-    std::ofstream(directory.path / "models/ggml-small-q8_0.bin") << "model";
+    installed_model(directory.path / "models/ggml-small-q8_0.bin");
     {
         // From On device, as a fresh install has it: choose Self-hosted,
         // turn the fallback on and Apply.
@@ -3014,7 +3028,7 @@ void fallback_tests() {
             "the fallback shows the model row, and development builds its format");
     click(app, "device-model");
     click(app, "choose:device-model:small-q4_0");
-    require(field_label(app, "811 → 468 MB"), "4-bit shows what it downloads and what it keeps");
+    require(field_label(app, "811 → 469 MB"), "4-bit shows what it downloads and what it keeps");
     click(app, "device-model");
     click(app, "choose:device-model:small-q8_0");
     require(field_label(app, "323 MB"), "an upgrade offers only Nano");
@@ -3159,7 +3173,7 @@ void hosted_download_tests() {
         use_fake_helper(options, directory.path, mode);
         write_config(directory.path, R"(,"dictation":"device")");
         fs::create_directories(options.models_dir);
-        std::ofstream(options.models_dir / "ggml-small-q8_0.bin") << "model";
+        installed_model(options.models_dir / "ggml-small-q8_0.bin");
         Sink sink;
         App app(options, sink);
         open_settings(app);
@@ -3216,7 +3230,7 @@ void send_wait_tests() {
     options.input = InputBackend::Ei;
     options.start_enabled = true;
     fs::create_directories(directory.path / "models");
-    std::ofstream(directory.path / "models/ggml-small-q8_0.bin") << "model";
+    installed_model(directory.path / "models/ggml-small-q8_0.bin");
     write_config(directory.path, R"(,"dictation":"device")");
     use_fake_helper(options, directory.path, "noanswer");
     Sink sink;
@@ -3836,7 +3850,7 @@ void hosted_capture_changes() {
         options.start_enabled = true;
         options.hosted_fd = 99;
         fs::create_directories(options.models_dir);
-        std::ofstream(options.models_dir / "ggml-small-q8_0.bin") << "model";
+        installed_model(options.models_dir / "ggml-small-q8_0.bin");
         use_fake_helper(options, directory.path, "silent");
         write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")" +
                                          std::string(direct ? R"(,"dictation_direct":true)" : ""));

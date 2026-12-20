@@ -462,6 +462,8 @@ class Downloads(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         digest = hashlib.sha256(self.content).hexdigest()
+        self.addCleanup(setattr, d, "Q4_BYTES", d.Q4_BYTES)
+        d.Q4_BYTES = len(self.content)
         self.models = dict(d.MODELS)
         d.MODELS["small-q8_0"] = ("ggml-small-q8_0.bin", len(self.content), digest)
         d.MODELS["small-q4_0"] = ("ggml-small.bin", len(self.content), digest)
@@ -492,6 +494,21 @@ class Downloads(unittest.TestCase):
         self.assertEqual((self.models_dir / d.NANO[0]).read_bytes(), self.nano)
         self.assertEqual({p.name for p in self.models_dir.iterdir()}, {"ggml-small-q8_0.bin", d.NANO[0]})
         self.assertEqual(self.download("small-q8_0"), [{"state": "ready"}])
+
+    def test_repair_only_the_invalid_component(self):
+        self.models_dir.mkdir()
+        whisper = self.models_dir / d.model_file("small-q8_0")
+        nano = self.models_dir / d.NANO[0]
+        whisper.write_bytes(b"short")
+        nano.touch()
+        self.assertEqual(self.download("small-q8_0")[-1], {"state": "ready"})
+        self.assertEqual(whisper.read_bytes(), self.content)
+        self.assertEqual(nano.read_bytes(), self.nano)
+        for path, data in [(whisper, self.content), (nano, self.nano)]:
+            path.write_bytes(b"short")
+            events = self.download("small-q8_0")
+            self.assertEqual(events[-2]["total"], len(data))
+            self.assertEqual(path.read_bytes(), data)
 
     def test_nano_failure_and_retry_reuse_whisper(self):
         self.served[d.NANO[0]] = self.nano[:-1] + b"x"
@@ -647,6 +664,11 @@ while True:
 '''
 
 
+def sparse_file(path, size):
+    with open(path, "wb") as file:
+        file.truncate(size)
+
+
 def fake_engine(test):
     directory = Path(tempfile.mkdtemp())
     test.addCleanup(shutil.rmtree, directory, True)
@@ -655,7 +677,7 @@ def fake_engine(test):
     wrapper.write_text(f"#!/bin/sh\nexec {sys.executable} -I {directory / 'engine.py'} \"$@\"\n")
     wrapper.chmod(0o755)
     model = directory / "ggml-small-q8_0.bin"
-    model.write_bytes(b"model")
+    sparse_file(model, d.MODELS["small-q8_0"][1])
     log = directory / "engine.log"
     os.environ["FK_ENGINE_LOG"] = str(log)
     return wrapper, model, log
@@ -667,7 +689,7 @@ class Device(unittest.TestCase):
         engine = d.Engine(str(runner))
         self.addCleanup(engine.close)
         target = d.Target(device=str(model), language="ja", engine=engine)
-        Path(target.nano).touch()
+        sparse_file(target.nano, d.NANO[1])
         def phrase():
             self.assertEqual(d.recognize_device(target, PCM, "", d.Connection())[0], "text")
             return engine.process
@@ -712,7 +734,7 @@ class Device(unittest.TestCase):
             return engine.process
         old = recognize("Hans", "simplified")
         self.assertEqual(engine.model, str(model))
-        nano.touch()
+        sparse_file(nano, d.NANO[1])
         first = recognize("Hans", "simplified")
         self.assertIsNotNone(old.poll())
         self.assertEqual(engine.model, str(nano))
@@ -732,7 +754,7 @@ class Device(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             engine = mock.Mock()
             target = d.Target(device=str(Path(directory) / "whisper"), language="ja", engine=engine)
-            Path(target.nano).touch()
+            sparse_file(target.nano, d.NANO[1])
             for result in [("text", ""), ("error", "device-failed"), ("error", "model-missing")]:
                 engine.reset_mock()
                 engine.recognize.side_effect = [result, ("text", "recovered")]
@@ -759,7 +781,7 @@ class Device(unittest.TestCase):
             engine.recognize.return_value = ("text", "local")
             target = d.Target(server="127.0.0.1", device=str(Path(directory) / "whisper"),
                               language="ja", engine=engine, fallback=True)
-            Path(target.nano).touch()
+            sparse_file(target.nano, d.NANO[1])
             with mock.patch.object(d, "recognize_server", return_value=("error", "timeout")):
                 d.recognize(target, None, PCM, "", d.Connection(), None, fallback=False)
                 engine.recognize.assert_not_called()
@@ -793,7 +815,7 @@ class Device(unittest.TestCase):
         engine = d.Engine(str(runner))
         self.addCleanup(engine.close)
         target = d.Target(device=str(model), language="ja", engine=engine)
-        Path(target.nano).touch()
+        sparse_file(target.nano, d.NANO[1])
         nano = Path(engine.nano_path)
         nano.write_text("#!/bin/sh\nexec sleep 10\n")
         nano.chmod(0o755)
@@ -805,7 +827,7 @@ class Device(unittest.TestCase):
     def test_nano_and_whisper_share_one_deadline(self):
         with tempfile.TemporaryDirectory() as directory:
             target = d.Target(device=directory + "/model", language="en", engine=mock.Mock())
-            Path(target.nano).touch()
+            sparse_file(target.nano, d.NANO[1])
             target.engine.recognize.return_value = ("text", "")
             with mock.patch.object(d.time, "monotonic", side_effect=[0, d.DEVICE_TIMEOUT + 1]):
                 self.assertEqual(d.recognize_device(target, PCM, "", d.Connection()), ("error", "timeout"))
@@ -1249,7 +1271,7 @@ class Helper(unittest.TestCase):
 
     def test_chinese_script_reaches_the_offline_worker(self):
         engine, model, log = fake_engine(self)
-        (model.parent / d.NANO[0]).touch()
+        sparse_file(model.parent / d.NANO[0], d.NANO[1])
         (engine.parent / "framekeyboard-cohere").symlink_to(engine)
         for script, expected in [("Hans", d.NANO[0]), ("Hant", model.name)]:
             helper = Process(self, TWO_PHRASES, engine=engine)

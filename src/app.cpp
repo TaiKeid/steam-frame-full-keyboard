@@ -10919,9 +10919,11 @@ fs::path App::model_path(const std::string& model) const {
 }
 
 bool App::model_ready(const std::string& model) const {
-    // The helper renames a model into place only once verified.
+    // File size is a cheap readiness check. Hashing belongs on the download worker.
     std::error_code error;
-    return valid_device_model(model) && fs::is_regular_file(model_path(model), error);
+    return valid_device_model(model) &&
+           fs::file_size(model_path(model), error) ==
+               static_cast<std::uintmax_t>(device_model_kept_bytes(model));
 }
 
 namespace {
@@ -10934,7 +10936,7 @@ constexpr int nano_bytes = 323258208;
 App::ModelSizes App::model_sizes(const std::string& model) const {
     std::error_code error;
     const bool whisper = model_ready(model);
-    const bool installed = fs::is_regular_file(models_dir_ / nano_file, error);
+    const bool installed = fs::file_size(models_dir_ / nano_file, error) == nano_bytes;
     const bool supported = !options_.dictation_helper.empty() || Dictation::nano_available();
     const int nano = supported && !installed ? nano_bytes : 0;
     const auto mb = [](int bytes) { return (bytes + 500000) / 1000000; };
