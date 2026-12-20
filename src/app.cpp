@@ -9952,6 +9952,10 @@ void App::dictation_key_up(const Key& key, OutputFocus destination) {
 }
 
 bool App::start_capture() {
+    // Failure to open the editor never authorizes direct delivery.
+    if (!dictation_open_ && !direct_dictation()) {
+        return false;
+    }
     refresh_runners();
     if (settings_.dictation == "device" && !runners_.whisper) {
         dictation_message(tr("dictation.problem.device-failed"), true);

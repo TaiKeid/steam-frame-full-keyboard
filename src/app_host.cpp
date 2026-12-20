@@ -750,6 +750,14 @@ std::pair<std::string, JsonPtr> App::host_dictation_request(const std::string& o
         if (composing_text()) {
             return {"composing", std::move(none)};
         }
+        // Back may dismiss a question or ask about pending edits instead of
+        // leaving Settings. A hosted start must leave those choices intact.
+        if (confirm_discard_ ||
+            (settings_open_ && (confirm_ != Confirm::None || address_ || languages_ || themes_ ||
+                                settings_ui_.popup_open() || languages_changed() ||
+                                streaming_turned_on()))) {
+            return {"busy", std::move(none)};
+        }
         // The same way the mic key does: Type as I speak listens on the
         // keyboard; otherwise the editor opens and listens.
         if (!direct_dictation() && !dictation_open_) {
@@ -758,6 +766,9 @@ std::pair<std::string, JsonPtr> App::host_dictation_request(const std::string& o
             }
             close_emoji();
             open_dictation();
+            if (!dictation_open_) {
+                return {"unavailable", std::move(none)};
+            }
         }
         if (!capturing_ && !start_capture()) {
             return {"failed", std::move(none)};

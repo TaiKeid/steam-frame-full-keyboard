@@ -4187,6 +4187,66 @@ void hosted_sink_direct_tests() {
     require(!app.listening(), "and Type as I speak has ended");
 }
 
+void hosted_start_modal_tests() {
+    for (bool direct : {false, true}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.models_dir = directory.path / "models";
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        options.hosted_fd = 99;
+        fs::create_directories(options.models_dir);
+        installed_model(options.models_dir / "ggml-small-q8_0.bin");
+        use_fake_helper(options, directory.path, "main");
+        write_config(directory.path,
+                     R"(,"dictation":"device","dictation_direct":)" +
+                         std::string(direct ? "true" : "false") +
+                         R"(,"favorites":[{"id":"pair","name":"Pair","layout":"international-full","language":"de-de"}])");
+        Sink sink;
+        ShellRouter router(sink);
+        options.shell_router = &router;
+        App app(options, router);
+        app.set_interaction_active(true);
+        app.set_context("field", {});
+        const auto start = [&] { return app.host_dictation_request("dictation.start", nullptr).first; };
+        const auto blocked = [&] {
+            require(start() == "busy" && !app.listening() && !app.dictation_helper_running() &&
+                        sink.text.empty() && sink.keys.empty(),
+                    "no capture or delivery behind a Settings decision");
+        };
+        auto request = json_ptr(json_tokener_parse(R"({"action":"download"})"));
+        require(app.host_dictation_request("dictation.model", request.get()).first.empty(),
+                "a Whisper-only installation offers Nano");
+        blocked();
+        require(app.view().confirm && app.view().confirm->body.find("Cohere Nano") != std::string::npos,
+                "hosted start leaves the Nano question open");
+        click(app, "confirm-cancel");
+        click(app, "additional-languages");
+        blocked();
+        click(app, "languages-clear");
+        click(app, "confirm-accept");
+        click(app, "languages-close");
+        blocked();
+        app.back();
+        blocked();
+        require(app.view().confirm && app.view().confirm->title == "Save your language changes?",
+                "pending language edits still await the user's decision");
+        click(app, "confirm-accept");
+        require(start().empty() && app.listening() && app.dictation_open() != direct,
+                "normal hosted start respects the explicit delivery mode");
+        app.host_dictation_request("dictation.stop", nullptr);
+        if (!direct) {
+            wait_until(app, [&] { return editor_text(app) == "Hello there."; });
+            require(sink.text.empty(), "the editor requires Send");
+            press(app, "Dictation-send");
+        }
+        wait_until(app, [&] { return !sink.text.empty(); });
+        require(sink.text == std::vector<std::string>{"Hello there."}, "exactly one delivery");
+    }
+}
+
 void hosted_capture_changes() {
     for (bool direct : {false, true}) {
         TemporaryDirectory directory;
@@ -5399,6 +5459,7 @@ int main(int argc, char** argv) {
         hosted_sink_direct_tests();
         shell_server_tests();
         hosted_capture_changes();
+        hosted_start_modal_tests();
         test_race_tests();
         send_during_reveal_tests();
         direct_esc_tests();
