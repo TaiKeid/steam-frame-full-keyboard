@@ -3075,6 +3075,42 @@ void dropped_phrase_repaint_test() {
     require(false, "the delayed drop reached Settings");
 }
 
+void download_format_test() {
+    TemporaryDirectory directory;
+    Options options;
+    options.config_dir = directory.path;
+    options.models_dir = directory.path / "models";
+    options.mode = Mode::Vr;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    use_fake_helper(options, directory.path, "heldcancel");
+    write_config(directory.path, R"(,"dictation":"device","developer_options":true)");
+    Sink sink;
+    App app(options, sink);
+    open_settings(app);
+    require(control_enabled(app, "device-model"), "format starts enabled");
+    click(app, "model-action");
+    click(app, "confirm-accept");
+    wait_until(app, [&] { return app.view().dictation_download == .5; });
+    require(!control_enabled(app, "device-model"), "transfer locks its format");
+    click(app, "device-model");
+    require(!has_control(app, "choose:device-model:small-q5_1"), "another format cannot be selected");
+    click(app, "dictation-direct");
+    click(app, "apply");
+    app.flush_settings();
+    std::vector<std::string> errors;
+    const auto saved = load_settings(directory.path, errors);
+    require(errors.empty() && saved.dictation_direct && saved.dictation_device_model == "small-q8_0",
+            "other edits apply without saving a missing format");
+    for (const auto* suffix : {"prepare", "resume", "finish"}) {
+        std::ofstream(directory.path / (std::string("models.") + suffix)).close();
+    }
+    wait_until(app, [&] { return !app.view().dictation_download; });
+    require(app.view().dictation_available, "the completed transfer supplies the selected model");
+    open_settings(app);
+    require(control_enabled(app, "device-model"), "format is available again after completion");
+}
+
 void held_cancel_test() {
     TemporaryDirectory directory;
     Options options;
@@ -5273,6 +5309,7 @@ int main(int argc, char** argv) {
         terminal_paste_tests();
         device_tests();
         held_cancel_test();
+        download_format_test();
         delete_while_pending_test();
         dropped_phrase_repaint_test();
         upgrade_during_capture_test();

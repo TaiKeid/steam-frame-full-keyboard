@@ -1003,11 +1003,13 @@ void App::update_settings_ui() {
         }
         dictation_fields.push_back(row);
         if (settings_.developer_options) {
-            dictation_fields.push_back(field(ControlKind::ChooseDeviceModel,
-                                             dropdown("device-model", tr("setting.device-model"), model,
-                                                      {{"small-q8_0", tr("setting.device-model.q8")},
-                                                       {"small-q5_1", tr("setting.device-model.q5")},
-                                                       {"small-q4_0", tr("setting.device-model.q4")}})));
+            auto format = dropdown("device-model", tr("setting.device-model"), model,
+                                   {{"small-q8_0", tr("setting.device-model.q8")},
+                                    {"small-q5_1", tr("setting.device-model.q5")},
+                                    {"small-q4_0", tr("setting.device-model.q4")}});
+            // The in-flight transfer supplies only the format the user confirmed.
+            format.enabled = !download_;
+            dictation_fields.push_back(field(ControlKind::ChooseDeviceModel, std::move(format)));
         }
         // Upgrades and interrupted downloads must allow cleanup offline,
         // even when the missing file would not fit on disk.
@@ -6612,7 +6614,9 @@ void App::action(const ControlAction& command) {
     } else if (kind == ControlKind::ChooseDeviceModel) {
         pressed_controls_.clear();
         hovered_.clear();
-        pending_dictation_device_model_ = command.value;
+        if (!download_) {
+            pending_dictation_device_model_ = command.value;
+        }
         settings_ui_.close_popup();
         update_settings_ui();
     } else if (kind == ControlKind::Reload) {
