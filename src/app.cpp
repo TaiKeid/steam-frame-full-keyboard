@@ -9994,6 +9994,10 @@ bool App::start_capture() {
         dictation_message(tr("dictation.could-not-start"), true);
         return false;
     }
+    // Use the configured route, including fallback only when it is available.
+    constexpr double local = 30, server = 10, margin = 5;
+    capture_limit_ = margin + (target.device.empty() ? 0 : local) +
+                     (target.server.empty() && target.url.empty() ? 0 : server);
     // Listening again before the last session's phrases are typed continues
     // that session, its spacing and context included.
     const bool new_session = !dictation_open_ && !direct_active();
@@ -10031,7 +10035,7 @@ void App::pause_capture() {
     // The phrase being spoken ends here and is still recognized; Send waits
     // for the helper to confirm, so a phrase it is just announcing is not missed.
     if (dictation_ && dictation_->capture(false)) {
-        awaiting_pause_ = true;
+        pause_limits_.push_back(capture_limit_);
     }
     capturing_ = false;
     mic_levels_.clear();
@@ -10046,7 +10050,7 @@ void App::cancel_capture() {
     capturing_ = false;
     mic_levels_.clear();
     pending_phrases_.clear();
-    awaiting_pause_ = false;
+    pause_limits_.clear();
     waiting_ = false;
     send_wait_since_.reset();
     dirty = true;
@@ -10615,7 +10619,7 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         break;
     }
     case Kind::Phrase:
-        pending_phrases_.try_emplace(event.id);
+        pending_phrases_.try_emplace(event.id, PendingPhrase{announcing_limit()});
         speaking_id_ = event.id;
         break;
     case Kind::Ready: {
@@ -10631,7 +10635,13 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         dictation_->prompt(event.id, prompt + (withheld  ? std::string{}
                                                : direct_ ? tail(direct_context_, room)
                                                          : editor_.context(room)));
-        pending_phrases_[event.id] = {now, !event.unspaced, event.turkic};
+        // Ready can arrive well after a later capture has begun. Preserve
+        // the budget assigned when this phrase was announced.
+        auto& phrase = pending_phrases_.try_emplace(event.id, PendingPhrase{announcing_limit()})
+                           .first->second;
+        phrase.started = now;
+        phrase.spaced = !event.unspaced;
+        phrase.turkic = event.turkic;
         break;
     }
     case Kind::Partial:
@@ -10681,8 +10691,11 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         break;
     }
     case Kind::Dropped:
+        // A later phrase rejected by the detector does not advance the queue head.
+        if (!pending_phrases_.empty() && pending_phrases_.begin()->first == event.id) {
+            send_progress(now);
+        }
         pending_phrases_.erase(event.id);
-        send_progress(now);
         if (direct_) {
             std::cout << "Type as I speak: the helper dropped a phrase (" << event.reason << ").\n"
                       << std::flush;
@@ -10710,7 +10723,7 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         capturing_ = false;
         mic_levels_.clear();
         pending_phrases_.clear();
-        awaiting_pause_ = false;
+        pause_limits_.clear();
         send_wait_since_.reset();
         if (event.reason == "helper-exited" && testing_server_) {
             // No answer will come; Test can start a new helper.
@@ -10734,7 +10747,9 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         break;
     }
     case Kind::Paused:
-        awaiting_pause_ = false;
+        if (!pause_limits_.empty()) {
+            pause_limits_.pop_front();
+        }
         dirty |= settings_open_;
         break;
     case Kind::Download:
@@ -10818,15 +10833,8 @@ void App::dictation_event(const Dictation::Event& event, double now) {
 }
 
 double App::recognition_limit() const {
-    // The helper's own limits for one phrase (docs/dictation.md, On-device
-    // recognition): 30 s on the device, 10 s for a server and, with the
-    // fallback, the device's after it; and a margin. The helper reports a
-    // phrase that runs over.
-    const double device = 30, server = 10, margin = 5;
-    if (settings_.dictation == "device") {
-        return device + margin;
-    }
-    return server + (settings_.dictation_fallback ? device : 0) + margin;
+    // The helper assigns increasing phrase IDs and delivers finals in order.
+    return pending_phrases_.empty() ? announcing_limit() : pending_phrases_.begin()->second.limit;
 }
 
 void App::send_progress(double now) {
@@ -11069,7 +11077,7 @@ bool App::tick_dictation(double now) {
     // The helper watches for the keep-alive only while it captures or has
     // phrases or a test in hand; otherwise neither process needs to wake. It
     // goes on a few seconds longer, so no transition can miss it.
-    if (capturing_ || phrases_pending() || awaiting_pause_ || send_wait_since_ || testing_server_) {
+    if (capturing_ || phrases_pending() || send_wait_since_ || testing_server_) {
         alive_until_ = now + 5;
     }
     const bool helper_ready = dictation_->ready_to_start();

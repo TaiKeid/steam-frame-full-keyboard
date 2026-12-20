@@ -461,6 +461,11 @@ while True:
             send(op="microphone", unfiltered=True)
             send(op="microphone", unfiltered=False)
         phrase += 1
+        if scenario == "limits" and phrase == 1:
+            import time
+            # Hold even the announcement until two pauses have been queued.
+            while not os.path.exists(os.path.join(os.path.dirname(sys.argv[0]), "announce")):
+                time.sleep(.01)
         send(op="level", value=200)
         send(op="phrase", id=phrase)
         if scenario == "liveshift":
@@ -484,6 +489,10 @@ while True:
                 send(op="partial", id=message["id"], text=replies[0])
         if scenario == "noanswer":
             continue  # recognition that takes its time
+        if scenario == "limits":
+            release = os.path.join(os.path.dirname(sys.argv[0]), "result-" + str(message["id"]))
+            while not os.path.exists(release):
+                time.sleep(.01)
         if scenario in ("sleepwait", "dropwait"):
             import time
             release = os.path.join(os.path.dirname(sys.argv[0]), "release-sleep-phrase")
@@ -3594,6 +3603,75 @@ void send_wait_tests() {
             "past the device's limit it gives up and says so");
 }
 
+void switched_send_limit_tests() {
+    for (const bool local : {false, true}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.models_dir = directory.path / "models";
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        fs::create_directories(options.models_dir);
+        installed_model(options.models_dir / "ggml-small-q8_0.bin");
+        write_config(directory.path, local ? R"(,"dictation":"device","dictation_server":"127.0.0.1")"
+                                           : R"(,"dictation":"server","dictation_server":"127.0.0.1")");
+        use_fake_helper(options, directory.path, "noanswer");
+        Sink sink;
+        App app(options, sink);
+        press(app, "Dictation");
+        open_settings(app);
+        click(app, "dictation");
+        click(app, local ? "choose:dictation:server" : "choose:dictation:device");
+        click(app, "apply");
+        press(app, "Dictation-send");
+        wait_until(app, [&] { return !prompts_sent(directory.path).empty(); });
+        app.tick(clock += local ? 34 : 14);
+        require(!app.view().dictation->notice_error, "Send keeps the original route's time budget");
+        app.tick(clock += 2);
+        require(app.view().dictation->notice_error && sink.text.empty(),
+                "Send expires at the captured limit, not the new mode's");
+    }
+}
+
+void mixed_send_limit_test() {
+    TemporaryDirectory directory;
+    Options options;
+    options.config_dir = directory.path;
+    options.models_dir = directory.path / "models";
+    options.mode = Mode::Vr;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    fs::create_directories(options.models_dir);
+    installed_model(options.models_dir / "ggml-small-q8_0.bin");
+    write_config(directory.path,
+                 R"(,"dictation":"server","dictation_server":"127.0.0.1","dictation_fallback":true)");
+    use_fake_helper(options, directory.path, "limits");
+    Sink sink;
+    App app(options, sink);
+    press(app, "Dictation");
+    open_settings(app);
+    click(app, "dictation-fallback");
+    click(app, "apply");
+    press(app, "Dictation");
+    press(app, "Dictation-send");
+    app.tick(clock += 16);
+    require(!app.view().dictation->notice_error, "the first unacknowledged pause still owns the wait");
+    std::ofstream(directory.path / "announce").close();
+    wait_until(app, [&] { return !prompts_sent(directory.path).empty(); });
+    app.tick(clock += 24);
+    require(!app.view().dictation->notice_error, "a queued fallback phrase gets 45 seconds");
+    std::ofstream(directory.path / "result-1").close();
+    wait_until(app, [&] { return prompts_sent(directory.path).size() == 2; });
+    app.tick(clock += 12);
+    require(!app.view().dictation->notice_error && sink.text.empty(),
+            "the next phrase receives a fresh server wait");
+    std::ofstream(directory.path / "result-2").close();
+    wait_until(app, [&] { return !app.dictation_open(); });
+    require(sink.text == std::vector<std::string>{"Hello there. Again."},
+            "one Send delivers both phrases once in order");
+}
+
 // Send pressed while listening waits for the last phrase, then starts in
 // the tick that phrase arrives, while it is still appearing word by word.
 // Sending erases delivered text, so the reveal must end first.
@@ -5466,6 +5544,8 @@ int main(int argc, char** argv) {
         direct_to_editor_tests();
         direct_pace_tests();
         send_wait_tests();
+        switched_send_limit_tests();
+        mixed_send_limit_test();
         download_helper_exit_tests();
         hosted_download_tests();
         hosted_confirmation_test();

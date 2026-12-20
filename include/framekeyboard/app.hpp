@@ -1870,8 +1870,14 @@ class App {
     void dictation_event(const Dictation::Event& event, double now);
     // Phrases not yet inserted, including any the helper may still announce
     // before it confirms a pause.
-    bool phrases_pending() const { return !pending_phrases_.empty() || awaiting_pause_; }
-    bool awaiting_pause_{};
+    bool phrases_pending() const { return !pending_phrases_.empty() || !pause_limits_.empty(); }
+    // A new capture may start before the helper announces the old capture's
+    // last phrase. Each ordered pause acknowledgement retires one limit.
+    double capture_limit_{};
+    std::deque<double> pause_limits_;
+    double announcing_limit() const {
+        return pause_limits_.empty() ? capture_limit_ : pause_limits_.front();
+    }
     // The phrase being spoken, so the recognition ring leaves it out.
     std::uint64_t speaking_id_{};
     // A phrase was spoken and its text is not back yet, in either mode.
@@ -1898,6 +1904,7 @@ class App {
     // `key` names, if any.
     void stop_direct(std::string_view key, bool cancel_output = true);
     struct PendingPhrase {
+        double limit{};
         double started{};
         bool spaced{true};
         bool turkic{};
