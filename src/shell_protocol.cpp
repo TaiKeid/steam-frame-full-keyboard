@@ -306,6 +306,15 @@ void ShellConnection::fail(std::int64_t id, const std::string& code, const std::
 }
 
 void ShellConnection::event(const std::string& name, JsonPtr fields) {
+    // A reliable result supersedes unsent progress even if the transport
+    // was full on the last frame. Leave unrelated telemetry (e.g. level) alone.
+    if (name == "dictation" && fields && json_object_object_get(fields.get(), "download_result")) {
+        const auto pending = telemetry_.find(name);
+        if (pending != telemetry_.end() && pending->second &&
+            json_object_object_get(pending->second.get(), "download")) {
+            telemetry_.erase(pending);
+        }
+    }
     if (!always_sent(name) && !subscriptions_.contains(name)) {
         return;
     }

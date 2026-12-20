@@ -135,7 +135,7 @@ void session_tests() {
     lines = pair.shell.lines();
     require(!pair.shell.saw(lines, "visibility") && pair.shell.saw(lines, R"("event":"update")"),
             "an unsubscribed event is not sent");
-    pair.shell.send(R"({"id":6,"op":"subscribe","events":["visibility","geometry"]})");
+    pair.shell.send(R"({"id":6,"op":"subscribe","events":["visibility","geometry","dictation"]})");
     connection.poll(11.4);
     connection.event("visibility", json_ptr(json_object_new_object()));
     connection.frame_completed(11.4);
@@ -150,6 +150,29 @@ void session_tests() {
     lines = pair.shell.lines();
     require(lines.size() == 1 && lines[0] == R"({"event":"geometry","width":4})",
             "telemetry is coalesced");
+    for (const auto* result : {"ready", "cancelled", "failed"}) {
+        const std::string padding(ShellConnection::telemetry_room / 2, 'x');
+        for (int i = 0; i < 2; ++i) {
+            auto fields = json_ptr(json_object_new_object());
+            json_object_object_add(fields.get(), "padding", json_object_new_string(padding.c_str()));
+            connection.event("update", std::move(fields));
+        }
+        connection.telemetry("dictation", json_ptr(json_tokener_parse(R"({"download":{"bytes":1}})")));
+        connection.telemetry("geometry", json_ptr(json_tokener_parse(R"({"width":42})")));
+        connection.frame_completed(11.5);
+        auto done = json_ptr(json_object_new_object());
+        json_object_object_add(done.get(), "download_result", json_object_new_string(result));
+        connection.event("dictation", std::move(done));
+        lines.clear();
+        for (int i = 0; i < 10; ++i) {
+            connection.frame_completed(11.5);
+            const auto batch = pair.shell.lines();
+            lines.insert(lines.end(), batch.begin(), batch.end());
+        }
+        require(pair.shell.saw(lines, "download_result") && pair.shell.saw(lines, "geometry") &&
+                    !pair.shell.saw(lines, R"("download":)"),
+                "terminal download events supersede only deferred download progress");
+    }
     // The lease: lapses once, renews on any message, then ends after the grace.
     require(!connection.take_lease_lapsed(12.3), "within the lease");
     require(connection.take_lease_lapsed(12.6) && !connection.take_lease_lapsed(12.7),
