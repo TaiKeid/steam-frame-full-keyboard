@@ -361,8 +361,8 @@ peer = socket.socket(fileno=3)
 prompts = open(os.path.join(os.path.dirname(sys.argv[0]), "prompts"), "ab", buffering=0)
 scenario = sys.argv[sys.argv.index("--scenario") + 1]
 replies = ["Hello there.", "Again."]
-if scenario == "casing":
-    replies = ["Input identifier"]
+if scenario in ("casing", "livecase"):
+    replies = ["Input identifier item"]
 if scenario == "long":
     replies = ["This phrase is much longer than thirty-two characters, so it goes out in pieces."]
 if scenario == "live":
@@ -479,6 +479,9 @@ while True:
             send(op="phrase", id=phrase)
     elif op == "prompt":
         prompts.write(message["text"].encode() + b"\0")
+        if scenario == "livecase":
+            for _ in range(3):
+                send(op="partial", id=message["id"], text=replies[0])
         if scenario == "noanswer":
             continue  # recognition that takes its time
         if scenario == "sleepwait":
@@ -925,35 +928,51 @@ bool has_control(App& app, const std::string& id) {
 }
 
 void queued_case_tests() {
-    for (const bool direct : {false, true}) {
+    for (const std::string mode : {"editor", "direct", "live"}) {
+        const bool direct = mode != "editor";
         for (const bool turkish : {false, true}) {
-            TemporaryDirectory directory;
-            Options options;
-            options.config_dir = directory.path;
-            options.mode = Mode::Vr;
-            options.input = InputBackend::Ei;
-            options.start_enabled = true;
-            use_fake_helper(options, directory.path, "casing");
-            write_config(directory.path,
-                         R"(,"dictation":"server","dictation_server":"127.0.0.1")" +
-                             std::string(direct ? R"(,"dictation_direct":true)" : ""),
-                         turkish ? "tr-tr" : "en-us", turkish ? "international-full" : "en-us-full");
-            Sink sink;
-            App app(options, sink);
-            App::HostHints hints;
-            hints.autocapitalize = direct ? "words" : "none";
-            app.set_context("case", hints);
-            press(app, "Dictation");
-            app.apply({turkish ? "en-us-full" : "international-full", turkish ? "en-us" : "tr-tr",
-                       "graphite"});
-            if (direct) {
-                wait_until(app, [&] { return !sink.text.empty(); });
-                require(sink.text.front() == (turkish ? "Input İdentifier" : "Input Identifier"),
-                        "direct text uses the recording profile for uppercase i");
-            } else {
-                wait_until(app, [&] { return editor_text(app).ends_with("identifier"); });
-                require(editor_text(app) == (turkish ? "ınput identifier" : "input identifier"),
-                        "editor text uses the recording profile for lowercase I");
+            for (const std::string policy : {"none", "words", "sentences"}) {
+                TemporaryDirectory directory;
+                Options options;
+                options.config_dir = directory.path;
+                options.mode = Mode::Vr;
+                options.input = InputBackend::Ei;
+                options.start_enabled = true;
+                options.hosted_fd = 99;
+                use_fake_helper(options, directory.path, mode == "live" ? "livecase" : "casing");
+                write_config(directory.path,
+                             R"(,"dictation":"server","dictation_server":"127.0.0.1")" +
+                                 std::string(direct ? R"(,"dictation_direct":true)" : ""),
+                             turkish ? "tr-tr" : "en-us", turkish ? "international-full" : "en-us-full");
+                Sink sink;
+                App app(options, sink);
+                App::HostHints hints;
+                hints.autocapitalize = policy;
+                app.set_context("case", hints);
+                press(app, "Dictation");
+                app.apply({turkish ? "en-us-full" : "international-full", turkish ? "en-us" : "tr-tr",
+                           "graphite"});
+                const auto result = [&] {
+                    if (!direct) {
+                        return editor_text(app);
+                    }
+                    std::string text;
+                    for (const auto& piece : sink.text) {
+                        text += piece;
+                    }
+                    return text;
+                };
+                wait_until(app, [&] { return result().ends_with("tem"); });
+                std::string expected = "Input identifier item";
+                if (policy == "none") {
+                    expected = turkish ? "ınput identifier item" : "input identifier item";
+                } else if (policy == "words") {
+                    expected = turkish ? "Input İdentifier İtem" : "Input Identifier Item";
+                }
+                require(result() == expected, "queued casing follows the original profile");
+                if (mode == "live") {
+                    require(sink.text.size() == 2, "one live prefix and its remaining suffix");
+                }
             }
         }
     }
