@@ -1277,8 +1277,15 @@ class Helper(unittest.TestCase):
         helper = self.start(speech(1.0), mode="loop")
         helper.send(op="capture", on=True)
         helper.receive("phrase")
-        time.sleep(2.0)
+        # Keep the full observation window without racing the real 2 s
+        # stalled-keyboard watchdog. The app sends heartbeats while recording.
+        for _ in range(4):
+            time.sleep(0.5)
+            helper.send(op="alive")
+        self.assertEqual(self.server.requests, [])
         helper.send(op="capture", on=False)
+        helper.receive("paused")
+        self.assertNotIn("ready", [m["op"] for m in helper.seen])
         ready = helper.receive("ready")
         helper.send(op="prompt", id=ready["id"], text="")
         helper.receive("text")
