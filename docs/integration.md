@@ -241,7 +241,7 @@ Not writable: `replace_native_keyboard`, `start_with_steamos` and `streaming_sup
 
 | Op | Fields |
 | --- | --- |
-| `dictation.start` | Opens dictation the same way the mic key does. Returns `busy` if a dialog or pending Settings decision would be displaced. Without Type as I speak, capture requires an open editor. |
+| `dictation.start` | Opens dictation the same way the mic key does. Returns `unavailable` while speech models download and `busy` if a dialog or pending Settings decision would be displaced. Without Type as I speak, capture requires an open editor. |
 | `dictation.stop` | Stops capture; recognized text stays in the dictation editor |
 | `dictation.test_server` | Tests `dictation_server`, or `dictation_url` when `config.json` sets one, like the card's Test; `busy` while a test runs, the previous dictation helper is still shutting down, or Settings holds an unapplied server address |
 | `dictation.model` | `action`: `status` or `download`. A download request returns `busy` if it would replace a Settings dialog, an open picker or an unapplied format choice. |

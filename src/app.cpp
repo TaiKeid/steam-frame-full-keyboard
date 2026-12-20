@@ -9397,10 +9397,13 @@ bool App::dictation_available(bool keep_editor) const {
     if (language.dictation_language.empty() || hint_private()) {
         return false; // no dictation into a password or PIN
     }
+    // The mic cannot pause a recording while it displays transfer progress.
+    // Keep the current editor and previously captured phrases on either route.
+    if (download_ && !keep_editor) {
+        return false;
+    }
     if (settings_.dictation == "device") {
-        // Download blocks new recordings. A usable Whisper installation
-        // still owns the editor and any phrases captured before the pause.
-        return (!download_ || keep_editor) && model_ready(settings_.dictation_device_model);
+        return model_ready(settings_.dictation_device_model);
     }
     return settings_.dictation == "server" &&
            (!settings_.dictation_server.empty() || !settings_.dictation_url.empty());
@@ -9960,7 +9963,7 @@ bool App::start_capture() {
         dictation_message(tr("dictation.problem.device-failed"), true);
         return false;
     }
-    if (capturing_ || sending_ || send_wait_since_) {
+    if (download_ || capturing_ || sending_ || send_wait_since_) {
         return false;
     }
     if (dictation_open_ && !editor_.can_dictate()) {

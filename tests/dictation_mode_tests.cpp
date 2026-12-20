@@ -416,6 +416,12 @@ while True:
         with open(os.path.join(os.path.dirname(sys.argv[0]), "configures"), "a") as log:
             log.write(json.dumps(message) + "\n")
         continue
+    if scenario == "cancel-transfer" and op in ("download", "download-cancel"):
+        if op == "download":
+            send(op="download", state="progress", done=50, total=100)
+        else:
+            send(op="download", state="failed", reason="cancelled")
+        continue
     if op == "download" and scenario in ("checksum", "cancelled", "unreachable"):
         if scenario != "unreachable":
             send(op="download", state="progress", done=50, total=100)
@@ -4382,6 +4388,60 @@ void hosted_start_modal_tests() {
     }
 }
 
+void hosted_start_during_download_tests() {
+    for (bool direct : {false, true}) {
+        for (bool cancel : {false, true}) {
+            TemporaryDirectory directory;
+            Options options;
+            options.config_dir = directory.path;
+            options.models_dir = directory.path / "models";
+            options.mode = Mode::Vr;
+            options.input = InputBackend::Ei;
+            options.start_enabled = true;
+            options.hosted_fd = 99;
+            fs::create_directories(options.models_dir);
+            installed_model(options.models_dir / "ggml-small-q8_0.bin");
+            use_fake_helper(options, directory.path, cancel ? "cancel-transfer" : "heldcancel");
+            write_config(directory.path,
+                         R"(,"dictation":"server","dictation_server":"127.0.0.1","dictation_fallback":true)" +
+                             std::string(direct ? R"(,"dictation_direct":true)" : ""));
+            Sink sink;
+            ShellRouter router(sink);
+            options.shell_router = &router;
+            App app(options, router);
+            app.set_interaction_active(true);
+            app.set_context("field", {});
+            const auto start = [&] { return app.host_dictation_request("dictation.start", nullptr).first; };
+            auto request = json_ptr(json_tokener_parse(R"({"action":"download"})"));
+            require(app.host_dictation_request("dictation.model", request.get()).first.empty(),
+                    "host can request the missing Nano model");
+            click(app, "confirm-accept");
+            wait_until(app, [&] { return app.view().dictation_download == .5; });
+            app.back();
+            require(app.view().disabled_keys.contains("Dictation") && start() == "unavailable",
+                    "hosted starts respect the disabled server mic");
+            press(app, "Dictation");
+            require(!app.listening() && !app.dictation_open() && configures(directory.path).empty(),
+                    "neither route starts recording during a download");
+            require(app.host_dictation_request("dictation.stop", nullptr).first.empty(),
+                    "hosted Stop remains available");
+            if (cancel) {
+                open_settings(app);
+                click(app, "model-action");
+                app.back();
+            } else {
+                for (const auto* suffix : {"prepare", "resume", "finish"}) {
+                    std::ofstream(directory.path / (std::string("models.") + suffix)).close();
+                }
+            }
+            wait_until(app, [&] { return !app.view().dictation_download; });
+            require(start().empty() && app.listening(), "capture resumes after completion or cancel");
+            press(app, "Dictation");
+            require(!app.listening(), "the mic can pause a hosted start");
+        }
+    }
+}
+
 void hosted_capture_changes() {
     for (bool direct : {false, true}) {
         TemporaryDirectory directory;
@@ -5595,6 +5655,7 @@ int main(int argc, char** argv) {
         hosted_sink_direct_tests();
         shell_server_tests();
         hosted_capture_changes();
+        hosted_start_during_download_tests();
         hosted_start_modal_tests();
         test_race_tests();
         send_during_reveal_tests();
