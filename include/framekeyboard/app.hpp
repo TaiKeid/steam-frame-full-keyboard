@@ -1908,8 +1908,8 @@ class App {
     std::optional<LiveWords> live_;
     // Words, or in Japanese and Chinese characters.
     std::vector<std::string> live_tokens(const std::string& text, bool spaced) const;
-    std::string live_join(const std::vector<std::string>& tokens, std::size_t from,
-                          std::size_t to, bool spaced) const;
+    std::string live_join(const std::vector<std::string>& tokens, std::size_t from, std::size_t to,
+                          bool spaced) const;
     void live_partial(std::uint64_t id, const std::string& text, bool spaced);
     // The final text's words not yet typed live.
     std::string live_rest(std::uint64_t id, const std::string& text, bool spaced);

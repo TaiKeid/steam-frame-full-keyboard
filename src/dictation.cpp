@@ -368,8 +368,10 @@ void Dictation::tick(double now, bool keep_alive) {
                     }
                     event.text = value;
                 }
-                event.unspaced = json_object_get_boolean(json_object_object_get(message.get(), "unspaced"));
-                event.restricted = json_object_get_boolean(json_object_object_get(message.get(), "restricted"));
+                event.unspaced =
+                    json_object_get_boolean(json_object_object_get(message.get(), "unspaced"));
+                event.restricted =
+                    json_object_get_boolean(json_object_object_get(message.get(), "restricted"));
             } else if (op == "dropped") {
                 event.kind = Event::Kind::Dropped;
                 event.reason = reason_of(message.get());

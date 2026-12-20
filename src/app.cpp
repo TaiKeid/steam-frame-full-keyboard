@@ -997,9 +997,9 @@ void App::update_settings_ui() {
         // Upgrades and interrupted downloads must allow cleanup offline,
         // even when the missing file would not fit on disk.
         if (!partial.empty()) {
-            auto remove = field(ControlKind::ModelDelete,
-                                SettingField{"model-remove", partial, tr("button.model-delete"),
-                                             ControlStyle::Button});
+            auto remove = field(
+                ControlKind::ModelDelete,
+                SettingField{"model-remove", partial, tr("button.model-delete"), ControlStyle::Button});
             remove.action.value = model;
             dictation_fields.push_back(std::move(remove));
         }
@@ -9929,8 +9929,7 @@ bool App::start_capture() {
         (settings_.dictation_url.empty() ? target.server : target.url) =
             settings_.dictation_url.empty() ? settings_.dictation_server : settings_.dictation_url;
         target.model = settings_.dictation_model;
-        target.withhold_context =
-            settings_.dictation_server_by_shell && settings_.dictation_url.empty();
+        target.withhold_context = settings_.dictation_server_by_shell && settings_.dictation_url.empty();
         target.live = !dictation_open_; // Type as I speak types words as they settle
         if (settings_.dictation_fallback && model_ready(settings_.dictation_device_model)) {
             target.device = model_path(settings_.dictation_device_model).string();
@@ -10225,8 +10224,8 @@ std::vector<std::string> App::live_tokens(const std::string& text, bool spaced) 
     return tokens;
 }
 
-std::string App::live_join(const std::vector<std::string>& tokens, std::size_t from,
-                           std::size_t to, bool spaced) const {
+std::string App::live_join(const std::vector<std::string>& tokens, std::size_t from, std::size_t to,
+                           bool spaced) const {
     std::string result;
     for (auto i = from; i < to && i < tokens.size(); ++i) {
         if (spaced && !result.empty()) {
@@ -10718,8 +10717,9 @@ void App::dictation_event(const Dictation::Event& event, double now) {
                                : event.reason == "quantize" ? "dictation.model-not-prepared"
                                                             : "dictation.download-failed");
             download_.reset();
-            host_download_finished(event.text == "ready" ? "ready"
-                                   : event.reason == "cancelled" ? "cancelled" : "failed");
+            host_download_finished(event.text == "ready"         ? "ready"
+                                   : event.reason == "cancelled" ? "cancelled"
+                                                                 : "failed");
             update_settings_ui();
         }
         dirty = true;
@@ -10921,9 +10921,8 @@ fs::path App::model_path(const std::string& model) const {
 bool App::model_ready(const std::string& model) const {
     // File size is a cheap readiness check. Hashing belongs on the download worker.
     std::error_code error;
-    return valid_device_model(model) &&
-           fs::file_size(model_path(model), error) ==
-               static_cast<std::uintmax_t>(device_model_kept_bytes(model));
+    return valid_device_model(model) && fs::file_size(model_path(model), error) ==
+                                            static_cast<std::uintmax_t>(device_model_kept_bytes(model));
 }
 
 namespace {
@@ -11068,8 +11067,9 @@ bool App::tick_dictation(double now) {
         dirty = true;
     }
     const bool waiting =
-        std::any_of(pending_phrases_.begin(), pending_phrases_.end(),
-                    [&](const auto& phrase) { return phrase.second.started > 0 && now - phrase.second.started > 1; });
+        std::any_of(pending_phrases_.begin(), pending_phrases_.end(), [&](const auto& phrase) {
+            return phrase.second.started > 0 && now - phrase.second.started > 1;
+        });
     if (waiting != waiting_) {
         waiting_ = waiting;
         dirty = true;

@@ -3222,10 +3222,12 @@ void hosted_download_tests() {
         for (const auto& event : app.take_host_events()) {
             auto* result = json_object_object_get(event.fields.get(), "download_result");
             if (result) {
-                const std::string expected = mode == "success" ? "ready"
-                                             : mode == "cancelled" ? "cancelled" : "failed";
+                const std::string expected = mode == "success"     ? "ready"
+                                             : mode == "cancelled" ? "cancelled"
+                                                                   : "failed";
                 require(event.name == "dictation" && json_object_get_string(result) == expected &&
-                            json_object_get_boolean(json_object_object_get(event.fields.get(), "model_ready")),
+                            json_object_get_boolean(
+                                json_object_object_get(event.fields.get(), "model_ready")),
                         "Whisper readiness is independent of the terminal result");
                 ++count;
             }
