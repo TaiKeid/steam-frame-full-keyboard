@@ -4,6 +4,7 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <fcntl.h>
 #include <glib.h>
@@ -229,6 +230,7 @@ bool Dictation::configure(const Target& target) {
             }
             if (t.fallback) {
                 json_object_object_add(object, "fallback", json_object_new_boolean(true));
+                json_object_object_add(object, "route_id", json_object_new_uint64(t.route_id));
             }
         },
         &target));
@@ -270,7 +272,8 @@ bool Dictation::cancel() {
     ++cancels_;
     // Events already read but not yet taken are just as stale.
     std::erase_if(events_, [](const Event& event) {
-        return event.kind != Event::Kind::Test && event.reason != "helper-exited";
+        return event.kind != Event::Kind::Test && event.kind != Event::Kind::Download &&
+               event.kind != Event::Kind::Route && event.reason != "helper-exited";
     });
     return true;
 }
@@ -407,6 +410,19 @@ void Dictation::tick(double now, bool keep_alive) {
                                    json_object_get_boolean(device);
                 }
             }
+        } else if (op == "route") {
+            const auto id = id_of(message.get());
+            json_object* until{};
+            if (!id || !json_object_object_get_ex(message.get(), "until", &until) ||
+                !(json_object_is_type(until, json_type_double) || json_object_is_type(until, json_type_int))) {
+                continue;
+            }
+            event.fallback_until = json_object_get_double(until);
+            if (!std::isfinite(event.fallback_until) || event.fallback_until < 0) {
+                continue;
+            }
+            event.kind = Event::Kind::Route;
+            event.id = *id;
         } else if (op == "paused") {
             event.kind = Event::Kind::Paused;
         } else if (op == "microphone") {
@@ -450,9 +466,10 @@ void Dictation::tick(double now, bool keep_alive) {
             continue;
         }
         // Packets sent before the helper saw a cancel belong to the canceled
-        // phrases; the socket keeps order, so `cancelled` ends them. A Test
-        // result is not part of capture.
-        if (cancels_ && event.kind != Event::Kind::Test && event.kind != Event::Kind::Download) {
+        // phrases; the socket keeps order, so `cancelled` ends them. Tests,
+        // downloads and the endpoint's retry state survive phrase cancellation.
+        if (cancels_ && event.kind != Event::Kind::Test && event.kind != Event::Kind::Download &&
+            event.kind != Event::Kind::Route) {
             continue;
         }
         if (events_.size() < max_events) {

@@ -34,10 +34,12 @@ class Dictation {
             Error,
             Test,
             Download,
+            Route,
             Microphone
         };
         Kind kind{};
         std::uint64_t id{};
+        double fallback_until{}; // Route: monotonic deadline for this capture's server backoff.
         int level{};
         bool ok{};
         std::string text;              // Recognized text; never logged.
@@ -60,6 +62,7 @@ class Dictation {
         std::string script{}, device_prompt{}; // Snapshot the profile for queued local recognition.
         bool turkic{};                         // Case mapping of the original typing profile.
         bool withhold_context{}; // A shell-selected server may receive only the profile hint.
+        std::uint64_t route_id{}; // Echoed in route events, never sent to the server.
     };
     // `helper` and `arguments` exist for tests; empty uses the installed helper.
     explicit Dictation(std::filesystem::path key_file, std::filesystem::path helper = {},

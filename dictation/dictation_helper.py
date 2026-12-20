@@ -1016,6 +1016,7 @@ class Helper:
         self.download = None
         self.download_events = queue.Queue()
         self.target = None
+        self.route_id = 0
         self.key = None
         self.capturing = False
         self.recorder = None
@@ -1113,6 +1114,19 @@ class Helper:
             raise
         self.key = read_key(self.key_file) if self.target.https else None
         self.live = message.get("live") is True
+        self.route_id = message.get("route_id", 0)
+        self.reported_until = None
+        self.report_route()
+
+    def report_route(self):
+        # Only the current capture can describe where the next audio goes.
+        # An older job may finish for a different endpoint after configure.
+        if not self.route_id or not self.target:
+            return
+        until = self.target.retry.until if server_down(self.target) else 0.0
+        if until != self.reported_until:
+            self.reported_until = until
+            self.send("route", id=self.route_id, until=until)
 
     # Capture
     def set_capture(self, on):
@@ -1426,6 +1440,7 @@ class Helper:
                 connection, (kind, value) = self.results.get_nowait()
             except queue.Empty:
                 return
+            self.report_route()
             if not self.inflight or self.inflight[2] is not connection:
                 continue  # canceled or timed out before it returned
             job, phrase, _ = self.inflight

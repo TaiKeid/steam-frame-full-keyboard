@@ -9992,7 +9992,12 @@ bool App::start_capture() {
             target.fallback = true;
         }
     }
+    target.route_id = ++route_id_;
+    if (!target.fallback) {
+        set_fallback_until(0);
+    }
     if (!dictation().configure(target) || !dictation_->capture(true)) {
+        invalidate_dictation_route();
         dictation_message(tr("dictation.could-not-start"), true);
         return false;
     }
@@ -10096,6 +10101,22 @@ std::string tail(const std::string& text, std::size_t limit) {
 }
 } // namespace
 
+void App::set_fallback_until(double deadline) {
+    if (deadline == fallback_until_) {
+        return;
+    }
+    fallback_until_ = deadline;
+    if (!deadline && status_is("dictation.device-fallback")) {
+        status_.clear();
+    }
+    dirty = true;
+}
+
+void App::invalidate_dictation_route() {
+    ++route_id_;
+    set_fallback_until(0);
+}
+
 Icon App::recognition_place() const {
     if (settings_.dictation == "device") {
         return Icon::Headset;
@@ -10103,9 +10124,7 @@ Icon App::recognition_place() const {
     if (settings_.dictation != "server") {
         return Icon::None;
     }
-    // The fallback's phrases came from the headset; the next server phrase
-    // turns it back.
-    if (device_fallback_) {
+    if (settings_.dictation_fallback && fallback_until_ > 0) {
         return Icon::Headset;
     }
     return settings_.dictation_url.empty() ? Icon::Computer : Icon::Cloud;
@@ -10620,6 +10639,12 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         }
         break;
     }
+    case Kind::Route:
+        // Python time.monotonic and steady_clock share CLOCK_MONOTONIC on Linux.
+        if (event.id == route_id_ && settings_.dictation == "server" && settings_.dictation_fallback) {
+            set_fallback_until(event.fallback_until > now ? event.fallback_until : 0);
+        }
+        break;
     case Kind::Phrase:
         pending_phrases_.try_emplace(event.id, PendingPhrase{announcing_limit()});
         speaking_id_ = event.id;
@@ -10658,12 +10683,8 @@ void App::dictation_event(const Dictation::Event& event, double now) {
             break; // canceled meanwhile
         }
         send_progress(now);
-        if (event.device != device_fallback_) {
-            // The fallback recognized it on the Frame; said quietly, never blocking.
-            device_fallback_ = event.device;
-            if (direct_ && event.device) {
-                status_ = tr("dictation.device-fallback");
-            }
+        if (direct_ && event.device && fallback_until_ > now && !status_is("dictation.device-fallback")) {
+            status_ = tr("dictation.device-fallback");
             dirty = true;
         }
         if (direct_) {
@@ -10727,6 +10748,9 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         pending_phrases_.clear();
         pause_limits_.clear();
         send_wait_since_.reset();
+        if (event.reason == "helper-exited") {
+            invalidate_dictation_route();
+        }
         if (event.reason == "helper-exited" && testing_server_) {
             // No answer will come; Test can start a new helper.
             testing_server_.reset();
@@ -11050,6 +11074,9 @@ void App::delete_model(const std::string& model) {
     if (files.nano) {
         fs::remove(models_dir_ / nano_file, error);
     }
+    if (model == settings_.dictation_device_model) {
+        invalidate_dictation_route();
+    }
     std::cout << "Model deleted (" << model << ").\n" << std::flush;
     dirty = true;
 }
@@ -11098,6 +11125,9 @@ bool App::tick_dictation(double now) {
     dictation_->tick(now, now < alive_until_);
     while (const auto event = dictation_->next()) {
         dictation_event(*event, now);
+    }
+    if (fallback_until_ > 0 && now >= fallback_until_) {
+        set_fallback_until(0);
     }
     // Settings has no mic animation. Even a dropped phrase with no text
     // to reveal can change whether the Delete button should be enabled.

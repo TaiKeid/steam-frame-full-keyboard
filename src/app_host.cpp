@@ -885,6 +885,12 @@ void App::activate_update() {
 
 void App::host_settings_changed(const Settings& before, const char* source) {
     route_desktop_text(); // every saved settings change passes here
+    if (before.dictation != settings_.dictation || before.dictation_url != settings_.dictation_url ||
+        before.dictation_server != settings_.dictation_server ||
+        before.dictation_fallback != settings_.dictation_fallback ||
+        before.dictation_device_model != settings_.dictation_device_model) {
+        invalidate_dictation_route();
+    }
     if (!hosted()) {
         return;
     }

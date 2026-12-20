@@ -1495,11 +1495,23 @@ class Helper(unittest.TestCase):
             closed.bind(("127.0.0.1", 0))
             port = closed.getsockname()[1]
         helper.send(op="configure", server=f"127.0.0.1:{port}", language="en", device=str(model),
-                    fallback=True)
+                    fallback=True, route_id=12)
+        self.assertEqual(helper.receive("route"), {"op": "route", "id": 12, "until": 0.0})
         helper.send(op="capture", on=True)
         helper.send(op="prompt", id=helper.receive("ready")["id"], text="")
+        route = helper.receive("route")
+        self.assertEqual(route["id"], 12)
+        self.assertGreater(route["until"], time.monotonic())
         text = helper.receive("text")
         self.assertTrue(text["text"].startswith("on device") and text["device"] is True)
+        helper.send(op="capture", on=False)
+        helper.receive("paused")
+        helper.send(op="configure", server=f"127.0.0.1:{port}", language="ja", device=str(model),
+                    fallback=True, route_id=13)
+        self.assertEqual(helper.receive("route"), {"op": "route", "id": 13, "until": route["until"]})
+        helper.send(op="configure", server=f"127.0.0.1:{self.server.port}", language="en",
+                    device=str(model), fallback=True, route_id=14)
+        self.assertEqual(helper.receive("route"), {"op": "route", "id": 14, "until": 0.0})
 
     def test_without_fallback_an_unreachable_server_is_an_error(self):
         engine, model, log = fake_engine(self)

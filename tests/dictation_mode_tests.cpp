@@ -410,6 +410,7 @@ while True:
         send(op="test", ok=scenario != "fail", **({} if scenario != "fail" else {"reason": "unreachable"}))
         continue
     if op == "configure":
+        route = message.get("route_id", 0)
         metadata = dict(hint=message.get("device_prompt", ""), restricted=message.get("withhold_context", False),
                         turkic=message.get("turkic", False),
                         unspaced=message.get("language") in ("ja", "zh"))
@@ -502,7 +503,7 @@ while True:
             release = os.path.join(os.path.dirname(sys.argv[0]), "result-" + str(message["id"]))
             while not os.path.exists(release):
                 time.sleep(.01)
-        if scenario in ("sleepwait", "dropwait"):
+        if scenario in ("sleepwait", "dropwait", "latefallback"):
             import time
             release = os.path.join(os.path.dirname(sys.argv[0]), "release-sleep-phrase")
             while not os.path.exists(release):
@@ -513,8 +514,11 @@ while True:
         if scenario == "slowdirect" and message["id"] == 2:
             import time
             time.sleep(0.3)  # still being recognized when listening resumes
+        local = scenario in ("fallback", "latefallback") and route
+        if local:
+            send(op="route", id=route, until=10000000000.0)
         send(op="text", id=message["id"], text=replies[(message["id"] - 1) % len(replies)],
-             **({"device": True} if scenario == "fallback" else {}))
+             **({"device": True} if local else {}))
     elif op == "cancel":
         send(op="cancelled")
 )PY";
@@ -3406,6 +3410,53 @@ void fallback_tests() {
             "the helper gets the server and the model for its fallback");
     require(app.view().dictation->where == Icon::Headset && app.view().dictation->counter == "12/900",
             "a phrase from the fallback shows the headset by the counter");
+    open_settings(app);
+    click(app, "dictation-fallback");
+    click(app, "apply");
+    require(app.view().dictation_where == Icon::Computer && app.view().dictation->where == Icon::Computer,
+            "disabling fallback restores both server indicators before the next phrase");
+    press(app, "Dictation");
+    require(app.listening() && app.view().dictation->where == Icon::Computer,
+            "resumed server-only recording never advertises local recognition");
+}
+
+void fallback_route_tests() {
+    for (const std::string change : {"expiry", "endpoint", "provider"}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.models_dir = directory.path / "models";
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        fs::create_directories(options.models_dir);
+        installed_model(options.models_dir / "ggml-small-q8_0.bin");
+        use_fake_helper(options, directory.path, "latefallback");
+        write_config(directory.path,
+                     R"(,"dictation":"server","dictation_server":"old","dictation_fallback":true)");
+        Sink sink;
+        App app(options, sink);
+        press(app, "Dictation");
+        press(app, "Dictation");
+        wait_until(app, [&] { return !prompts_sent(directory.path).empty(); });
+        if (change == "endpoint") {
+            auto address = json_ptr(json_tokener_parse(R"({"dictation_server":"new"})"));
+            require(app.host_settings_set(address.get(), 1).first.empty(), "change server");
+        } else if (change == "provider") {
+            write_config(directory.path,
+                         R"(,"dictation":"server","dictation_url":"https://speech.example/v1","dictation_fallback":true)");
+            app.reload();
+        }
+        std::ofstream(directory.path / "release-sleep-phrase").close();
+        wait_until(app, [&] { return editor_text(app) == "Hello there."; });
+        if (change == "expiry") {
+            require(app.view().dictation_where == Icon::Headset, "active retry reports the headset");
+            app.tick(10000000001.0);
+        }
+        const auto expected = change == "provider" ? Icon::Cloud : Icon::Computer;
+        require(app.view().dictation_where == expected && app.view().dictation->where == expected,
+                "an expired or superseded route cannot label a remote capture as local");
+    }
 }
 
 // Esc in Type as I speak drops text already queued but not yet typed, and
@@ -5646,6 +5697,7 @@ int main(int argc, char** argv) {
         upgrade_during_capture_test();
         partial_model_test();
         fallback_tests();
+        fallback_route_tests();
         microphone_tests();
         away_tests();
         accent_tests();

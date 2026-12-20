@@ -2007,9 +2007,12 @@ class App {
     void start_download(const std::string& model);
     void delete_model(const std::string& model);
     bool model_in_use() const { return capturing_ || phrases_pending(); }
-    // The last phrase came from the fallback on the Frame; the editor's
-    // counter says so quietly until a server phrase arrives.
-    bool device_fallback_{};
+    // The helper owns the retry policy. Ignore reports from old routes,
+    // even when a queued result still belongs in the editor.
+    std::uint64_t route_id_{};
+    double fallback_until_{};
+    void set_fallback_until(double deadline);
+    void invalidate_dictation_route();
     // Where speech is recognized now: the headset, the user's computer, a
     // hosted provider, or none without dictation.
     Icon recognition_place() const;
