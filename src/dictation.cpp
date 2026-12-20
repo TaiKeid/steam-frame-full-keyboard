@@ -414,7 +414,8 @@ void Dictation::tick(double now, bool keep_alive) {
             const auto id = id_of(message.get());
             json_object* until{};
             if (!id || !json_object_object_get_ex(message.get(), "until", &until) ||
-                !(json_object_is_type(until, json_type_double) || json_object_is_type(until, json_type_int))) {
+                !(json_object_is_type(until, json_type_double) ||
+                  json_object_is_type(until, json_type_int))) {
                 continue;
             }
             event.fallback_until = json_object_get_double(until);

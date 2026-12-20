@@ -3413,7 +3413,8 @@ void fallback_tests() {
     open_settings(app);
     click(app, "dictation-fallback");
     click(app, "apply");
-    require(app.view().dictation_where == Icon::Computer && app.view().dictation->where == Icon::Computer,
+    require(app.view().dictation_where == Icon::Computer &&
+                app.view().dictation->where == Icon::Computer,
             "disabling fallback restores both server indicators before the next phrase");
     press(app, "Dictation");
     require(app.listening() && app.view().dictation->where == Icon::Computer,
@@ -3443,8 +3444,9 @@ void fallback_route_tests() {
             auto address = json_ptr(json_tokener_parse(R"({"dictation_server":"new"})"));
             require(app.host_settings_set(address.get(), 1).first.empty(), "change server");
         } else if (change == "provider") {
-            write_config(directory.path,
-                         R"(,"dictation":"server","dictation_url":"https://speech.example/v1","dictation_fallback":true)");
+            write_config(
+                directory.path,
+                R"(,"dictation":"server","dictation_url":"https://speech.example/v1","dictation_fallback":true)");
             app.reload();
         }
         std::ofstream(directory.path / "release-sleep-phrase").close();
@@ -4453,16 +4455,19 @@ void hosted_start_during_download_tests() {
             fs::create_directories(options.models_dir);
             installed_model(options.models_dir / "ggml-small-q8_0.bin");
             use_fake_helper(options, directory.path, cancel ? "cancel-transfer" : "heldcancel");
-            write_config(directory.path,
-                         R"(,"dictation":"server","dictation_server":"127.0.0.1","dictation_fallback":true)" +
-                             std::string(direct ? R"(,"dictation_direct":true)" : ""));
+            write_config(
+                directory.path,
+                R"(,"dictation":"server","dictation_server":"127.0.0.1","dictation_fallback":true)" +
+                    std::string(direct ? R"(,"dictation_direct":true)" : ""));
             Sink sink;
             ShellRouter router(sink);
             options.shell_router = &router;
             App app(options, router);
             app.set_interaction_active(true);
             app.set_context("field", {});
-            const auto start = [&] { return app.host_dictation_request("dictation.start", nullptr).first; };
+            const auto start = [&] {
+                return app.host_dictation_request("dictation.start", nullptr).first;
+            };
             auto request = json_ptr(json_tokener_parse(R"({"action":"download"})"));
             require(app.host_dictation_request("dictation.model", request.get()).first.empty(),
                     "host can request the missing Nano model");

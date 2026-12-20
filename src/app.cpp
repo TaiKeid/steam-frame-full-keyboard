@@ -10683,7 +10683,8 @@ void App::dictation_event(const Dictation::Event& event, double now) {
             break; // canceled meanwhile
         }
         send_progress(now);
-        if (direct_ && event.device && fallback_until_ > now && !status_is("dictation.device-fallback")) {
+        if (direct_ && event.device && fallback_until_ > now &&
+            !status_is("dictation.device-fallback")) {
             status_ = tr("dictation.device-fallback");
             dirty = true;
         }
