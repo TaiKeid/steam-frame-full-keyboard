@@ -1968,6 +1968,7 @@ class App {
     struct ModelSizes {
         int download, kept; // MB still needed for the pair
         std::string names;
+        std::string partial; // Installed component when only one file is present.
     };
     ModelSizes model_sizes(const std::string& model) const;
     // Settings that need the model: On device, or the server with fallback.

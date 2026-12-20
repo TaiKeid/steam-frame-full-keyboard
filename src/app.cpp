@@ -969,6 +969,7 @@ void App::update_settings_ui() {
         // Capture intent on press. Completion can change this same row to
         // Delete before the controller is released.
         row.action.value = model;
+        std::string partial;
         if (download_) {
             row.action = {ControlKind::ModelCancel, 0, download_->model};
             row.value = tr("button.model-cancel");
@@ -983,11 +984,21 @@ void App::update_settings_ui() {
         } else {
             // 4-bit downloads more than it keeps, which a lone size makes look odd.
             const auto download = sizes.download, kept = sizes.kept;
+            partial = sizes.partial;
             row.note = download == kept ? tr("setting.model-action.size", {{"download", download}})
                                         : tr("setting.model-action.size-kept",
                                              {{"download", download}, {"kept", kept}});
         }
         dictation_fields.push_back(row);
+        // Upgrades and interrupted downloads must allow cleanup offline,
+        // even when the missing file would not fit on disk.
+        if (!partial.empty()) {
+            auto remove = field(ControlKind::ModelDelete,
+                                SettingField{"model-remove", partial, tr("button.model-delete"),
+                                             ControlStyle::Button});
+            remove.action.value = model;
+            dictation_fields.push_back(std::move(remove));
+        }
         if (settings_.developer_options) {
             dictation_fields.push_back(field(ControlKind::ChooseDeviceModel,
                                              dropdown("device-model", tr("setting.device-model"), model,
@@ -1742,7 +1753,7 @@ PanelView App::build_view(bool picker) const {
                                            tr("popup.dictation-active.body")};
     } else if (settings_open_ && confirm_ != Confirm::None) {
         const auto& model = pending_dictation_device_model_;
-        const auto [download, kept, names] = model_sizes(model);
+        const auto [download, kept, names, partial] = model_sizes(model);
         v.confirm = PanelView::ConfirmView{
             confirm_popup_bounds, tr("popup.download-model.title"),
             download == kept
@@ -10918,7 +10929,8 @@ App::ModelSizes App::model_sizes(const std::string& model) const {
     const auto mb = [](int bytes) { return (bytes + 500000) / 1000000; };
     return {mb(nano + (whisper ? 0 : device_model_bytes(model))),
             mb(nano + (whisper ? 0 : device_model_kept_bytes(model))),
-            nano ? (whisper ? "Cohere Nano" : "Cohere Nano + Whisper small") : "Whisper small"};
+            nano ? (whisper ? "Cohere Nano" : "Cohere Nano + Whisper small") : "Whisper small",
+            nano ? (whisper ? "Whisper small" : "") : (whisper ? "" : "Cohere Nano")};
 }
 
 void App::start_download(const std::string& model) {

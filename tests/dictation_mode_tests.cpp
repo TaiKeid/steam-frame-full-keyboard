@@ -2800,6 +2800,31 @@ std::string configures(const fs::path& directory) {
 
 // On-device dictation: the model download after confirmation, progress on
 // the mic key, the device target, Delete, the fallback and its mark.
+void partial_model_test() {
+    TemporaryDirectory directory;
+    Options options;
+    options.config_dir = directory.path;
+    options.models_dir = directory.path / "models";
+    options.mode = Mode::Vr;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    write_config(directory.path, R"(,"dictation":"device")");
+    fs::create_directories(options.models_dir);
+    std::ofstream(options.models_dir / "ggml-small-q5_1.bin") << "other";
+    for (const auto* file : {"ggml-small-q8_0.bin", "cohere-transcribe-456M-v2.0-Q5_K.gguf"}) {
+        std::ofstream(options.models_dir / file) << "installed";
+        Sink sink;
+        App app(options, sink);
+        open_settings(app);
+        require(has_control(app, "model-action") && has_control(app, "model-remove"),
+                "one download and a separate removal for partial installations");
+        click(app, "model-remove");
+        require(!fs::exists(options.models_dir / file) && !app.view().dictation_download &&
+                    fs::exists(options.models_dir / "ggml-small-q5_1.bin"),
+                "offline cleanup preserves other formats");
+    }
+}
+
 void held_cancel_test() {
     TemporaryDirectory directory;
     Options options;
@@ -4955,6 +4980,7 @@ int main(int argc, char** argv) {
         terminal_paste_tests();
         device_tests();
         held_cancel_test();
+        partial_model_test();
         fallback_tests();
         microphone_tests();
         away_tests();
