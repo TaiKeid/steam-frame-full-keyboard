@@ -388,7 +388,8 @@ def read_key(path):
 class Connection:
     """The request in flight, which the main loop can abort from another thread."""
 
-    def __init__(self):
+    def __init__(self, local_only=False):
+        self.local_only = local_only
         self.lock = threading.Lock()
         self.socket = None
         self.process = None
@@ -932,7 +933,7 @@ def recognize(target, key, pcm, prompt, connection, ca_file, fallback=True):
     ("error", code)."""
     if target.device and not target.paths:
         return recognize_device(target, pcm, prompt, connection)
-    if fallback and server_down(target):
+    if connection.local_only or (fallback and server_down(target)):
         result = ("error", "unreachable")  # Not asked again until SERVER_RETRY has passed.
     else:
         result = recognize_server(target, key, pcm, prompt, connection, ca_file)
@@ -1003,9 +1004,10 @@ def recognize_server(target, key, pcm, prompt, connection, ca_file):
 class Phrase:
     # A phrase goes where it was recorded for: a capture restarted with
     # another server or model must not retarget audio still waiting its turn.
-    def __init__(self, ident, pcm, target, key):
+    def __init__(self, ident, pcm, target, key, local_only=False):
         self.id, self.pcm, self.prompt, self.ready_sent = ident, pcm, None, False
         self.target, self.key = target, key
+        self.local_only = local_only
 
 
 class Helper:
@@ -1029,6 +1031,7 @@ class Helper:
         self.detector = PhraseDetector()
         self.next_id = 1
         self.current = None  # id of the phrase being spoken
+        self.current_local = False
         self.live = False  # recognize the phrase being spoken as it grows
         self.live_prompt = None  # its prompt, asked for once and kept for the final request
         self.live_asked = False
@@ -1117,6 +1120,8 @@ class Helper:
             raise
         self.key = read_key(self.key_file) if self.target.https else None
         self.live = message.get("live") is True
+        self.current_local = False
+        self.local_preroll = 0
         self.route_id = message.get("route_id", 0)
         self.reported_until = None
         self.report_route()
@@ -1128,6 +1133,8 @@ class Helper:
             return
         until = self.target.retry.until if server_down(self.target) else 0.0
         if until != self.reported_until:
+            if until and self.capturing:
+                self.local_buffered = True
             self.reported_until = until
             self.send("route", id=self.route_id, until=until)
 
@@ -1136,6 +1143,9 @@ class Helper:
         if on and not self.capturing:
             if self.target is None:
                 raise Failure("not-configured")
+            self.local_buffered = server_down(self.target)
+            self.pending_local = self.current_local = False
+            self.local_preroll = 0
             self.start_recorder()
             self.capturing = True
         elif not on:
@@ -1253,6 +1263,9 @@ class Helper:
             recorder.stdout.close()
 
     def read_audio(self):
+        # pw-record supplies bytes without timestamps. A read spanning the
+        # retry boundary and any backlog already in the pipe stay local.
+        was_local = self.local_buffered or server_down(self.target)
         try:
             data = os.read(self.recorder.stdout.fileno(), FRAME_BYTES * 50)
         except BlockingIOError:
@@ -1265,10 +1278,28 @@ class Helper:
             self.drop_all()
             self.send("error", reason="capture-stopped")
             return
+        local = server_down(self.target)
+        self.local_buffered = local
+        if was_local and not local:
+            self.local_buffered = bool(select.select([self.recorder.stdout], [], [], 0)[0])
+        self.feed_audio(data, local or was_local)
+
+    def feed_audio(self, data, local):
+        # Keep the restriction with a split frame, then with the whole phrase
+        # if any of its samples (including the detector's pre-roll) are local.
+        first_local = self.pending_local
         audio = self.pending_audio + data
         whole = len(audio) - len(audio) % FRAME_BYTES
         self.pending_audio = audio[whole:]
+        self.pending_local = bool(self.pending_audio) and (local or (not whole and first_local))
         for offset in range(0, whole, FRAME_BYTES):
+            if local or (not offset and first_local):
+                if self.current is None:
+                    self.local_preroll = PREROLL_FRAMES
+                else:
+                    self.current_local = True
+            elif self.local_preroll:
+                self.local_preroll -= 1
             for event in self.detector.feed(audio[offset:offset + FRAME_BYTES]):
                 self.handle(event)
                 if not self.capturing:
@@ -1279,6 +1310,8 @@ class Helper:
         if kind == "level":
             self.send_level(event[1])
         elif kind == "start":
+            self.current_local = bool(self.local_preroll) or server_down(self.target)
+            self.local_preroll = 0
             if self.direct and time.monotonic() - self.checked > self.game_check:
                 # A session may have started or ended since capture did. Each
                 # look runs pw-dump, so it is not repeated for every phrase.
@@ -1309,7 +1342,7 @@ class Helper:
         if len(self.queue) >= MAX_QUEUED or queued > MAX_QUEUED_FRAMES:
             self.fail("backlog-full")
             return
-        phrase = Phrase(ident, pcm, self.target, self.key)
+        phrase = Phrase(ident, pcm, self.target, self.key, self.current_local or server_down(self.target))
         if prompt is not None:
             # Live words asked for this phrase's prompt before its first
             # partial; the final request uses the same one.
@@ -1335,7 +1368,7 @@ class Helper:
                 head.ready_sent = True
                 self.request_prompt(head.id, head.target)
             return
-        connection = Connection()
+        connection = Connection(local_only=head.local_only)
         self.inflight = ("phrase", head, connection)
         self.started = time.monotonic()
         self.jobs.put((head.target, head.key, head.pcm, head.prompt, connection, True))
@@ -1345,7 +1378,7 @@ class Helper:
         phrase = self.detector.phrase
         if not self.live or not self.capturing or self.current is None or phrase is None:
             return
-        if self.target and server_down(self.target):
+        if self.current_local or server_down(self.target):
             return  # Live words need the server; the phrase itself goes to the device.
         frames = len(phrase) // FRAME_BYTES
         if frames < LIVE_FIRST_FRAMES or frames - self.live_frames < LIVE_EVERY_FRAMES:

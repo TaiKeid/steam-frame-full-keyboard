@@ -178,6 +178,11 @@ class CaptureBoundaries(unittest.TestCase):
         h.live_prompt, h.live_asked, h.live_frames = None, False, 0
         h.next_id = 1
         h.queue, h.jobs = collections.deque(), queue.Queue()
+        h.results, h.download_events = queue.Queue(), queue.Queue()
+        h.ca_file = None
+        h.wake_read, h.wake_write = os.pipe()
+        self.addCleanup(os.close, h.wake_read)
+        self.addCleanup(os.close, h.wake_write)
         h.send, h.send_level = mock.Mock(), mock.Mock()
         h.start_recorder, h.stop_recorder = mock.Mock(), mock.Mock()
         h.engine = mock.Mock()
@@ -189,11 +194,9 @@ class CaptureBoundaries(unittest.TestCase):
         self.helper.set_capture(True)
 
     def feed(self, marker, count):
-        frame = marker.to_bytes(2, "little") * FRAME
-        for _ in range(count):
-            for event in self.helper.detector.feed(frame):
-                self.helper.handle(event)
-        return frame * count
+        data = marker.to_bytes(2, "little") * FRAME * count
+        self.helper.feed_audio(data, d.server_down(self.helper.target))
+        return data
 
     def next_job(self):
         h = self.helper
@@ -241,6 +244,109 @@ class CaptureBoundaries(unittest.TestCase):
         self.assertEqual(h.queue[1].target.host, "new")
         self.assertTrue(h.queue[0].pcm == first and h.queue[1].pcm == second)
 
+    def finish_job(self):
+        h = self.helper
+        h.run_job(self.next_job())
+        h.finish_request()
+        self.assertIsNone(h.inflight)
+
+    def test_queued_speech_stays_local_after_expiry_and_recovery(self):
+        h = self.helper
+        with mock.patch.object(d.time, "monotonic", return_value=126) as clock, \
+                mock.patch.object(d, "recognize_server", return_value=("text", "remote")) as server:
+            self.start(server="desk", fallback=True, device="/model")
+            h.target.retry.until = 130
+            old = self.feed(3000, 15)
+            clock.return_value = 129
+            h.set_capture(False)
+            self.start(server="desk", fallback=True, device="/model")
+            self.feed(30, 2)  # Give the adaptive floor a quiet reference.
+            self.feed(3100, 15)
+            clock.return_value = 132
+            self.finish_job()
+            self.assertTrue(h.engine.recognize.call_args.args[3] == old)
+            h.target.retry.until = 145
+            self.feed(3200, 15)
+            h.target.retry.until = 0  # The server recovered before the phrase ended.
+            h.set_capture(False)
+            self.finish_job()
+            server.assert_not_called()
+            self.assertEqual(h.engine.recognize.call_count, 2)
+            finals = [c for c in h.send.call_args_list if c.args[0] == "text"]
+            self.assertEqual([c.kwargs["id"] for c in finals], [1, 2])
+            self.assertTrue(all(c.kwargs["device"] for c in finals))
+            self.start(server="desk", fallback=True, device="/model")
+            fresh = self.feed(3300, 15)
+            h.set_capture(False)
+            self.finish_job()
+            server.assert_called_once()
+            self.assertTrue(server.call_args.args[2] == fresh)
+
+    def test_no_live_or_final_upload_when_backoff_overlaps_an_active_phrase(self):
+        h = self.helper
+        with mock.patch.object(d.time, "monotonic", return_value=110) as clock, \
+                mock.patch.object(d, "recognize_server", return_value=("text", "remote")) as server:
+            self.start(server="desk", fallback=True, device="/model", live=True)
+            self.feed(30, 8)
+            self.feed(3000, 10)
+            h.target.retry.until = 130
+            self.feed(3200, 10)
+            clock.return_value = 132
+            self.feed(3100, 60)
+            h.pump_live()
+            self.assertFalse(h.live_asked)
+            self.assertTrue(h.jobs.empty())
+            h.set_capture(False)
+            self.finish_job()
+            server.assert_not_called()
+            h.engine.recognize.assert_called_once()
+
+    def test_split_frame_and_preroll_cannot_cross_the_retry_boundary(self):
+        h = self.helper
+        with mock.patch.object(d.time, "monotonic", return_value=129) as clock, \
+                mock.patch.object(d, "recognize_server", return_value=("text", "remote")) as server:
+            self.start(server="desk", fallback=True, device="/model", live=True)
+            h.target.retry.until = 130
+            quiet = (20).to_bytes(2, "little") * FRAME
+            h.feed_audio(quiet[:17], True)
+            clock.return_value = 131
+            h.feed_audio(quiet[17:], False)
+            self.feed(30, 3)
+            self.feed(3000, d.LIVE_FIRST_FRAMES)
+            h.pump_live()
+            self.assertFalse(h.live_asked)
+            self.feed(0, d.END_FRAMES)
+            self.finish_job()
+            server.assert_not_called()
+            self.assertTrue(h.engine.recognize.call_args.args[3].startswith(quiet))
+            # A later phrase in the very same session may use live and final uploads.
+            fresh = self.feed(30, 3) + self.feed(4000, d.LIVE_FIRST_FRAMES)
+            self.finish_job()
+            h.set_capture(False)
+            self.finish_job()
+            self.assertEqual(server.call_count, 2)
+            self.assertTrue(all(c.args[2] == fresh for c in server.call_args_list))
+
+    def test_recorder_backlog_on_expiry_is_drained_locally(self):
+        h = self.helper
+        h.recorder = mock.Mock()
+        with mock.patch.object(d.time, "monotonic", return_value=129) as clock, \
+                mock.patch.object(d, "recognize_server", return_value=("text", "remote")) as server:
+            self.start(server="desk", fallback=True, device="/model")
+            h.target.retry.until = 130
+            quiet = (20).to_bytes(2, "little") * FRAME
+            voice = (3000).to_bytes(2, "little") * FRAME * 15
+            with mock.patch.object(os, "read", side_effect=[quiet, quiet * 50, voice]), \
+                    mock.patch.object(d.select, "select", side_effect=[([1], [], []), ([], [], [])]):
+                h.read_audio()
+                clock.return_value = 131
+                h.read_audio()
+                h.read_audio()
+            h.set_capture(False)
+            self.finish_job()
+            server.assert_not_called()
+            h.engine.recognize.assert_called_once()
+
 
 class Ownership(unittest.TestCase):
     def test_timeout_origin_survives_server_backoff_and_reconfiguration(self):
@@ -275,6 +381,7 @@ class Ownership(unittest.TestCase):
             helper.live = helper.capturing = True
             helper.detector = mock.Mock(phrase=PCM * 4)
             helper.current, helper.live_prompt, helper.live_frames = 7, "", 0
+            helper.current_local = False
             helper.jobs, helper.key = queue.Queue(), None
             helper.fail = mock.Mock()
             helper.pump_live()
