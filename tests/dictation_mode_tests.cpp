@@ -891,6 +891,33 @@ bool has_control(App& app, const std::string& id) {
                        [&](const Control& control) { return control.id == id; });
 }
 
+void queued_profile_tests() {
+    for (bool japanese : {false, true}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        use_fake_helper(options, directory.path, "main");
+        write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")",
+                     japanese ? "ja-romaji" : "en-us");
+        Sink sink;
+        App app(options, sink);
+        open_editor(app);
+        wait_until(app, [&] { return editor_text(app) == "Hello there."; });
+        press(app, "Dictation");
+        // Apply pauses the second phrase. Its prompt and text arrive after the switch.
+        app.apply({"en-us-full", japanese ? "en-us" : "ja-romaji", "graphite"});
+        wait_until(app, [&] { return editor_text(app).ends_with("Again."); });
+        require(editor_text(app) == (japanese ? "Hello there.Again." : "Hello there. Again."),
+                "queued phrase uses its original spacing");
+        require(prompts_sent(directory.path).back() ==
+                    (japanese ? "はい、そうですね。Hello there." : "Hello there."),
+                "queued phrase preserves the hint and context across language changes");
+    }
+}
+
 void language_tests() {
     TemporaryDirectory directory;
     Options options;
@@ -5027,6 +5054,7 @@ int main(int argc, char** argv) {
         card_tests();
         live_tests();
         language_tests();
+        queued_profile_tests();
         direction_tests();
         direct_tests();
         direct_paste_tests();
