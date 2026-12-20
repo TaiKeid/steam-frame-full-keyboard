@@ -3260,7 +3260,8 @@ void streaming_support_setting() {
                 app.view().confirm->body.find("SteamOS has to be restarted") == std::string::npos,
             "the question promises no restart after a failed check");
     click(app, "confirm-accept");
-    require(!note() && std::any_of(app.view().field_labels.begin(), app.view().field_labels.end(),
+    const auto failed_view = app.view();
+    require(!note() && std::any_of(failed_view.field_labels.begin(), failed_view.field_labels.end(),
                                    [](const FieldLabel& f) {
                                        return f.text == "The streaming library did not pass its check.";
                                    }),
