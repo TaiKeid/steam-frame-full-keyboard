@@ -3457,8 +3457,10 @@ void hosted_confirmation_test() {
     options.start_enabled = true;
     options.hosted_fd = 99;
     use_fake_helper(options, directory.path, "main");
-    write_config(directory.path, R"(,"dictation":"device","developer_options":true,)"
-                                 R"("favorites":[{"id":"pair","name":"Pair","layout":"international-full","language":"de-de"}])");
+    write_config(
+        directory.path,
+        R"(,"dictation":"device","developer_options":true,)"
+        R"("favorites":[{"id":"pair","name":"Pair","layout":"international-full","language":"de-de"}])");
     Sink sink;
     ShellRouter router(sink);
     options.shell_router = &router;
@@ -3481,13 +3483,16 @@ void hosted_confirmation_test() {
     require(view.confirm && save != view.controls.end(), "language changes await Save");
     const auto x = save->bounds.x + 25, y = save->bounds.y + 20;
     app.down(0, x, y, clock);
-    require(download() == "busy" && app.view().confirm->title == view.confirm->title,
+    const auto response = download();
+    const auto held = app.view();
+    require(response == "busy" && held.confirm && held.confirm->title == view.confirm->title,
             "a shell cannot replace the held Save question");
     app.up(0, x, y);
     app.flush_settings();
     std::vector<std::string> errors;
-    require(load_settings(directory.path, errors).favorites.empty() &&
-                !app.view().dictation_download && !app.dictation_helper_running(),
+    const auto saved = load_settings(directory.path, errors);
+    require(errors.empty() && saved.favorites.empty() && !app.view().dictation_download &&
+                !app.dictation_helper_running(),
             "release saves the language change without a transfer");
     open_settings(app);
     click(app, "device-model");

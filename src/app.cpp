@@ -558,12 +558,13 @@ std::vector<Control> App::controls() const {
                 row.style = ControlStyle::Checkbox;
                 add({ControlKind::ClearLearnedRow, static_cast<int>(i)}, std::move(row));
             }
-            add(confirmation_action(ControlKind::ConfirmCancel), {"confirm-cancel",
-                                               tr(dictation_question() ? "popup.dictation-active.cancel"
-                                                  : save               ? "popup.save-languages.discard"
-                                                  : leaving            ? "popup.streaming-leave.cancel"
-                                                                       : "button.cancel"),
-                                               {panel.x + 40, panel.y + panel.height - 80, 210, 52}});
+            add(confirmation_action(ControlKind::ConfirmCancel),
+                {"confirm-cancel",
+                 tr(dictation_question() ? "popup.dictation-active.cancel"
+                    : save               ? "popup.save-languages.discard"
+                    : leaving            ? "popup.streaming-leave.cancel"
+                                         : "button.cancel"),
+                 {panel.x + 40, panel.y + panel.height - 80, 210, 52}});
             Control accept{"confirm-accept",
                            tr(confirm_ == Confirm::ClearLanguages ? "popup.clear-languages.confirm"
                               : learned                           ? "popup.clear-learned.confirm"
@@ -1011,10 +1012,10 @@ void App::update_settings_ui() {
         // Cleanup follows file presence, not readiness. A damaged file may
         // occupy the last space needed for its verified replacement.
         if (removable.whisper || removable.nano) {
-            auto remove = field(ControlKind::ModelDelete,
-                                SettingField{"model-remove",
-                                             removable.whisper ? "Whisper small" : "Cohere Nano",
-                                             tr("button.model-delete"), ControlStyle::Button});
+            auto remove =
+                field(ControlKind::ModelDelete,
+                      SettingField{"model-remove", removable.whisper ? "Whisper small" : "Cohere Nano",
+                                   tr("button.model-delete"), ControlStyle::Button});
             if (removable.whisper && removable.nano) {
                 remove.note = "Cohere Nano";
             }
