@@ -533,6 +533,11 @@ Language parse_language(const std::string& json) {
         }
         // The prompt shares Whisper's 200 code points with the editor's context.
         l.dictation_prompt = text(dictation, "prompt", "", true);
+        // Both scripts use zh. Carry the profile's writing system to Whisper
+        // even when a custom profile leaves its optional prompt unspecified.
+        if (l.dictation_prompt.empty() && !l.dictation_script.empty()) {
+            l.dictation_prompt = l.dictation_script == "Hant" ? "好的，沒問題。" : "好的，没问题。";
+        }
         if (!g_utf8_validate(l.dictation_prompt.c_str(), static_cast<gssize>(l.dictation_prompt.size()),
                              nullptr) ||
             static_cast<std::size_t>(g_utf8_strlen(l.dictation_prompt.c_str(), -1)) >
