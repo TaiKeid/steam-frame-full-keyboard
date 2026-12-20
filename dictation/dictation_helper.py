@@ -1291,7 +1291,9 @@ class Helper:
                 self.request_prompt(self.current, self.target)
             return
         connection = Connection()
-        self.inflight = ("partial", self.current, connection)
+        # The worker owns the audio. Keep only the id and the capture's
+        # original policy here, as a reconfigure can precede the reply.
+        self.inflight = ("partial", Phrase(self.current, None, self.target, None), connection)
         self.started = time.monotonic()
         self.live_frames = frames
         # A partial never falls back: the final request will, if it must.
@@ -1376,8 +1378,8 @@ class Helper:
                 # and with the fallback so is a failed one: the final request
                 # falls back instead.
                 if kind == "text":
-                    self.send("partial", id=phrase, text=value)
-                elif kind == "error" and not self.target.fallback:
+                    self.send("partial", id=phrase.id, text=value)
+                elif kind == "error" and self.partial_failure_stops_capture(phrase):
                     self.fail(value)
             elif kind == "text":
                 self.queue.popleft()
@@ -1391,22 +1393,29 @@ class Helper:
             else:
                 self.fail(value)
 
+    def partial_failure_stops_capture(self, phrase):
+        # A final request can still finish the old phrase. A stale partial
+        # must never cancel another capture or clear its pending phrases.
+        return phrase.target is self.target and not phrase.target.fallback
+
     def request_limit(self):
         """How long the request in flight may take: the device is slower than a
         server, and a fallback runs after the server gave up."""
-        target = self.inflight[1].target if self.inflight and self.inflight[0] == "phrase" else self.target
-        if self.inflight and self.inflight[0] != "test" and target and target.device:
+        if not self.inflight or self.inflight[0] != "phrase":
+            return REQUEST_TIMEOUT  # Tests and live partials never start a local engine.
+        target = self.inflight[1].target
+        if target.device:
             return DEVICE_TIMEOUT if not target.paths else REQUEST_TIMEOUT * 2 + DEVICE_TIMEOUT
         return REQUEST_TIMEOUT
 
     def check_timeout(self):
         if self.inflight and time.monotonic() - self.started > self.request_limit() + 1:
-            job = self.inflight[0]
-            self.inflight[2].abort()
+            job, phrase, connection = self.inflight
+            connection.abort()
             self.inflight = None
             if job == "test":
                 self.send("test", ok=False, reason="timeout")
-            else:
+            elif job != "partial" or self.partial_failure_stops_capture(phrase):
                 self.fail("timeout")
 
     def fail(self, reason):

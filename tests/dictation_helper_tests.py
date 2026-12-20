@@ -168,6 +168,28 @@ class Targets(unittest.TestCase):
 
 
 class Ownership(unittest.TestCase):
+    def test_stale_partial_cannot_abort_new_capture_or_use_its_timeout(self):
+        for fallback in (False, True):
+            helper = d.Helper.__new__(d.Helper)
+            helper.target = d.Target(server="old", device="/model", fallback=fallback)
+            helper.live = helper.capturing = True
+            helper.detector = mock.Mock(phrase=PCM * 4)
+            helper.current, helper.live_prompt, helper.live_frames = 7, "", 0
+            helper.jobs, helper.key = queue.Queue(), None
+            helper.fail = mock.Mock()
+            helper.pump_live()
+            _, phrase, connection = helper.inflight
+            self.assertEqual(phrase.id, 7)
+            self.assertEqual(helper.partial_failure_stops_capture(phrase), not fallback)
+            helper.target = d.Target(device="/new", language="ja")
+            self.assertFalse(helper.partial_failure_stops_capture(phrase))
+            self.assertEqual(helper.request_limit(), d.REQUEST_TIMEOUT)
+            helper.started -= d.REQUEST_TIMEOUT + 2
+            helper.check_timeout()
+            helper.fail.assert_not_called()
+            self.assertTrue(connection.aborted)
+            self.assertIsNone(helper.inflight)
+
     def test_a_queued_phrase_keeps_the_target_it_was_recorded_for(self):
         # Reload or Apply can restart capture with another server or model
         # while earlier phrases still wait their turn; they stay with theirs.
