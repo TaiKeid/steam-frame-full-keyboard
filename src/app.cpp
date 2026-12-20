@@ -10636,8 +10636,8 @@ void App::dictation_event(const Dictation::Event& event, double now) {
                                                          : editor_.context(room)));
         // Ready can arrive well after a later capture has begun. Preserve
         // the budget assigned when this phrase was announced.
-        auto& phrase = pending_phrases_.try_emplace(event.id, PendingPhrase{announcing_limit()})
-                           .first->second;
+        auto& phrase =
+            pending_phrases_.try_emplace(event.id, PendingPhrase{announcing_limit()}).first->second;
         phrase.started = now;
         phrase.spaced = !event.unspaced;
         phrase.turkic = event.turkic;

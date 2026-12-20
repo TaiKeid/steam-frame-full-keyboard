@@ -3170,7 +3170,8 @@ void reopened_download_format_test() {
     app.flush_settings();
     std::vector<std::string> errors;
     const auto before = load_settings(directory.path, errors);
-    require(app.view().settings && before.dictation == "off" && before.dictation_device_model == "small-q8_0",
+    require(app.view().settings && before.dictation == "off" &&
+                before.dictation_device_model == "small-q8_0",
             "Back restored the saved selection and the incompatible Apply did not save");
     for (const auto* suffix : {"prepare", "resume", "finish"}) {
         std::ofstream(directory.path / (std::string("models.") + suffix)).close();
@@ -3187,7 +3188,8 @@ void reopened_download_format_test() {
     app.flush_settings();
     const auto saved = load_settings(directory.path, errors);
     require(errors.empty() && saved.dictation_direct && saved.dictation_device_model == "small-q5_1" &&
-                app.view().dictation_available && !fs::exists(options.models_dir / "ggml-small-q8_0.bin"),
+                app.view().dictation_available &&
+                !fs::exists(options.models_dir / "ggml-small-q8_0.bin"),
             "the installed format and unrelated edits can be saved without a second download");
 }
 
@@ -4333,10 +4335,10 @@ void hosted_start_modal_tests() {
         fs::create_directories(options.models_dir);
         installed_model(options.models_dir / "ggml-small-q8_0.bin");
         use_fake_helper(options, directory.path, "main");
-        write_config(directory.path,
-                     R"(,"dictation":"device","dictation_direct":)" +
-                         std::string(direct ? "true" : "false") +
-                         R"(,"favorites":[{"id":"pair","name":"Pair","layout":"international-full","language":"de-de"}])");
+        write_config(
+            directory.path,
+            R"(,"dictation":"device","dictation_direct":)" + std::string(direct ? "true" : "false") +
+                R"(,"favorites":[{"id":"pair","name":"Pair","layout":"international-full","language":"de-de"}])");
         Sink sink;
         ShellRouter router(sink);
         options.shell_router = &router;
