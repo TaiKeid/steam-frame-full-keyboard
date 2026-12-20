@@ -9913,6 +9913,8 @@ bool App::start_capture() {
         (settings_.dictation_url.empty() ? target.server : target.url) =
             settings_.dictation_url.empty() ? settings_.dictation_server : settings_.dictation_url;
         target.model = settings_.dictation_model;
+        target.withhold_context =
+            settings_.dictation_server_by_shell && settings_.dictation_url.empty();
         target.live = !dictation_open_; // Type as I speak types words as they settle
         if (settings_.dictation_fallback && model_ready(settings_.dictation_device_model)) {
             target.device = model_path(settings_.dictation_device_model).string();

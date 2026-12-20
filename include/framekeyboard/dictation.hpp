@@ -56,6 +56,7 @@ class Dictation {
         std::string device{};
         bool fallback{};
         std::string script{}, device_prompt{}; // Snapshot the profile for queued local recognition.
+        bool withhold_context{}; // A shell-selected server may receive only the profile hint.
     };
     // `helper` and `arguments` exist for tests; empty uses the installed helper.
     explicit Dictation(std::filesystem::path key_file, std::filesystem::path helper = {},

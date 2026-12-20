@@ -3789,6 +3789,8 @@ void shell_server_tests() {
     press(app, "Dictation");
     wait_until(app, [&] { return prompts_sent(directory.path).size() > asked; });
     const auto prompts = prompts_sent(directory.path);
+    require(configures(directory.path).find(R"("withhold_context": true)") != std::string::npos,
+            "the helper keeps the shell restriction with the capture");
     require(prompts.back().find("ecret") == std::string::npos, "its prompt carries no editor text");
     app.flush_settings();
     std::ifstream config(directory.path / "config.json");

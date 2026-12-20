@@ -347,6 +347,18 @@ class Requests(unittest.TestCase):
                 self.assertEqual(self.recognize(), ("error", "unreachable"))
             self.assertEqual(connect.call_count, attempts, type(error).__name__)
 
+    def test_queued_shell_target_withholds_context_even_after_reconfigure(self):
+        old = d.Target(server=f"127.0.0.1:{self.server.port}", language="ja", device_prompt="hint",
+                       withhold_context=True)
+        queued = d.Phrase(7, PCM, old, None)
+        current = d.Target(device="/models/whisper", language="en")
+        self.assertFalse(current.withhold_context)
+        for partial in (True, False):
+            d.recognize(queued.target, None, PCM, "draft", d.Connection(), None, fallback=not partial)
+            self.assertEqual(self.server.requests[-1][2]["prompt"], b"hint")
+        d.recognize(self.target, None, PCM, "draft", d.Connection(), None)
+        self.assertEqual(self.server.requests[-1][2]["prompt"], b"draft")
+
     def test_the_fallback_skips_a_server_that_just_failed(self):
         # With the fallback, a server that is down is asked once, then skipped
         # for SERVER_RETRY, and asked again after that; a success clears it.

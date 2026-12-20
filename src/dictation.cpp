@@ -198,9 +198,10 @@ bool Dictation::configure(const Target& target) {
                 json_object_object_add(object, "live", json_object_new_boolean(true));
             }
             add("device", t.device);
-            if (!t.device.empty()) {
-                add("script", t.script);
-                add("device_prompt", t.device_prompt);
+            add("script", t.script);
+            add("device_prompt", t.device_prompt);
+            if (t.withhold_context) {
+                json_object_object_add(object, "withhold_context", json_object_new_boolean(true));
             }
             if (t.fallback) {
                 json_object_object_add(object, "fallback", json_object_new_boolean(true));
