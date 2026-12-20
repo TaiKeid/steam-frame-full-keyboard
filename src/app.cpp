@@ -1419,6 +1419,15 @@ PanelView App::build_view(bool picker) const {
     }
     if (settings_open_) {
         settings_ui_.append(v);
+        // Every Whisper format shares Nano. Even a pending fallback may
+        // still need the files, including while capture(false) is in flight.
+        if (capturing_ || phrases_pending()) {
+            for (auto& control : v.controls) {
+                if (control.action.kind == ControlKind::ModelDelete) {
+                    control.enabled = false;
+                }
+            }
+        }
         append_languages(v);
         append_themes(v);
     }
@@ -10689,6 +10698,7 @@ void App::dictation_event(const Dictation::Event& event, double now) {
     }
     case Kind::Paused:
         awaiting_pause_ = false;
+        dirty |= settings_open_;
         break;
     case Kind::Download:
         if (!download_) {
@@ -10961,7 +10971,10 @@ void App::start_download(const std::string& model) {
 }
 
 void App::delete_model(const std::string& model) {
-    pause_capture(); // It may be the model in use.
+    // Recheck on release in case a hosted capture started after the press.
+    if (capturing_ || phrases_pending()) {
+        return;
+    }
     std::error_code error;
     fs::remove(model_path(model), error);
     fs::remove(models_dir_ / nano_file, error);

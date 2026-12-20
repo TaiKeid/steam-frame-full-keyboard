@@ -2952,6 +2952,50 @@ void upgrade_during_capture_test() {
     wait_until(app, [&] { return editor_text(app) == "Hello there. Again."; });
 }
 
+void delete_while_pending_test() {
+    for (bool direct : {false, true}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.models_dir = directory.path / "models";
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        use_fake_helper(options, directory.path, "sleepwait");
+        write_config(directory.path, direct ? R"(,"dictation":"device","dictation_direct":true)"
+                                            : R"(,"dictation":"device")");
+        fs::create_directories(options.models_dir);
+        installed_model(options.models_dir / "ggml-small-q8_0.bin");
+        if (!direct) {
+            installed_model(options.models_dir / "cohere-transcribe-456M-v2.0-Q5_K.gguf");
+        }
+        const auto* id = direct ? "model-remove" : "model-action";
+        Sink sink;
+        App app(options, sink);
+        press(app, "Dictation");
+        open_settings(app);
+        require(has_control(app, id) && !control_enabled(app, id), "capture blocks deletion");
+        app.host_dictation_request("dictation.stop", nullptr);
+        require(!control_enabled(app, id), "pause must be acknowledged first");
+        wait_until(app, [&] { return !prompts_sent(directory.path).empty(); });
+        click(app, id);
+        require(app.dictation_model_ready() && !control_enabled(app, id),
+                "pending phrase keeps the installation");
+        std::ofstream(directory.path / "release-sleep-phrase").close();
+        wait_until(app, [&] { return control_enabled(app, id); });
+        click(app, "settings");
+        if (direct) {
+            wait_until(app, [&] { return !sink.text.empty(); });
+            require(sink.text == std::vector<std::string>{"Hello there."}, "one direct result");
+        } else {
+            require(editor_text(app) == "Hello there.", "one editor result");
+        }
+        open_settings(app);
+        click(app, id);
+        require(!app.dictation_model_ready(), "deletion works after the phrase finishes");
+    }
+}
+
 void held_cancel_test() {
     TemporaryDirectory directory;
     Options options;
@@ -5150,6 +5194,7 @@ int main(int argc, char** argv) {
         terminal_paste_tests();
         device_tests();
         held_cancel_test();
+        delete_while_pending_test();
         upgrade_during_capture_test();
         partial_model_test();
         fallback_tests();
