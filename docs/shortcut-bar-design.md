@@ -23,7 +23,7 @@ The bar is drawn in the texture's room above the case (`popup_margin`, 200 px), 
 
 | Piece | Geometry |
 | --- | --- |
-| Button | The size of left Ctrl on the full layouts: 69.5 × 62 layout units at their scale (73.3 × 65.4), the same on every layout, the flick layout's included (R379); drawn as a key in Ctrl's tone |
+| Button | The size of left Ctrl on the full layouts: 69.5 × 62 layout units at their scale (73.3 × 65.4), the same on every layout, the flick layout's included; drawn as a key in Ctrl's tone |
 | Gap between buttons | 6 layout units (6.3) |
 | Plate | The case's color and opacity, 12 px around the buttons, 90 tall, corners 18; its foot 10 px above the case |
 | Picker | A tab on the plate's right side, part of the plate: 44 × 56, centered on the plate's height, the plate's color and opacity, its two outer corners rounded. The whole tab is the button, with a three-line menu icon |
@@ -157,7 +157,7 @@ Up to 32 steps, run in order. A macro presses keys; it does not type text.
 
 A While held button is the exception to the first rule. Once its press lets go, its run is only finishing a pass, and a new press on it takes the hold again, so quick taps each act.
 
-A stream session takes a combination at once but passes it on to the PC only a while later (R369), so there a combination counts as delivered once it is estimated through to the PC (`KeySink::keys_through`), and the next combination, or a wait, follows from then. A stop then leaves at most one combination still on its way. The journal says when a run starts, as what kind of run into what kind of target, and why it ends, in fixed words: never a label, a key, an app or a profile.
+A stream session takes a combination at once but passes it on to the PC only a while later, so there a combination counts as delivered once it is estimated through to the PC (`KeySink::keys_through`), and the next combination, or a wait, follows from then. A stop then leaves at most one combination still on its way. The journal says when a run starts, as what kind of run into what kind of target, and why it ends, in fixed words: never a label, a key, an app or a profile.
 
 Keys are what streams take best: with Streaming support every key goes to the PC as a press and release with its modifiers, and through Moonlight as a key. The PC reads positions with its own layout.
 
@@ -252,7 +252,7 @@ Labels are typed and keys are recorded without leaving the editor, on a mini key
 - Recording starts from nothing: Done replaces the button's combinations. A shortcut stops at four combinations, a macro's Keys step at 32.
 - Recorded keys are key strokes, stored by the key's name. Nothing is recorded as a character.
 - Labels in other languages are typed by renaming a button in place on the bar, which uses the real keyboard.
-- Hiding the keyboard or sleep keeps the popup open as it was, with what was typed or recorded in it (R409). A mini key held down is let go and stops repeating, and a button waiting for Move or Copy goes back to its place.
+- Hiding the keyboard or sleep keeps the popup open as it was, with what was typed or recorded in it. A mini key held down is let go and stops repeating, and a button waiting for Move or Copy goes back to its place.
 
 ## Renaming in place
 

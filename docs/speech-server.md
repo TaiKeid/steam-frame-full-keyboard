@@ -2,7 +2,9 @@
 
 Dictation in **Self-hosted** mode sends each spoken phrase to a speech server you run on your own computer with a capable GPU. Full Keyboard ships no server; this guide sets up whisper.cpp's `whisper-server`, which answers the OpenAI-style requests described in [dictation](dictation.md#protocol). The keyboard needs only the server's address, for example `192.168.1.20:8031`.
 
-Dictation was released in 0.11.0. Of the setups below, only Linux with Vulkan and macOS with Metal have been verified; see [status of these instructions](#status-of-these-instructions).
+If you already run a compatible server, keep its address and model. The new Nano and Whisper selection runs on the Frame. To use it when the server is unreachable or times out, enable **Fall back to on device** in **Settings → Dictation** and confirm the model download if prompted. The headset handles speech locally for 30 seconds after a connection failure. A successful **Test** can end the wait early. [Buffered speech](dictation.md#on-device-recognition) stays local when the server returns.
+
+Of the setups below, only Linux with Vulkan and macOS with Metal have been verified. See [status of these instructions](#status-of-these-instructions).
 
 ## What you need
 

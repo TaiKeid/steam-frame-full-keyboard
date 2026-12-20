@@ -185,9 +185,9 @@ The small emoji key at the top of the left column (😊 beside the kana on the J
 
 Dictation was released in 0.11.0; the design is in [dictation](dictation.md). The Settings → Dictation card covers the common choices; all of it is stored in `config.json`:
 
-- `dictation`: `"device"` (the default), recognition on the Frame once its model is downloaded; `"server"`; or `"off"`.
+- `dictation` selects `"device"` (the default), `"server"` or `"off"`. For offline use, press **Download** beside **Model**. This installs Whisper small and Cohere Transcribe 2.0 Nano in one step. An existing Whisper installation still works while you decide whether to add Nano.
 - `dictation_device_model`: the Whisper format used alongside Cohere Nano, `"small-q8_0"` (the default); `"small-q5_1"` and `"small-q4_0"` exist for comparison.
-- `dictation_fallback`: `true` lets Server mode recognize a phrase on the Frame when the server cannot, once the model is downloaded.
+- `dictation_fallback` defaults to `false`. Set it to `true` to use the [on-device models](dictation.md#on-device-recognition) if a server is unreachable or times out. The automatic choice between Nano and Whisper also works in **On device** mode and needs no switch.
 - `developer_options`: `true` shows development-only rows in Settings, such as the Whisper model's format.
 - `dictation_server`: the user's own speech server as `host` or `host:port`; port 8031 is assumed.
 - `dictation_server_source`: `"shell"` when a shell set the server over the [integration protocol](integration.md#dictation), which keeps the editor's text out of its prompts; absent when the user chose it. Choosing or testing a server in the Dictation card removes it.
@@ -198,11 +198,19 @@ Dictation was released in 0.11.0; the design is in [dictation](dictation.md). Th
 - `dictation_direct`: `true` turns on Type as I speak: the mic key listens on the normal keyboard, and each phrase is typed into the focused application as soon as it is recognized, without the editor.
 - `dictation_recent_servers`: up to five server addresses that passed the Dictation card's Test, newest first, offered when entering the address. Unusable entries are skipped.
 
-Both are the **Send** row of the Dictation card in Settings, which also sets `dictation` (Off, On device or Self-hosted) and shows `dictation_server`, with a **Test** of the connection, and its **Type as I speak** switch sets `dictation_direct`. Each invalid field falls back independently, with a message naming the field. A bad send gap uses 20 ms; a bad Paste or Type as I speak value disables only that option.
+The **Send** row sets `dictation_send_gap_ms` and `dictation_send_paste`. The card also lets you choose the mode, test a server address and toggle **Type as I speak**. Invalid values fall back independently. A bad send gap uses 20 ms. An invalid Paste or Type as I speak value disables only that option.
 
 The API key for a provider is not stored here, but in `dictation-key` beside `config.json`, readable only by the user (see [speech server setup](speech-server.md#hosted-providers)). A bad mode turns dictation off. A bad server or URL is unset in memory and disables Server mode only when no valid endpoint remains; On device mode is unaffected. Other bad dictation fields use their defaults without changing valid neighboring fields. Saving from Settings preserves the hand-edited URL and model in the file, including invalid values, so their warnings remain until corrected.
 
-A language profile offers dictation with a `dictation` object holding its Whisper language code, for example `"dictation": {"language": "en"}`, and optionally a `prompt` of at most 60 characters that goes before the editor's text in Whisper's prompt, to fix the script or punctuation, for example `"dictation": {"language": "zh", "script": "Hans", "prompt": "好的，没问题。"}`. Mandarin accepts `Hans` for Simplified output and `Hant` for Traditional. Only `Hans` opts into Nano for Mandarin. If a script is specified without a prompt, Whisper receives the corresponding bundled script hint. A custom prompt takes precedence. Profiles without a script retain Whisper for `zh`. Every bundled profile has one except external Japanese JIS, which types through the system's input method. The mic key shows when dictation is configured and the active language has a `dictation` object. With a composer, readings commit into the editor.
+Every bundled profile except Japanese JIS includes a `dictation` object. Set `language` to the two- or three-letter lowercase speech code, for example `"dictation": {"language": "ja"}`. The [active profile](dictation.md#languages) selects the recognizer. Nano uses the language alone. Whisper and compatible servers can also use an optional `prompt` of up to 60 characters.
+
+| Mandarin profile | Offline recognition | Default Whisper prompt |
+| --- | --- | --- |
+| `{"language": "zh", "script": "Hans"}` | Nano for Simplified Chinese, with Whisper fallback | 好的，没问题。 |
+| `{"language": "zh", "script": "Hant"}` | Whisper for Traditional Chinese | 好的，沒問題。 |
+| `{"language": "zh"}` | Whisper for compatibility with older profiles | None |
+
+Only `zh` accepts `script`. A nonempty custom `prompt` overrides the script hint. The [mic key](dictation.md#mic-key-visibility) also requires a usable recognition mode. When a composer is active, its readings commit into the editor.
 
 In dictation mode the keyboard edits a local editor and sends nothing to the target. The function keys, Tab, Insert, Ctrl, Super, Alt, Steam, Menu, the side column's Cut, Copy and Paste and the emoji key give way to the editor, a Send key, an Undo key, and Cut, Copy and Paste keys that act on the editor alone. A layout without function keys, such as flick, gives the editor the reading line's room, so its keys keep their size. Send takes the right-hand modifiers' place, Tab's without them, or the emoji key's without either; without Esc, the mode adds one in the side column's top slot when that is free. Esc stops listening, leaves an empty editor, or asks before discarding text. Swipe typing works in it whenever it can be typed in, so not while listening, recognizing a phrase or sending.
 

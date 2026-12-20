@@ -20,6 +20,18 @@ The window shows the text field at the top and the keyboard below it. The keyboa
 
 ![The simulator converting にほんご, with 日本語 already typed into its field](images/simulator.png)
 
+### Testing dictation in a development build
+
+Set `FRAMEKEYBOARD_WHISPER_HOST` and `FRAMEKEYBOARD_COHERE_HOST` as described in [build dependencies](building.md#dependencies) before configuring the simulator. Its build preset targets only the simulator itself. Build the two recognizers in the same directory before launching it.
+
+```sh
+cmake --preset simulator
+cmake --build build/simulator --target framekeyboard-simulator whisper_engine cohere_engine
+./build/simulator/framekeyboard-simulator
+```
+
+The helper uses Python 3 and records through PipeWire's `pw-record`. In **Settings → Dictation**, **Download** installs the [speech models](dictation.md#on-device-recognition) in the simulator's own data directory. The simulator uses the PC's microphone. Test with non-sensitive speech.
+
 ## Pointers
 
 | Input | Acts as |
@@ -175,7 +187,7 @@ chmod +x Full_Keyboard_simulator-0.21.0-x86_64.AppImage
 ./Full_Keyboard_simulator-0.21.0-x86_64.AppImage --layout ja-flick-12 --language ja-flick
 ```
 
-It takes the same options as the simulator and keeps its settings in the same folder. Without FUSE, add `--appimage-extract-and-run`. It runs only on systems at least as new as the one that built it: its libraries are that system's, so it needs C and C++ runtime libraries at least as new, and a CPU those libraries were compiled for. The build prints the glibc version it needs. It does not include swipe typing unless built with the swipe engine, nor Mozc unless built with its server, and never dictation.
+It takes the same options as the simulator and keeps its settings in the same folder. Without FUSE, add `--appimage-extract-and-run`. The bundled libraries need a compatible CPU and C and C++ runtime libraries at least as new as those on the build system. The build prints the glibc version it needs. Swipe typing and Mozc depend on the engines included at build time. The standard `scripts/simulator-appimage.sh` package omits the dictation helper and speech engines.
 
 `scripts/simulator-appimage.sh` builds it into `out/simulator/`, with a `SHA256SUMS` file. It builds the `simulator` preset, copies the simulator and its composition engines into an AppDir, and bundles every library they load apart from the system's own C and C++ runtimes, graphics drivers and display, sound and system-service connections. `libstdc++` and `libgcc_s` stay on the host: child programs such as bubblewrap, Mozc and Python inherit the AppImage's library path, and bundling older runtimes could mask the versions they or graphics plugins need. The glibc scan includes Mozc's server as well as the simulator and modules. `usr/share/licenses/BUNDLED.txt` inside it lists each bundled library's package, version and license, beside the packages' license files. It needs:
 
@@ -208,7 +220,7 @@ Two-set Hangul (`ko-kr`) needs libhangul when building: the build makes its engi
 - **VR placement.** Moving, resizing and auto leveling are off. Pin, Recenter, Stay open over apps and Focus mode still show in the toolbar but have nothing to act on.
 - **Haptics and haptic sounds.**
 - **Steam.** Native keyboard replacement, Start with SteamOS, Streaming support and updates have no effect here; Streaming support can be ticked to read its questions, but nothing is installed. The field is not one of Steam's; the slow field only imitates their timing.
-- **Dictation.** The mic key shows only once dictation is set up in Settings, which downloads the speech models or needs a speech server. It would then listen through the PC's microphone. Dictation has not been checked in the simulator.
+- **Headset audio.** A [development build with dictation](#testing-dictation-in-a-development-build) can use local speech models or a speech server. The PC cannot reproduce the Frame's microphone filters, headset removal or VR workload.
 - **Swipe typing**, unless the build includes the swipe engine ([building](building.md#dependencies)); without it, Settings keeps swipe typing off.
 - **A full text editor.** The field has no undo or rich text, and ↑ and ↓ move between lines separated by line breaks, not wrapped lines.
 

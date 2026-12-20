@@ -1,6 +1,6 @@
 # Dictation
 
-Dictation turns speech into text. The user speaks into a local editor on the keyboard, corrects the text there, and sends it to the focused application in one go; or, with **Type as I speak**, each phrase is typed into the application as soon as it is recognized. The Frame records audio, splits it into phrases, edits text and types it. Each phrase is turned into text either by a speech server the user hosts elsewhere on the network, or by a small model on the Frame. Dictation was released in 0.11.0.
+Dictation turns speech into text. Speak into the keyboard's editor, correct the draft and press **Send** when ready. With **Type as I speak**, recognized text goes straight to the focused application. The Frame records audio and splits it into phrases in both modes.
 
 ## Recognition modes
 
@@ -10,12 +10,14 @@ The **Dictation** setting chooses one of three modes:
 - **On device** (default) runs Cohere Transcribe 2.0 Nano and multilingual Whisper small offline on the CPU. The selected keyboard language and script determine which engine handles each phrase.
 - **Self-hosted** (`server`): a speech server the user runs on a computer with a capable GPU. The reference setup uses multilingual Whisper large-v3-turbo. A hosted OpenAI-compatible provider can take its place through `config.json` (see [hosted providers](#hosted-providers)).
 
-The modes never switch on their own. Audio never goes to a server while On device is chosen. In Self-hosted mode, the opt-in **Fall back to on device** switch lets the Frame recognize a phrase the server could not, because it was unreachable or timed out, once the model is downloaded.
+For offline use, open **Settings → Dictation**, leave **On device** selected and press **Download** beside **Model**. Confirm the 588 MB download and choose **Apply and save** if you changed modes. Already have Whisper? You can keep using it or press **Download** to add just Nano (323 MB).
+
+**On device** keeps every phrase on the Frame. The automatic choice between Nano and Whisper needs no setup. **Fall back to on device** is a separate, optional switch for **Self-hosted**. With the local models ready, it lets the headset take over when the server is unreachable or times out.
 
 ### Why on device uses the CPU
 
 - **The GPU belongs to VR.** The headset renders the dashboard, the keyboard and any game on it. Whisper on the Frame's GPU made the dashboard barely responsive, heated the SoC, drew about 17 W, and ggml's Vulkan scheduler aborted on a short clip. A recognizer that can stall or crash rendering is not acceptable in a headset, so the engine is built without a GPU backend.
-- **The CPU is fast enough for small.** With the Frame's dot-product and int8 matrix instructions, 8-bit small recognizes a phrase in about 2 s with 5.2% word errors in English and 5.4% in Spanish, at `nice 10`, so VR and games keep priority. Larger models were too slow on the Frame alongside VR.
+- **Recognition runs at low priority.** Each engine uses four CPU threads at `nice 10`. See the [Frame measurements](#frame-measurements) for processing time and memory use.
 - A self-hosted server can run larger models and use a desktop GPU. The server comparisons below used Whisper small as the on-device baseline.
 
 ### What the keyboard configures
@@ -26,9 +28,9 @@ The modes never switch on their own. Audio never goes to a server while On devic
 ## Languages
 
 - Every bundled language profile offers dictation except Japanese JIS, which types through the system's own input method and so cannot receive dictated text. A profile without dictation support hides the mic key.
-- Nano handles Arabic, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Simplified Mandarin Chinese, Spanish and Vietnamese.
-- Whisper handles every other language, including Czech, Russian, Turkish and Ukrainian. Traditional Pinyin, Zhuyin, Quick and Cangjie always use Whisper with the Traditional Chinese prompt. A `zh` profile without an explicit `Hans` script also stays on Whisper.
-- A profile's `dictation` object holds its Whisper language code and, where needed, a [script prompt](#script-prompts) (see [configuration](configuration.md#dictation)).
+- With both models installed, Nano handles Arabic, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Simplified Mandarin Chinese, Spanish and Vietnamese. The keyboard supplies the selected language. It does not detect a different spoken language automatically.
+- Whisper handles the other 33 language codes, including Czech, Russian, Turkish and Ukrainian. Traditional Pinyin, Zhuyin, Quick and Cangjie use Whisper with a Traditional Chinese hint. A custom `zh` profile without an explicit `Hans` script also stays on Whisper.
+- Japanese dictation can return kanji and kana regardless of whether you type with Romaji, Kana or Flick. For Mandarin, [profile settings](configuration.md#dictation) select the intended script. Recognition can still mix character forms, so review the draft before sending.
 
 ## Mic key
 
@@ -38,9 +40,9 @@ The mic key is the tall key at the bottom of the side column, below Cut, Copy an
 - **Type as I speak:** pressing it starts capture without leaving the normal keyboard.
 - **While capturing:** five vertical bars replace the mic icon. They stay in place while the speech level passes through them from right to left, each bar easing to its new height; the left ones are fainter. They are flat during silence, and silence repaints nothing.
 - **Start and stop felt in the hand:** when listening starts, the controller that last pressed gives two light rising ticks; when it stops, for any reason, one soft low pulse. Silence or a full editor can end listening while the eyes are on the text.
-- **While recognizing:** while a spoken phrase waits for its text, a short bright segment circles just inside the key's border. The phrase still being spoken does not count. On device, recognition takes seconds, and this shows it is under way.
+- **While recognizing.** A bright segment circles the key's border while the keyboard waits for a completed phrase. It starts after you finish speaking.
 - **Where speech is recognized:** a small icon in the key's top-right corner says where phrases go: a headset for On device, a computer for Self-hosted, a cloud for a hosted provider. It tells before anyone speaks whether audio leaves the headset. In the editor it sits left of the counter. With fallback enabled it shows the headset during the active server’s retry interval. It returns to the computer or cloud for fresh speech when that interval expires, the server recovers or the selected route changes. Speech already buffered for local recognition stays local. A late result from an older route cannot change the indicator.
-- **While the model downloads:** the key stays shown but disabled, with a slim progress track along its foot.
+- **During a model download.** A slim bar on the mic key shows progress. You can start a new recording once the transfer stops and the selected recognition mode is ready.
 
 ## Dictation mode
 
@@ -67,7 +69,7 @@ The mic key is the tall key at the bottom of the side column, below Cut, Copy an
   - Each phrase is sent to the recognizer while capture continues, and is inserted at the cursor as soon as its text returns.
   - It appears word by word, one word every 20 ms, as if typed very fast; Japanese and Chinese, without spaces, appear a character every 10 ms. Typing into the editor waits until it has appeared, and Esc or the mode's keys show the rest at once.
   - Silence is never sent. Whisper invents text for empty audio, such as " you" for half a second of silence.
-- **Context:** Whisper receives up to 200 characters of the text before the cursor as Whisper's prompt. This improves casing, punctuation and names, and makes inserting in the middle of the text read naturally.
+- **Context.** Nano receives audio and a language code. For Whisper and compatible servers, the profile hint and text before the cursor share a 200-character prompt. [Shell-selected servers](integration.md#dictation) receive only the profile hint. A queued phrase keeps the profile and permissions it had when captured.
 - **Order:** resuming while a phrase is still pending queues the new audio, and phrases are inserted in order.
 - **Late text:** a phrase is inserted at the cursor as it is when its text arrives, even if the cursor moved or the text changed meanwhile.
 - **Waiting:** if a phrase takes longer than about 1 s, a band over the editor's foot says it is waiting for recognition.
@@ -77,7 +79,7 @@ The mic key is the tall key at the bottom of the side column, below Cut, Copy an
 
 For Whisper, a language profile can put a short sentence of up to 60 characters before the context:
 
-- **Chinese:** 好的，没问题。 for simplified and 好的，沒問題。 for traditional. They fix the script, which Whisper otherwise chooses by itself, and keep Chinese punctuation.
+- **Chinese.** Whisper uses the hint `好的，没问题。` for Simplified Chinese and `好的，沒問題。` for Traditional Chinese. Both help with punctuation.
 - **Japanese:** はい、そうですね。. Without it Whisper often leaves out 、 and 。, and a context without them makes every following phrase leave them out too.
 - **English, Spanish and the other languages** have none.
 
@@ -86,7 +88,7 @@ Short conversational sentences are used rather than descriptions such as 以下�
 ### Joining and cleanup
 
 - **Spaces:** in space-separated languages a space is added at either edge where needed; in Japanese and Chinese, none.
-- **Casing:** Whisper's casing is kept. The context prompt already tells it when a phrase continues a sentence, and lowercasing would break "I" and names.
+- **Casing.** The keyboard preserves the recognizer's casing unless the field requests a change. For queued phrases and live words, language-specific casing and spacing follow the original capture.
 - **Final period:** when text follows the cursor, the phrase's final period is dropped.
 - **Cleanup of returned text,** which is untrusted input:
   - It must be valid UTF-8, or the phrase is dropped. Whisper can emit invalid UTF-8.
@@ -165,7 +167,7 @@ The **Type as I speak** switch on the Dictation card skips the editor. The mic k
   - The prompt is asked for once, before the first partial, and the final request reuses it, so the phrase's own early words never become its context.
   - Each partial uploads the phrase so far: several times the audio of the final request alone, still only to the configured server.
   - Live words stay server-only: on device, recognizing every second would keep four cores busy. The editor does not use live words.
-- On device, Type as I speak types each phrase when it is recognized, about 2 s after it ends.
+- On device, **Type as I speak** waits for each complete phrase. [Recognition time](#frame-measurements) varies with the model and phrase length.
 - No character limit and no counter; the output queue paces delivery.
 - **Order:** each phrase goes into the output queue after keys already queued, cut into commits of at most 32 characters, the most the local text path takes at once. While the queue is full, a composer reading is in progress, or a failure waits for its retry, recognized phrases wait in order. More than about 1000 characters waiting pause listening, with a message; what was said still types.
 - **Delivery:** phrases follow the **Send** setting. Typed, they go out a character at a time at the chosen pace. With **Paste**, each phrase replaces the clipboard and is pasted with Ctrl+V like Send's text; the next phrase waits until the application has taken it. Steam's own fields, and games Steam streams with Streaming support, keep their direct path. If the clipboard is unavailable, as SteamOS's Desktop's own can be while the Desktop has the keys, or Ctrl+V cannot be pressed, the session types instead; if the application does not take a pasted phrase within 2 s, listening pauses, since it may still arrive.
@@ -221,8 +223,8 @@ The **Dictation** card is fourth: Languages and Layouts, General, Typing, Dictat
   - **Self-hosted** (`server`): the user's own speech server.
 - **On device:**
   - Local recognition and downloads require an executable Whisper runner. Without it, existing files can still be deleted and a speech server can still be used. A Whisper-only build downloads just Whisper.
-  - The **Model** row shows the model's size and state: not downloaded, downloading with its progress, ready or failed, with **Download**, **Cancel** or **Delete**.
-  - Applying a change to On device, the fallback or the format without the model asks first ("Download the speech model?"), naming the download size; Cancel applies nothing. Any other Apply does not ask, so the default needs the Model row's **Download**. Progress also shows on the main keyboard without blocking it ("Downloading the speech model: 45%"), and the mic key stays disabled until the model is ready.
+  - The **Model** row shows the remaining download size, progress during a transfer or **Ready** when both files are installed. **Cancel** stops a transfer and preserves completed files.
+  - Changing the mode, enabling fallback or selecting a different Whisper format can prompt for a download when the required Whisper file is missing. Cancelling the prompt leaves the change unapplied. If Whisper is ready, adding Nano is optional and requires pressing **Download**. During a transfer, listening pauses and the mic shows progress. The draft and pending phrases are preserved.
   - **Delete** removes the selected Whisper format and Nano. When a download or repair is available, a separate Delete button lists the files you can remove offline, including incomplete files.
   - **Format** row, only with `developer_options` in `config.json`, to compare formats: 8-bit (default), 5-bit and 4-bit. 4-bit downloads the 488 MB f16 file and makes a 145 MB model from it, shown as "488 → 145 MB" when Nano is already installed, or "811 → 469 MB" with Nano so it does not look larger than 5-bit.
   - Back discards a pending format change without stopping a confirmed download. If the reopened card needs a different, missing format, Apply waits until the transfer finishes or is cancelled. Downloading that other format requires a new confirmation.
@@ -249,13 +251,13 @@ Settings has no text fields of its own, and its cards cover the keys. Selecting 
 
 `dictation_server` can also be edited in `config.json`, over SSH or in Desktop Mode, like every other setting.
 
-Full Keyboard never scans the network or discovers servers. It contacts only the address the user typed: Test checks that address, and phrases go to it while capturing.
+Full Keyboard does not scan the network. It uses the configured address or provider URL. A **Test** checks the pending address or the configured URL. Queued speech keeps its original destination.
 
 ### Mic key visibility
 
-The mic key appears only when the active language profile has a `dictation` object and dictation is usable:
+The mic requires a language profile with a `dictation` object. It is unavailable in fields marked as a password or PIN. A model transfer temporarily blocks new recordings in either mode, including starts requested by a shell.
 
-- **On device:** the model is ready and not being downloaded (while it downloads, the key is shown disabled).
+- **On device** requires an executable Whisper runner and a file of the expected size for the selected Whisper format. Whisper alone is enough. Nano alone is insufficient.
 - **Self-hosted:** a server address, or `dictation_url`, is set.
 
 ## On-device recognition
@@ -266,23 +268,35 @@ Recognition on the Frame's CPU when no server is used, or as the opt-in fallback
 - **Installation.** The confirmation lists only the missing files and their combined download size. The helper downloads Whisper first, then Nano, from pinned Hugging Face revisions over HTTPS with restricted redirects. It verifies each file’s byte count and SHA-256 before renaming its private temporary file into `$XDG_DATA_HOME/framekeyboard/models/` (default `~/.local/share/framekeyboard/models/`). Cancellation or failure keeps any completed file. A retry checks installed file sizes and fetches only missing or incorrectly sized files. The local 4-bit conversion has its own expected output size. **Delete** removes both Nano and the selected Whisper format.
 - **Engines.** The helper starts one of `framekeyboard-cohere` and `framekeyboard-whisper` as a low-priority child. Both use a JSON header and 16-bit PCM over stdin and a JSON reply over stdout. Nano runs in verbatim mode with an explicit language and no text context. Whisper retains the profile prompt and editor context. Neither engine listens on the network or logs speech.
 - **Threads and priority:** 4 threads at `nice 10`.
-- **Lifetime.** The helper loads the selected engine on the first phrase, stops it before switching models and unloads it after 60 seconds idle. Cancellation kills the active child.
+- **Lifetime.** The worker loads a model on the first local phrase, stops it before switching models and unloads it after about 60 seconds without local recognition. Server requests and an open microphone do not reset this timer. Cancelling an in-flight local request stops its process.
 - **Local recovery.** If Nano is absent, fails to run or returns an empty result for detected speech, the same job can use Whisper once within the existing deadline. No retries follow cancellation, timeout, silence or a result rejected by cleanup. Only one final result can reach the keyboard.
 - After a failed Nano launch, child exit or two consecutive inference errors, the helper keeps using Whisper for 60 seconds before trying Nano again. An empty result or a clip reaching its decoding limit can fall back individually without triggering this cooldown.
-- **Time limit:** 30 s per phrase on the device; with the fallback, the server's 10 s and then the device's 30 s. A timeout says the device took too long rather than blaming the server.
-- **Fallback:** with **Fall back to on device**, a phrase the server cannot recognize because it is unreachable or timed out goes to the engine, and its text is marked as recognized on the device, while the [place icon](#mic-key) follows the active retry interval. Live-word partials never fall back. Connecting to a server gives up after 3 s, without a second attempt, so the fallback starts quickly even when a firewall silently drops the connection. After a connection failure or timeout, recognition stays on device for 30 s and live uploads pause. A successful server test can end this wait early. Pausing and resuming with the same endpoint keeps the original deadline, even across language changes. A different endpoint starts with no delay.
+- **Time limit.** Startup, Nano and any Whisper retry share a single 30-second local budget per phrase. With server fallback, that budget starts after the server attempt. The error message identifies which phase timed out.
+- **Server fallback.** With **Fall back to on device** enabled, an unreachable server or a timeout sends the complete phrase through the same local model selection. Live previews pause. After a connection failure or timeout, new speech stays on the Frame for 30 seconds. A successful **Test** of the same server can end this wait early. Pausing and resuming with the same endpoint keeps the original deadline, even across language changes. A different endpoint starts with no delay. The [mic icon](#mic-key) reflects the current destination.
 - **Buffered speech.** A phrase containing audio taken during local fallback stays on the device, including its pre-roll and live guesses. The worker keeps that decision even if the server recovers while the phrase is queued. Since recorder bytes have no timestamps, a read crossing the retry boundary and its buffered backlog also stay local. The next fresh phrase can use the server again.
-- **Limits:** a phrase recognized within about 3 s of its end; at most about 450 MiB while loaded and nothing once unloaded; no noticeable effect on a running game.
-- **Features:** editor dictation and Type as I speak, without live words.
+
+### Frame measurements
+
+With SteamVR running, both engines transcribed the same 80 FLEURS recordings on the Frame using four CPU threads. The sample had 20 clips each in English, Spanish, Japanese and Mandarin, lasting 5–15 seconds. Times exclude model loading, speech capture and the pause that ends a phrase.
+
+| Measurement | Nano Q5_K | Whisper small Q8_0 |
+| --- | ---: | ---: |
+| Median recognition time | 1.03 s | 1.92 s |
+| 95th percentile | 1.47 s | 2.15 s |
+| Peak process memory | 442 MiB | 471 MiB |
+
+Phrase length matters. For 16 three-second excerpts, median recognition took 0.38 s with Nano and 1.77 s with Whisper. On eight longer clips of about 22–25 seconds, the medians were 2.56 s and 2.33 s respectively. These small samples describe prerecorded audio. Memory varies with the clip, and the tests did not measure battery life or game performance.
 
 ### Why these model choices
 
+The following comparisons cover Whisper small only. The **Format** setting changes Whisper while Nano stays at Q5_K.
+
 - **8-bit:** 4- and 8-bit models use ggml's ARM int8 matrix paths (`i8mm`, `dotprod`); 5-bit has none and takes about 2.5 times as long. 8-bit has the best accuracy, is only 0.1–0.2 s slower than 4-bit, and is hosted ready-made at the pinned revision, so the Frame needs no conversion step. 4-bit loses about a point in Spanish.
-- **Multilingual, not `small.en`:** the English-only model gains nothing in English, so one model serves every language.
+- **Multilingual Whisper** covers every supported language, including English. The English-only version showed no improvement in the English test.
 - **4 threads:** fewer are clearly slower (about 3.3 s with 2 and 2.4 s with 3 for a 10 s clip); 6 saves only 0.1 s.
 - **30 s window:** Whisper's normal window makes latency nearly fixed, so a 3 s phrase takes almost as long as a 10 s one. A window sized to the clip is faster, but made every model repeat sentences on some clips and turned large-v3-turbo into mixed-language gibberish, so the full window is always used.
 
-| Model on the Frame (4 threads, `nice 10`) | Word errors | 3 s phrase | Peak memory |
+| Whisper on the Frame (4 threads, `nice 10`) | Word errors | 3 s phrase | Peak memory |
 | --- | --- | --- | --- |
 | small 4-bit (`q4_0`) | EN 5.4%, ES 6.5% | 1.8 s | 312 MiB |
 | small 5-bit (`q5_1`) | EN 5.4%, ES 5.4% | 5.1 s | 352 MiB |
@@ -304,24 +318,24 @@ Recognition on the Frame's CPU when no server is used, or as the opt-in fallback
 
 ### Protocol
 
-The keyboard knows only the server address. Each phrase is one plain HTTP request in the widely implemented OpenAI-style transcription format, so existing self-hosted servers can answer it:
+For a server entered as `host:port`, the keyboard sends a complete phrase in a plain HTTP request using the OpenAI-style transcription format. [Live words](#type-as-i-speak) can also send partial audio before the phrase ends.
 
 - `POST http://<host>:<port>/v1/audio/transcriptions` as `multipart/form-data`, with these fields:
   - `file`: the phrase as a 16 kHz mono 16-bit WAV, always named `phrase.wav`;
   - `language`: the Whisper code from the language profile;
-  - `prompt`: the profile's script prompt followed by the context text;
+  - `prompt`, when present, contains the profile's script hint and any permitted context. A server chosen by a shell receives only the profile hint.
   - `response_format=json` and `temperature=0`.
 - The reply is JSON with a `text` field.
 - **Path fallback:** if the server answers 404 on `/v1/audio/transcriptions`, the keyboard tries whisper.cpp's default `/inference` once, with the same fields, and remembers which path worked. A `whisper-server` started without `--inference-path` therefore works too.
 - **Model name:** sent as `model` only when `dictation_model` is set in `config.json`. Some servers need it, for example Speaches unless a default model is configured; `whisper-server` ignores it.
 - **Server-side configuration:** the model, GPU, threads and decoding options belong to the server's own configuration.
 - **Timeout:** 3 s to connect and 10 s per phrase. A refused connection is retried once; that is safe because nothing is typed before the text returns. A connection that timed out is not retried, since it already took the whole 3 s.
-- **One request at a time:** a phrase is sent only after the previous one returned and was inserted. The keyboard, not the helper, supplies each phrase's prompt from the editor as it is then, so its context includes the phrase before it, as cleaned, joined or edited. Servers answer in well under half a second, so this costs little.
+- **One recognition request at a time.** The keyboard supplies the prompt when the helper reaches a phrase. It can include the preceding phrase as inserted or edited. With live words, the first partial request and the final request share the same prompt.
 - **Reply limits:** a reply larger than 64 KB is rejected before it is parsed, and only the `text` field is read.
 - **API key:** when a key file exists, it is sent as `Authorization: Bearer <key>`, only over HTTPS, and only to the host of the configured URL. Redirects are never followed. A rejected key (HTTP 401 or 403) and a rate limit (HTTP 429) get their own error messages.
 - **Test:** sends half a second of silence and expects a valid reply. A reply with empty or invented text passes: any valid reply with a `text` field shows the server is reachable and speaks the protocol.
 
-**Why one request per phrase:** Whisper transcribes whole clips anyway, phrase detection is cheap on the Frame, and stateless requests keep any compatible server usable. Audio is about 32 KB per second of speech, and the network adds only 30–50 ms per phrase over Wi-Fi.
+The server needs no session state between requests. A second of uncompressed speech takes about 32 KB. Live previews send the growing phrase repeatedly.
 
 ### Hosted providers
 
@@ -363,7 +377,7 @@ Measured with 80 FLEURS test clips (CC-BY-4.0), 20 each in English, Spanish, Jap
 | medium q5_0, desktop CPU, 8 threads | 3.4% | 3.5% | 6.2% | 10.3% | 0.84–3.88 s |
 
 - **Turbo is the right default:** close to large-v3's accuracy at medium's speed or better.
-- **Use a GPU:** a desktop GPU answers a phrase in well under half a second; CPU-only speed varies widely between computers. Accuracy is the same on every machine for a given model; only speed differs.
+- **Hardware.** The desktop GPU in this test answered in under half a second. CPU timings varied substantially. Results can also differ slightly across backends.
 - **First request:** a GPU backend can take several seconds on the first request of a new process while it prepares itself, so a long-running server pays this once.
 - **Chinese** stays around 10% for every model, partly from how the reference text writes numbers and wording.
 
@@ -383,7 +397,7 @@ The repository ships instructions only, no server code; they are in [speech serv
 
 ## Privacy and security
 
-- **When audio leaves the Frame:** only in Self-hosted mode, only to the configured host, and only for a dictation session's phrases or a Test, including phrases still queued when capture stops.
+- **When audio leaves the Frame.** Only **Self-hosted** sends speech to the configured endpoint. It can send live previews, complete phrases and queued speech after capture stops. The prompt can include text from the editor or prior phrases. **Test** sends synthetic silence. Audio captured during local fallback stays local, including any part of the next phrase that was already buffered.
 - **On the Frame:** audio and editor text stay in memory only. No audio, transcript or editor text is logged or written to disk; the log records only lengths, codes and why a session stopped. The helper inherits no output, sends fixed error codes, and puts no text or audio into arguments, the environment or files. Neither the helper nor the engine can dump core.
 - **Clipboard:** the keyboard never reads the clipboard. It writes it only when Send, or KDE Desktop Unicode on the Typing card, is set to Paste, and when it types characters beyond ASCII into Moonlight ([streamed games](streamed-games.md#through-moonlight)); it then holds just that text.
 - **Plain HTTP on the local network:** host and port only means no encryption or authentication. Anyone on the local network can reach the server, and audio and text cross the network unencrypted. Therefore:
@@ -421,7 +435,7 @@ Keyboard to helper:
 
 | Packet | Meaning |
 | --- | --- |
-| `{"op":"configure","server":"host:port"}` or `{"op":"configure","url":"https://…/v1"}`, or `{"op":"configure","device":"<model file>"}`, with optional `"model"`, `"language"`, `"script"`, `"turkic"`, `"device_prompt"` and `"withhold_context"`, and, with a server, `"device"`, `"fallback"` and `"route_id"` | Recognition target for the following session. `server` defaults to port 8031 and path `/v1`, and may fall back to `/inference`; `url` is used as given. |
+| `{"op":"configure","server":"host:port"}` or `{"op":"configure","url":"https://…/v1"}`, or `{"op":"configure","device":"<model file>"}`, with optional `"model"`, `"language"`, `"script"`, `"turkic"`, `"live"`, `"device_prompt"` and `"withhold_context"`, and, with a server, `"device"`, `"fallback"` and `"route_id"` | Recognition target for the following session. `server` defaults to port 8031 and path `/v1`, and may fall back to `/inference`; `url` is used as given. |
 | `{"op":"capture","on":true}` / `{"op":"capture","on":false}` | Start or resume capture, or pause it. Pausing ends the phrase being spoken, which is still recognized. |
 | `{"op":"prompt","id":N,"text":"…"}` | The prompt for phrase N, sent in answer to `ready`: the profile's script prompt, then the context, at most 200 code points in all. |
 | `{"op":"cancel"}` | Stop capture and drop every pending phrase. The helper answers `cancelled`. |
@@ -437,6 +451,7 @@ Helper to keyboard:
 | `{"op":"route","id":N,"until":T}` | For capture route N, skip the server until monotonic time T in seconds. Zero means the server is eligible now. The helper reports this at configuration and on changes. The keyboard expires the indicator even without another phrase. |
 | `{"op":"phrase","id":N}` | A phrase started. |
 | `{"op":"ready","id":N,"hint":"…","restricted":false,"unspaced":false,"turkic":false}` | The keyboard replies with the original profile hint and, when permitted, current context. The captured spacing and Turkic casing rules apply to live words and the final result. A shell-selected server can only receive the hint. |
+| `{"op":"partial","id":N,"text":"…"}` | Server preview for live words. The final result supplies the remaining text. |
 | `{"op":"text","id":N,"text":"…"}` | Cleaned text for phrase N, with `"device":true` when the fallback recognized it on the Frame. |
 | `{"op":"dropped","id":N,"reason":R}` | Phrase N produced nothing usable: `empty`, `invalid` or `too-long`. |
 | `{"op":"capture","on":false,"reason":R}` | Capture stopped by itself: `silence` after 60 s without speech, or an error code. |
@@ -447,9 +462,9 @@ Helper to keyboard:
 | `{"op":"test","ok":true}` / `{"op":"test","ok":false,"reason":R}` | The Test result. |
 | `{"op":"download","state":S,…}` | Download state: `progress` with `done` and `total` bytes, at most once per percent; `quantizing`; `ready`; or `failed` with a reason. |
 
-Error codes: `no-microphone`, `capture-stopped`, `not-configured`, `unreachable`, `timeout` (server), `device-timeout` (including local fallback), `server-error`, `bad-reply`, `key-rejected`, `rate-limited`, `backlog-full`, `keyboard-stalled`, `invalid-command`.
+Error codes: `no-microphone`, `capture-stopped`, `not-configured`, `unreachable`, `timeout` (server), `model-missing`, `device-failed`, `device-timeout` (including local fallback), `server-error`, `bad-reply`, `key-rejected`, `rate-limited`, `backlog-full`, `keyboard-stalled`, `invalid-command`.
 
-- **Timing:** phrase detection counts samples, not wall-clock time, so a test recorder can stream a recording at full speed. Only `alive` and the request timeouts use the clock.
+- **Timing.** Phrase detection counts samples, so a test recorder can stream a recording at full speed. The helper uses monotonic time for watchdogs, request limits, retry intervals and idle unloading.
 - **Backlog:** at most 8 phrases and 120 s of audio wait for recognition. Beyond that, the helper reports `backlog-full`.
 - **Shutdown:** the helper exits on socket end-of-file, `SIGTERM` or a stall, and stops `pw-record` first. If the helper is killed, `pw-record` dies on its next write to the closed pipe.
 

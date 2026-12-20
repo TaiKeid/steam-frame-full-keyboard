@@ -63,6 +63,9 @@ Cut, Copy and Paste send Ctrl+X, Ctrl+C and Ctrl+V. In a terminal opened from th
 | --- | --- |
 | Keyboard is missing | Open the dashboard, wake the headset, then launch Full Keyboard again to recenter |
 | Keyboard is offscreen | Relaunch while it is running, or use the recenter icon |
+| The mic key is missing | Check **Settings → Dictation**. For **On device**, press **Download** beside **Model**. For **Self-hosted**, check the server address. Japanese JIS and fields marked as passwords or PINs disable dictation. |
+| Dictation works but Settings still offers a download | If Whisper is already installed, you can continue using it. **Download** adds Nano for [supported languages](dictation.md#languages) or replaces incomplete files. The confirmation shows the remaining download size. |
+| The mic shows a headset after a server failure | With **Fall back to on device** enabled, wait 30 seconds or use **Test** after the server recovers. Speech captured during fallback stays on the headset. |
 | App exits immediately | Run `~/.local/bin/framekeyboard` in a terminal and read the error; check that the VR session is running |
 | Keys do not reach a local app | Focus a harmless text field first; check the Unicode text connection and chosen profile |
 | Keyboard paused or disconnected | Wait for the compositor; native and Unicode connections retry in the background and old holds are cleared |

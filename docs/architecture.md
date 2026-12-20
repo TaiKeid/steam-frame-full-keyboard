@@ -306,6 +306,14 @@ The picker is a second view of the same panel. `emoji_layout()` derives its keys
 
 `EmojiGlyphs` keeps emoji images off the VR thread. Its worker owns its own Pango font map, HarfBuzz buffer and Cairo surfaces: it checks once which sequences the color emoji font draws as one glyph, then draws images in the order App requests (nearest the view first), keeping at most 8 MB. A bitmap font's images are decoded from its PNG data rather than drawn as glyphs, so Cairo's glyph cache holds no second copy outside that limit. Closing the picker frees every image but Recent's and Favorites'. Only App's thread releases images, in `request()`, which runs from `tick()` and never during painting. The panel copies finished images and repaints only the grid, tab row and popup rectangles when they change. `bundled_emoji()` parses `emoji/emoji.tsv`, embedded at build time like the default profiles.
 
+## Dictation routing
+
+App snapshots the active profile and destination when capture starts. The [helper](dictation.md#helper-protocol) keeps that target with each queued phrase. When it requests a prompt, App combines the original profile hint with the permitted context at the cursor. The phrase also carries its spacing, casing and timeout rules through live previews and final delivery.
+
+App checks the Whisper executable and the size of the selected file to decide whether offline recognition is ready. A single recognition worker owns the local speech process. It uses Nano for [eligible profiles](dictation.md#languages) when available and stops the old process before switching models. Nano and any Whisper retry share one local deadline. The worker also unloads an idle model while the microphone or server remains busy.
+
+In server mode the helper shares a retry deadline across consecutive captures on the same endpoint. Audio buffered during local fallback stays local through the end of its phrase. The keyboard uses the current route ID and deadline for the mic icon, so an older request cannot redirect new speech.
+
 ## Code map
 
 | Area | Files |

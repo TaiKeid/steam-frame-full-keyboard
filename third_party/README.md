@@ -123,14 +123,14 @@ verifies both source archives before building. Users download the
 of [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
 (Apache 2.0) directly from Hugging Face through Settings.
 
-The optional `framekeyboard-whisper` engine statically links
+The `framekeyboard-whisper` engine statically links
 [whisper.cpp v1.9.6](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.6)
 and its bundled GGML 1.0.0 (commit `96ec4d9823e9d0211944172da35f9f29134af990`,
 MIT, `whisper.cpp/LICENSE`). `tools/build-whisper.sh` builds it from that pinned
 checkout for the CPU only; the source is not vendored. whisper.cpp's own
 `whisper-quantize` tool from the same checkout is installed beside it for the
-development 4-bit model. The Whisper model is not bundled: the user downloads
-it from Settings (docs/dictation.md, On-device recognition).
+development 4-bit model. Frame releases include both CPU engines and the
+quantizer. Users download the speech models through Settings.
 
 ## AppImage runtime
 

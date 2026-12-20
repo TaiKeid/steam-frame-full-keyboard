@@ -11,6 +11,7 @@ The public name is **Full Keyboard for Steam Frame**; the launcher label is **Fu
 - In the staged keyboard and simulator, check each pack's `model.json` hashes, license and notices. Test all three phonetic methods without network access. Keep the source archives, previous packs and training files out of the keyboard package.
 - Run host tests and build the ARM64 package from a matching Frame sysroot.
 - Run the safe ARM64 core tests on Frame and record the manual checks in [acceptance](acceptance.md). Do not turn untested items into claims.
+- Check [dictation](acceptance.md#dictation) on a fresh installation and an upgrade with Whisper already installed. Verify that the package contains both CPU runners, their licenses and the quantizer, and that speech models download only after confirmation.
 - Regenerate the [README image](building.md#refresh-the-readme-image) if the default appearance changed.
 - Validate a clean install, update, rollback, and uninstall; preserve user settings.
 - Run the release's installer on the Frame from a download: a first install after uninstalling, through its wizard, and an update over the previous release. Before uploading, try the package with the [test installer](installer.md#testing-unpublished-releases) on the Frame.
@@ -29,6 +30,7 @@ export FRAMEKEYBOARD_SYSROOT=/absolute/path/to/frame-sysroot
 export FRAMEKEYBOARD_EXECUTORCH_FRAME=/absolute/path/to/executorch-arm64
 export FRAMEKEYBOARD_WHISPER_HOST=/absolute/path/to/whisper-host
 export FRAMEKEYBOARD_WHISPER_FRAME=/absolute/path/to/whisper-arm64
+export FRAMEKEYBOARD_COHERE_FRAME=/absolute/path/to/cohere-arm64
 export FRAMEKEYBOARD_MOZC_FRAME=/absolute/path/to/mozc-arm64/mozc_server
 export FRAMEKEYBOARD_APPIMAGETOOL=/absolute/path/to/appimagetool
 export FRAMEKEYBOARD_APPIMAGE_RUNTIME=/absolute/path/to/runtime-aarch64
@@ -37,7 +39,7 @@ export FRAMEKEYBOARD_APPIMAGE_RUNTIME=/absolute/path/to/runtime-aarch64
 
 Packaging fetches the latest published model pair even when local development packs are present. The host decoder must load the selected pair and produce candidates in all three phonetic modes before the ARM64 build starts. Packaging repeats the conversions on the installed copies and checks every file under `lib/framekeyboard/chinese/<pack>/` before creating the archive. Each GGUF shares its directory with `LICENSE`, `NOTICES.md`, `MASSIVE-NOTICE.md` and the reading table license. The original `notices/` tree is preserved.
 
-The script configures the ARM64 release preset, `frame-arm64-release`, from these variables, so an unset ExecuTorch path leaves swipe typing out of the package. That preset leaves out [debug mode](building.md#debug-mode), and the script refuses an executable that still has it. It also refuses to package without the dictation engine or Mozc's server, and checks the server's library versions against the sysroot; see [building](building.md#dependencies).
+The script configures the ARM64 release preset, `frame-arm64-release`, from these variables. An unset ExecuTorch path leaves swipe typing out of the package. The script rejects [debug mode](building.md#debug-mode) and requires `framekeyboard-cohere`, `framekeyboard-whisper`, `whisper-quantize` and Mozc's server. It checks Mozc's library versions against the sysroot. See [build dependencies](building.md#dependencies) for the separate speech library prefixes.
 
 Upload the generated `out/framekeyboard-VERSION-aarch64.tar.gz`, `out/SHA256SUMS` and `out/Full_Keyboard_installer-aarch64.AppImage` as assets for the matching tag. Every release carries the [installer](installer.md), built last by the same script from the same tree. Keep its name without a version: the README's **Quick install** button links to it through `releases/latest/download/`, which serves the asset of that exact name from the newest release. Use the archive basename from `SHA256SUMS`; do not rename it after hashing. The checksum file covers only that release's install archive: not the installer, so the README's `sha256sum -c SHA256SUMS` passes without it, and not GitHub's generated source archives. Give the installer's SHA-256, which the script prints, in the release notes; GitHub also shows it beside the asset.
 

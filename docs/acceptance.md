@@ -84,6 +84,17 @@ Use a fresh test profile and a private receiver. Check the [input guide](languag
 - With choice two highlighted, have the app identity resolve before navigation. Check that ↓ advances to three, Pinyin Home edits the highlighted phrase and Zhuyin Esc closes only the chooser. Verify Left, Right, Home and End keep the Zhuyin reading in the keyboard.
 - With Pull for Shift on, hold 2 on a personalized Pinyin row or a numbered Zhuyin row. Switch the same field to terminal mode or resolve its application identity. Release before and after the new row appears. Check that the original choice survives a reorder, an unavailable choice leaves the reading open and Zhuyin never adds a phonetic symbol.
 
+## Dictation
+
+Use a separate test profile and a dedicated receiver. Use public recordings or non-sensitive test speech. Check the running process names and request counts without logging audio, prompts or transcripts.
+
+- With no speech models, select **On device** in **Settings → Dictation**. Confirm that **Download** offers both models (588 MB at the default format) and that cancelling the confirmation leaves storage unchanged. Start the download and check that the mic shows progress and cannot start recording.
+- Interrupt the Nano download after Whisper finishes. Confirm that Whisper still works offline and that **Download** now offers only Nano (323 MB). Repeat after upgrading an existing Whisper installation. Check that the upgrade starts no download and that adding Nano preserves an open draft.
+- With both files installed and the network disconnected, dictate in Japanese, Simplified Pinyin, Traditional Zhuyin, Russian and Japanese again. Expect Nano, Nano, Whisper, Whisper and Nano in order. Check Chinese script as well as recognition. Repeat with Traditional Pinyin, Cangjie and Quick. Japanese JIS has no mic key.
+- Check both the editor and **Type as I speak**. Verify that a phrase appears once, that only one speech engine runs at a time and that it exits after about 60 seconds without local recognition. Repeat the idle check while using a reachable speech server.
+- Enable **Fall back to on device** with a test server. Make the server unreachable and check the headset icon. Pause and resume during the 30-second wait. Restore the server while a local phrase is in progress. Verify that buffered audio stays local, including live previews, and that a fresh phrase can use the server again. With fallback off, confirm the unreachable-server error.
+- On a test installation, verify that **Delete** waits for capture and pending recognition to finish. Check that it removes the selected Whisper file and Nano, including incomplete files, without a network connection.
+
 ## Lifecycle and recovery
 
 - Full Keyboard launches independently; the existing system keyboard button still opens the stock keyboard.

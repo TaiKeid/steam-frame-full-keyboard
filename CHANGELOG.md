@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Offline dictation
+
+- Full Keyboard now chooses the speech model from your [keyboard language and writing system](docs/dictation.md#languages). Cohere Transcribe 2.0 Nano handles 14 languages, including Japanese and Simplified Chinese. Whisper small handles the rest, including Traditional Chinese on Pinyin, Zhuyin, Cangjie and Quick keyboards.
+- In **Settings → Dictation**, press **Download** and confirm to install both models together (588 MB). If you already have Whisper, you can keep dictating offline. The same button adds just Nano (323 MB). Updating the keyboard downloads neither model automatically.
+- Only one speech model runs at a time. The keyboard unloads it after about a minute without use. If Nano cannot start or returns no text for speech, the keyboard can try the same phrase once with Whisper on the headset.
+- If a download stops partway through, completed models stay installed. **Download** fetches only missing or incomplete files. You can also delete incomplete files while offline.
+
+### Dictation with a server
+
+- Existing speech servers keep the same setup. With **Fall back to on device** enabled, the headset uses the same automatic model selection when the server is unreachable or times out. The mic icon shows when fresh speech can go to the server again. Audio recorded during local fallback stays on the headset, even if the server recovers before recognition finishes.
+- Changing languages or servers while a phrase is waiting preserves its original destination, language, spacing and capitalization rules.
+
 ## 0.21.0: Offline Chinese input and Quick English
 
 ### Chinese input

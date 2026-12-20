@@ -51,7 +51,7 @@ To install from a terminal instead, see [Install manually](#install-manually).
 - **It just works.** Typing works as soon as it is installed, and **Replace native keyboard** needs nothing set up either: it uses a local connection SteamOS already gives Steam on every Frame.
 - **Survives restarts and SteamOS updates.** With **Start with SteamOS** on, it starts hidden in the background after every boot. SteamOS updates leave your home folder alone, so the keyboard and your settings stay.
 - **Not invasive.** It changes none of Steam's or SteamOS's files, system services or device permissions. Replacement hooks Steam's keyboard only while Full Keyboard runs, and if it stops, Steam's own keyboard comes back by itself. With Streaming support on, one setting in your own config folder has Steam's start load its library, after a check that leaves Steam as it comes if the library fails.
-- **Light on memory and battery.** Features load only while you use them and leave memory when you stop: Japanese and Chinese conversion run only while their language is added, dictation's speech engine starts when you first dictate and exits when dictation is turned off, the swipe model unloads when swipe typing is off, typing suggestions' word list loads as you type and leaves after five minutes without typing, and the emoji picker frees its images when it closes. The keyboard redraws only the keys that change, and while it is hidden or the headset is off it slows to four updates a second.
+- **Memory use.** The headset loads one speech model at a time and frees it after about 60 seconds without local recognition. Japanese and Chinese conversion run only while their language is added. Turning off swipe typing unloads its model. Typing suggestions release their word list after five minutes without typing, and closing the emoji picker frees its images. The keyboard redraws only changed keys and slows to four updates a second while hidden or when you take off the headset.
 - **Never reads your clipboard.** Cut, Copy and Paste only press their shortcuts, and text reaches apps as text. Full Keyboard writes to the clipboard only when you choose Paste for dictation or KDE Desktop Unicode, and to type characters beyond ASCII into Moonlight.
 
 ## Where it works
@@ -170,17 +170,19 @@ Use a new profile `id` to add a choice, or the same `id` to override a bundled o
 
 ## Dictation
 
-Choose a mode in Settings → **Dictation**, then **Apply and save**:
+*These instructions cover builds with Nano support. The 0.21.0 release uses only Whisper for offline dictation.*
 
-- **On device**, the default, uses Cohere Transcribe 2.0 Nano for supported languages, including Japanese and Simplified Chinese. Traditional Chinese and other unsupported languages use Whisper small. One download installs both models (588 MB). If you already have Whisper, the same button adds Nano (323 MB).
+Choose a mode in Settings → **Dictation**, then press **Apply and save**.
+
+- **On device** is the default. Press **Download** beside **Model** to install both speech models (588 MB). If you already have Whisper, you can keep using it or download just Nano (323 MB). The keyboard automatically uses Cohere Transcribe 2.0 Nano for [14 languages](docs/dictation.md#languages), including Japanese and Simplified Chinese. Whisper small handles Traditional Chinese and all remaining languages. It also takes over if Nano is unavailable.
 - **Self-hosted** sends speech to a Whisper server you run on a computer on your network. [Speech server setup](docs/speech-server.md) covers Linux, macOS and Windows; only the Linux and macOS steps have been verified. **Test** checks the connection, and **Fall back to on device** uses the headset when the server cannot be reached.
 - **Off** hides the mic key.
 
-Dictation works in every bundled language except Japanese JIS. A small icon on the mic key shows where speech is recognized: a headset for on device, a computer for your server. The controller ticks when listening starts and pulses when it stops.
+Dictation works in every bundled language except Japanese JIS. The mic key shows a headset for local recognition, a computer for your server or a cloud for a hosted provider. The controller ticks when listening starts and pulses when it stops.
 
 Privacy:
 
-- On device, audio never leaves the Frame. Self-hosted, it goes only to the server you entered, and only while you dictate or press Test. A plain `host:port` address is unencrypted, so keep the server on your own network; Settings warns about addresses that are not local.
+- On-device audio stays on the Frame. In **Self-hosted** mode, the configured server can receive speech, queued phrases and some preceding text for context. **Test** sends silence. If the server stops responding and local fallback is enabled, the Frame handles new speech for 30 seconds. Audio captured during that interval stays local when the server returns. A plain `host:port` connection is unencrypted, so keep the server on your own network.
 - Audio and text stay in memory only. Nothing you say or type is logged or saved, apart from the Japanese phrases [learning](docs/japanese.md#learning) keeps, the conversions [Chinese learning](docs/languages.md#chinese-engines) keeps the words [typing suggestions](docs/configuration.md#typing-suggestions) count and the labels, names and commands you type into the shortcut editor, which are kept in `shortcuts.json`, never from fields marked as password, PIN or terminal, nor from terminals the keyboard recognizes.
 - Steam’s own keyboard handles recognized Steam password fields. When a shell marks a field as a password or PIN, Full Keyboard accepts direct keystrokes, disables composition, suggestions and learning, and keeps typed characters off the clipboard.
 - Listening stops as soon as you take the headset off or it wakes from sleep, and after 60 s of silence.
