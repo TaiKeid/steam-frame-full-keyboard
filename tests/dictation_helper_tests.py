@@ -504,6 +504,16 @@ class Downloads(unittest.TestCase):
         self.assertEqual(events[-2]["total"], len(self.nano))
         self.assertEqual((self.models_dir / d.NANO[0]).read_bytes(), self.nano)
 
+    def test_cancel_during_http_close(self):
+        job = d.Download("small-q8_0", str(self.models_dir), None, self.ca, mock.Mock())
+        sock = mock.Mock()
+        sock.shutdown.side_effect = OSError("already closed")
+        job.client = mock.Mock()
+        type(job.client).sock = mock.PropertyMock(side_effect=[sock, None])
+        job.cancel()
+        sock.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+        self.assertTrue(job.cancelled)
+
     def test_cancelling_the_second_file_keeps_verified_whisper(self):
         events = []
         def report(state, **data):

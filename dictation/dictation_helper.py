@@ -693,9 +693,12 @@ class Download(threading.Thread):
     def cancel(self):
         self.cancelled = True
         client = self.client
-        if client and client.sock:
+        # HTTPConnection.close() clears client.sock on the download thread.
+        # Hold a single reference across the check and shutdown.
+        sock = client.sock if client else None
+        if sock is not None:
             with contextlib.suppress(OSError):
-                client.sock.shutdown(socket.SHUT_RDWR)
+                sock.shutdown(socket.SHUT_RDWR)
         converter = self.converter
         if converter:
             with contextlib.suppress(OSError):
