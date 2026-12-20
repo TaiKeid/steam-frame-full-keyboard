@@ -778,6 +778,29 @@ class Device(unittest.TestCase):
         self.assertEqual(d.Engine(None).recognize(str(model), "en", "", PCM, d.Connection()),
                          ("error", "device-failed"))
 
+    def test_nano_startup_timeout_does_not_launch_whisper(self):
+        runner, model, log = fake_engine(self)
+        engine = d.Engine(str(runner))
+        self.addCleanup(engine.close)
+        target = d.Target(device=str(model), language="ja", engine=engine)
+        Path(target.nano).touch()
+        nano = Path(engine.nano_path)
+        nano.write_text("#!/bin/sh\nexec sleep 10\n")
+        nano.chmod(0o755)
+        with mock.patch.object(d, "DEVICE_START_TIMEOUT", 0.2):
+            self.assertEqual(d.recognize_device(target, PCM, "", d.Connection()), ("error", "timeout"))
+        self.assertIsNone(engine.process)
+        self.assertFalse(log.exists())
+
+    def test_nano_and_whisper_share_one_deadline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = d.Target(device=directory + "/model", language="en", engine=mock.Mock())
+            Path(target.nano).touch()
+            target.engine.recognize.return_value = ("text", "")
+            with mock.patch.object(d.time, "monotonic", side_effect=[0, d.DEVICE_TIMEOUT + 1]):
+                self.assertEqual(d.recognize_device(target, PCM, "", d.Connection()), ("error", "timeout"))
+            target.engine.recognize.assert_called_once()
+
     def test_a_slow_engine_times_out_and_a_dead_one_failed(self):
         engine, model, _ = fake_engine(self)
         slow = engine.parent / "slow"

@@ -377,6 +377,15 @@ class Connection:
         self.socket = None
         self.process = None
         self.aborted = False
+        self.device_deadline = None
+
+    def device_time_left(self):
+        # Only the worker uses this clock. Server waiting precedes the local
+        # budget, which covers both engines including startup and switching.
+        now = time.monotonic()
+        if self.device_deadline is None:
+            self.device_deadline = now + DEVICE_TIMEOUT
+        return self.device_deadline - now
 
     def attach(self, connection):
         with self.lock:
@@ -526,6 +535,8 @@ class Engine:
         with self.lock:
             if connection.aborted:
                 return "error", "cancelled"
+            if connection.device_time_left() <= 0:
+                return "error", "timeout"
             if not os.path.isfile(model):
                 return "error", "model-missing"
             nano = os.path.basename(model) == NANO[0]
@@ -551,7 +562,7 @@ class Engine:
             try:
                 self.process.stdin.write(header + pcm)
                 self.process.stdin.flush()
-                line = self._line(DEVICE_TIMEOUT)
+                line = self._line(connection.device_time_left())
             except OSError:
                 line, self.ended = None, True  # a broken pipe: it is gone
             self.used = time.monotonic()
@@ -593,6 +604,8 @@ class Engine:
     def _start(self, model, connection):
         if connection.aborted:
             raise Failure("cancelled")
+        if connection.device_time_left() <= 0:
+            raise Failure("timeout")
         path = self.nano_path if os.path.basename(model) == NANO[0] else self.path
         if not path or not os.path.isfile(path):
             return False
@@ -606,9 +619,14 @@ class Engine:
         # Cancel owns the process throughout model loading, not only recognition.
         # Killing it closes stdout and wakes the readiness wait immediately.
         connection.attach_process(self.process)
-        line = self._line(DEVICE_START_TIMEOUT)
+        line = self._line(min(DEVICE_START_TIMEOUT, connection.device_time_left()))
+        if connection.aborted:
+            raise Failure("cancelled")
+        if line is None and not self.ended and self.process.poll() is None:
+            raise Failure("timeout")
         with contextlib.suppress(ValueError, TypeError):
-            if line and json.loads(line).get("ready") is True:
+            reply = json.loads(line)
+            if isinstance(reply, dict) and reply.get("ready") is True:
                 return True
         self._stop()
         return False
@@ -832,6 +850,7 @@ def recognize_device(target, pcm, prompt, connection):
         return "error", "cancelled"
     if not any(pcm):
         return "dropped", "empty"
+    connection.device_time_left()
     if target.nano and os.path.isfile(target.nano):
         # Nano has no text prompt. Keep the context for a possible Whisper
         # pass, within the same cancellable job and overall phrase deadline.
@@ -844,6 +863,8 @@ def recognize_device(target, pcm, prompt, connection):
             return kind, value
         # Empty results can occur on voiced clips. Never retry rejected
         # annotations, timeouts or cancelled requests.
+        if connection.device_time_left() <= 0:
+            return "error", "timeout"
     kind, value = target.engine.recognize(target.device, target.language, prompt, pcm, connection)
     return finish(kind, value, target, pcm)
 
