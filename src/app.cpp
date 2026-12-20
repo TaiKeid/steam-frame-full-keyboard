@@ -1435,7 +1435,7 @@ PanelView App::build_view(bool picker) const {
         settings_ui_.append(v);
         // Every Whisper format shares Nano. Even a pending fallback may
         // still need the files, including while capture(false) is in flight.
-        if (capturing_ || phrases_pending()) {
+        if (model_in_use()) {
             for (auto& control : v.controls) {
                 if (control.action.kind == ControlKind::ModelDelete) {
                     control.enabled = false;
@@ -10998,7 +10998,7 @@ void App::start_download(const std::string& model) {
 
 void App::delete_model(const std::string& model) {
     // Recheck on release in case a hosted capture started after the press.
-    if (capturing_ || phrases_pending()) {
+    if (model_in_use()) {
         return;
     }
     std::error_code error;
@@ -11048,10 +11048,14 @@ bool App::tick_dictation(double now) {
         alive_until_ = now + 5;
     }
     const bool helper_ready = dictation_->ready_to_start();
+    const bool was_in_use = model_in_use();
     dictation_->tick(now, now < alive_until_);
     while (const auto event = dictation_->next()) {
         dictation_event(*event, now);
     }
+    // Settings has no mic animation. Even a dropped phrase with no text
+    // to reveal can change whether the Delete button should be enabled.
+    dirty |= settings_open_ && was_in_use != model_in_use();
     // Turned off, the helper need not stay resident: it exits once Settings,
     // where Test may still use it, has closed and nothing it does is under
     // way. The next use starts it again.

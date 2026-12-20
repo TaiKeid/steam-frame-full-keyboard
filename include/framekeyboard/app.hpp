@@ -1995,6 +1995,7 @@ class App {
     double model_download_share() const;
     void start_download(const std::string& model);
     void delete_model(const std::string& model);
+    bool model_in_use() const { return capturing_ || phrases_pending(); }
     // The last phrase came from the fallback on the Frame; the editor's
     // counter says so quietly until a server phrase arrives.
     bool device_fallback_{};

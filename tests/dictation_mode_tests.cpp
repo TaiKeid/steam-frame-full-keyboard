@@ -484,11 +484,14 @@ while True:
                 send(op="partial", id=message["id"], text=replies[0])
         if scenario == "noanswer":
             continue  # recognition that takes its time
-        if scenario == "sleepwait":
+        if scenario in ("sleepwait", "dropwait"):
             import time
             release = os.path.join(os.path.dirname(sys.argv[0]), "release-sleep-phrase")
             while not os.path.exists(release):
                 time.sleep(0.01)
+            if scenario == "dropwait":
+                send(op="dropped", id=message["id"], reason="empty")
+                continue
         if scenario == "slowdirect" and message["id"] == 2:
             import time
             time.sleep(0.3)  # still being recognized when listening resumes
@@ -3030,6 +3033,48 @@ void delete_while_pending_test() {
     }
 }
 
+void dropped_phrase_repaint_test() {
+    TemporaryDirectory directory;
+    Options options;
+    options.config_dir = directory.path;
+    options.models_dir = directory.path / "models";
+    options.mode = Mode::Vr;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    use_fake_helper(options, directory.path, "dropwait");
+    write_config(directory.path, R"(,"dictation":"device")");
+    fs::create_directories(options.models_dir);
+    installed_model(options.models_dir / "ggml-small-q8_0.bin");
+    Sink sink;
+    App app(options, sink);
+    press(app, "Dictation");
+    open_settings(app);
+    app.host_dictation_request("dictation.stop", nullptr);
+    wait_until(app, [&] { return !prompts_sent(directory.path).empty(); });
+    require(has_control(app, "model-remove") && !control_enabled(app, "model-remove"),
+            "the paused phrase still blocks Delete");
+    app.paint(clock);
+    for (int i = 0; i < 10; ++i) {
+        if (app.tick(clock += .015)) {
+            app.paint(clock);
+        }
+    }
+    std::ofstream(directory.path / "release-sleep-phrase").close();
+    // Stay below the one-second waiting indicator and send no more input.
+    for (int i = 0; i < 200; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        const bool repaint = app.tick(clock += .003);
+        if (control_enabled(app, "model-remove")) {
+            require(repaint && app.paint(clock), "a dropped phrase repaints the enabled Delete button");
+            return;
+        }
+        if (repaint) {
+            app.paint(clock);
+        }
+    }
+    require(false, "the delayed drop reached Settings");
+}
+
 void held_cancel_test() {
     TemporaryDirectory directory;
     Options options;
@@ -5229,6 +5274,7 @@ int main(int argc, char** argv) {
         device_tests();
         held_cancel_test();
         delete_while_pending_test();
+        dropped_phrase_repaint_test();
         upgrade_during_capture_test();
         partial_model_test();
         fallback_tests();
