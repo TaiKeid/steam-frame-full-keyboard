@@ -1856,6 +1856,11 @@ class Lifecycle(unittest.TestCase):
                 self.assertEqual(client.fallbacks, [], "none of the texts not sent fell back")
                 packet(op="text", request=2, id=5, text="ij")  # commit 4
                 self.assertEqual(library.recv(64), b"Tij", "and the session goes on: the retry is sent")
+                # Finish this retry and let its two estimated key-downs drain.
+                # Otherwise their extra 280 ms also count toward the next wait.
+                answer(b"S", 4)
+                answer(b"A", 4)
+                self.assertEqual(text_results(.4), [(5, True)])
                 # R369: a text behind keys starts late by design, as the library holds it until they are
                 # through; its start wait grows by their time, counted at the library's longest per
                 # key-down (STREAM_KEY_ON_THE_WAY). Five presses: 5 x 140 ms more.
