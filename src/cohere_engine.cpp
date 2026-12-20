@@ -35,6 +35,11 @@ int dictation_engine::load_model(const std::string& path, int threads) {
         }
         // A truncated hypothesis must never reach Type as I speak.
         const auto* result = speech_request_result(request);
+        if (result && speech_result_stop(result) == SPEECH_STOP_MODEL_LIMIT) {
+            // This clip hit a decoding limit. Let Whisper retry it without
+            // counting it as a failure of the engine itself.
+            return std::string{};
+        }
         if (!result || speech_result_stop(result) != SPEECH_STOP_COMPLETE ||
             !speech_result_text(result)) {
             return std::nullopt;

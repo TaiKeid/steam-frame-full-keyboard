@@ -529,6 +529,7 @@ class Engine:
         self.used = 0.0
         self.nano_path = path and os.path.join(os.path.dirname(path), "framekeyboard-cohere")
         self.nano_retry_at = 0.0
+        self.nano_request_errors = 0
 
     def nano_available(self):
         return bool(self.nano_path and os.path.isfile(self.nano_path) and os.access(self.nano_path, os.X_OK))
@@ -582,7 +583,15 @@ class Engine:
             except ValueError:
                 reply = None
             if not isinstance(reply, dict) or not isinstance(reply.get("text"), str):
+                # One request can fail in isolation. Repeated failures after
+                # startup otherwise evict a healthy Whisper child every phrase.
+                if nano and not connection.aborted:
+                    self.nano_request_errors += 1
+                    if self.nano_request_errors >= 2:
+                        self.nano_retry_at = time.monotonic() + NANO_RETRY
                 return "error", "device-failed"
+            if nano:
+                self.nano_request_errors = 0
             return "text", reply["text"]
 
     def idle_wait(self, now):

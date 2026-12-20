@@ -675,6 +675,9 @@ while True:
         break
     header = json.loads(line)
     sys.stdin.buffer.read(header["samples"] * 2)
+    if args["--model"].endswith(".gguf") and os.environ.get("FK_NANO_REPLY"):
+        print(os.environ["FK_NANO_REPLY"], flush=True)
+        continue
     with open(os.environ["FK_ENGINE_LOG"], "a") as log:
         log.write("prompt " + header["prompt"] + "\n")
     if os.environ.get("FK_ENGINE_BROKEN"):
@@ -748,6 +751,36 @@ class Device(unittest.TestCase):
         engine.nano_retry_at = time.monotonic() - 1
         phrase()
         self.assertEqual(engine.model, target.nano)
+
+    def test_post_ready_failures_back_off_but_empty_clips_do_not(self):
+        runner, model, log = fake_engine(self)
+        engine = d.Engine(str(runner))
+        self.addCleanup(engine.close)
+        Path(engine.nano_path).symlink_to(runner)
+        target = d.Target(device=str(model), language="ja", engine=engine)
+        sparse_file(target.nano, d.NANO[1])
+
+        def phrase(reply):
+            with mock.patch.dict(os.environ, FK_NANO_REPLY=json.dumps(reply)):
+                result = d.recognize_device(target, PCM, "", d.Connection())
+            self.assertEqual(result[0], "text")
+            return engine.process
+
+        failure = {"error": "failed"}
+        phrase(failure)
+        phrase({"text": ""})
+        phrase({"text": ""})
+        phrase(failure)
+        self.assertEqual(engine.nano_retry_at, 0)
+        warm = phrase(failure)
+        starts = log.read_text().count("start ")
+        self.assertIs(phrase(failure), warm)
+        self.assertIs(phrase(failure), warm)
+        self.assertEqual(log.read_text().count("start "), starts)
+        engine.nano_retry_at = time.monotonic() - 1
+        phrase({"text": "recovered"})
+        self.assertEqual(engine.model, target.nano)
+        self.assertEqual(engine.nano_request_errors, 0)
 
     def test_bundled_profiles_route_by_spoken_language_and_output_script(self):
         supported = set("ar de el en es fr it ja ko nl pl pt vi".split())
