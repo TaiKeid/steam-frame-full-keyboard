@@ -558,7 +558,7 @@ std::vector<Control> App::controls() const {
                 row.style = ControlStyle::Checkbox;
                 add({ControlKind::ClearLearnedRow, static_cast<int>(i)}, std::move(row));
             }
-            add({ControlKind::ConfirmCancel}, {"confirm-cancel",
+            add(confirmation_action(ControlKind::ConfirmCancel), {"confirm-cancel",
                                                tr(dictation_question() ? "popup.dictation-active.cancel"
                                                   : save               ? "popup.save-languages.discard"
                                                   : leaving            ? "popup.streaming-leave.cancel"
@@ -577,7 +577,7 @@ std::vector<Control> App::controls() const {
             // Clear learned words needs a language chosen.
             accept.enabled = !learned || std::any_of(learned_rows_.begin(), learned_rows_.end(),
                                                      [](const LearnedRow& row) { return row.on; });
-            add({ControlKind::ConfirmAccept}, std::move(accept));
+            add(confirmation_action(ControlKind::ConfirmAccept), std::move(accept));
         }
         if (address_) {
             // The popup's geometry: a raised panel over the cards, the field, a
@@ -6391,7 +6391,18 @@ void App::apply_settings() {
     }
     host_settings_changed(before, "user");
 }
+ControlAction App::confirmation_action(ControlKind kind) const {
+    const bool download = confirm_ == Confirm::Download || confirm_ == Confirm::DownloadAndApply;
+    return {kind, static_cast<int>(confirm_), download ? pending_dictation_device_model_ : ""};
+}
+
 void App::action(const ControlAction& command) {
+    // Dialogs reuse the same button IDs. A release or deferred click may
+    // answer only the question and model that were displayed on press.
+    if ((command.kind == ControlKind::ConfirmAccept || command.kind == ControlKind::ConfirmCancel) &&
+        (!settings_open_ || command != confirmation_action(command.kind))) {
+        return;
+    }
     // Any button acted on stops a shortcut button's run, as a key does
     // (design, Macro; R324).
     stop_shortcut_run("a button was pressed");

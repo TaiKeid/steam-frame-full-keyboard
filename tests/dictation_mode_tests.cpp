@@ -3447,6 +3447,60 @@ void direct_pace_tests() {
 
 // A helper that exits mid-download leaves nothing to report on it: the
 // download ends at once, the mic key returns and Settings can start again.
+void hosted_confirmation_test() {
+    TemporaryDirectory directory;
+    Options options;
+    options.config_dir = directory.path;
+    options.models_dir = directory.path / "models";
+    options.mode = Mode::Vr;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    options.hosted_fd = 99;
+    use_fake_helper(options, directory.path, "main");
+    write_config(directory.path, R"(,"dictation":"device","developer_options":true,)"
+                                 R"("favorites":[{"id":"pair","name":"Pair","layout":"international-full","language":"de-de"}])");
+    Sink sink;
+    ShellRouter router(sink);
+    options.shell_router = &router;
+    App app(options, router);
+    app.set_interaction_active(true);
+    auto request = json_ptr(json_tokener_parse(R"({"action":"download"})"));
+    const auto download = [&] {
+        return app.host_dictation_request("dictation.model", request.get()).first;
+    };
+    app.show_settings();
+    click(app, "additional-languages");
+    click(app, "languages-clear");
+    click(app, "confirm-accept");
+    click(app, "languages-close");
+    app.back();
+    const auto view = app.view();
+    const auto save = std::find_if(view.controls.begin(), view.controls.end(), [](const Control& c) {
+        return c.id == "confirm-accept" && c.label == "Save";
+    });
+    require(view.confirm && save != view.controls.end(), "language changes await Save");
+    const auto x = save->bounds.x + 25, y = save->bounds.y + 20;
+    app.down(0, x, y, clock);
+    require(download() == "busy" && app.view().confirm->title == view.confirm->title,
+            "a shell cannot replace the held Save question");
+    app.up(0, x, y);
+    app.flush_settings();
+    std::vector<std::string> errors;
+    require(load_settings(directory.path, errors).favorites.empty() &&
+                !app.view().dictation_download && !app.dictation_helper_running(),
+            "release saves the language change without a transfer");
+    open_settings(app);
+    click(app, "device-model");
+    click(app, "choose:device-model:small-q5_1");
+    require(download() == "busy" && field_label(app, "513 MB"),
+            "a shell request preserves the user's unapplied format");
+    app.back();
+    require(download().empty() && app.view().confirm && !app.view().dictation_download,
+            "an idle shell request opens a fresh confirmation");
+    click(app, "confirm-accept");
+    require(app.view().dictation_download.has_value(), "fresh confirmation starts the transfer");
+}
+
 void hosted_download_tests() {
     for (const std::string mode : {"checksum", "cancelled", "unreachable", "success"}) {
         TemporaryDirectory directory;
@@ -5348,6 +5402,7 @@ int main(int argc, char** argv) {
         send_wait_tests();
         download_helper_exit_tests();
         hosted_download_tests();
+        hosted_confirmation_test();
         helper_off_tests();
         std::cout << "Dictation mode tests passed\n";
         return 0;

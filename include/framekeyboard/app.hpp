@@ -1293,6 +1293,7 @@ class App {
         LeaveStreaming   // ← with it ticked but not applied
     };
     Confirm confirm_{Confirm::None};
+    ControlAction confirmation_action(ControlKind kind) const;
     bool dictation_question() const {
         return confirm_ == Confirm::QuitDictation || confirm_ == Confirm::SteamKeyboardDictation ||
                confirm_ == Confirm::UpdateDictation;

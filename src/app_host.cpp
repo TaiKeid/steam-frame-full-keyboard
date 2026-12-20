@@ -811,7 +811,9 @@ std::pair<std::string, JsonPtr> App::host_dictation_request(const std::string& o
             if (model_sizes(model).download == 0) {
                 return {std::string{}, std::move(none)};
             }
-            if (download_) {
+            if (download_ || (settings_open_ &&
+                              (confirm_ != Confirm::None || address_ || languages_ || themes_ ||
+                               settings_ui_.popup_open() || pending_dictation_device_model_ != model))) {
                 return {"busy", std::move(none)};
             }
             // Several hundred megabytes stay the user's decision: the panel
@@ -820,7 +822,10 @@ std::pair<std::string, JsonPtr> App::host_dictation_request(const std::string& o
                 close_emoji();
                 show_settings();
             }
-            pending_dictation_device_model_ = model;
+            // A newly opened dialog needs a fresh press, even when the
+            // pointer was over another control in the same position.
+            pressed_controls_.clear();
+            hovered_.clear();
             confirm_ = Confirm::Download;
             update_settings_ui();
             dirty = true;
