@@ -3720,6 +3720,47 @@ void hosted_sink_direct_tests() {
     require(!app.listening(), "and Type as I speak has ended");
 }
 
+void hosted_capture_changes() {
+    for (bool direct : {false, true}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.models_dir = directory.path / "models";
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        options.hosted_fd = 99;
+        fs::create_directories(options.models_dir);
+        std::ofstream(options.models_dir / "ggml-small-q8_0.bin") << "model";
+        use_fake_helper(options, directory.path, "silent");
+        write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")" +
+                                         std::string(direct ? R"(,"dictation_direct":true)" : ""));
+        Sink sink;
+        ShellRouter router(sink);
+        options.shell_router = &router;
+        App app(options, router);
+        app.set_interaction_active(true);
+        app.set_context("field", {});
+        const auto start = [&] {
+            require(app.host_dictation_request("dictation.start", nullptr).first.empty() &&
+                        app.listening(),
+                    "host starts capture");
+        };
+        start();
+        auto change = json_ptr(json_tokener_parse(R"({"dictation":"device"})"));
+        require(app.host_settings_set(change.get(), 1).first.empty() && !app.listening(),
+                "switching to a usable local route ends server capture");
+        start();
+        require(app.host_select("en-us-full", "ja-romaji", "", 2).empty() && !app.listening(),
+                "changing the spoken language ends local capture");
+        start();
+        App::HostHints hint;
+        hint.language = "en-us";
+        app.set_context("field", hint);
+        require(!app.listening(), "a language hint also ends capture");
+    }
+}
+
 // A server the shell chose never receives the editor's unsent text.
 void shell_server_tests() {
     TemporaryDirectory directory;
@@ -4880,6 +4921,7 @@ int main(int argc, char** argv) {
         hosted_send_tests();
         hosted_sink_direct_tests();
         shell_server_tests();
+        hosted_capture_changes();
         test_race_tests();
         send_during_reveal_tests();
         direct_esc_tests();

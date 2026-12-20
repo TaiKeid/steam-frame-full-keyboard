@@ -3534,6 +3534,11 @@ void App::activate(Selection selection, bool keep_reading) {
     auto keymap = std::make_unique<LanguageMap>(profiles_.languages.at(selection.language));
     auto cjk = prepare_cjk(profiles_.languages.at(selection.language), chinese_learning_dir(),
                            options_.background_chinese ? &chinese_models_ : nullptr);
+    // Hosted selections and same-field language hints also come through here.
+    // The helper owns the old target until its current capture ends.
+    if (selection.language != settings_.active.language) {
+        pause_capture();
+    }
     close_emoji();
     release_input(!keep_reading);
     after_digit_ = false; // Another language or layout starts fresh (R137).

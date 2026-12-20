@@ -519,6 +519,13 @@ std::pair<std::string, std::string> App::host_settings_set(json_object* values, 
             settings_.dictation_send_gap = pending_dictation_send_gap_ = json_object_get_int(value);
         }
     }
+    if (before.dictation != settings_.dictation ||
+        before.dictation_server != settings_.dictation_server ||
+        before.dictation_server_by_shell != settings_.dictation_server_by_shell ||
+        before.dictation_fallback != settings_.dictation_fallback ||
+        before.dictation_direct != settings_.dictation_direct) {
+        pause_capture();
+    }
     if (before.swipe_typing != settings_.swipe_typing || before.swipe_switch != settings_.swipe_switch) {
         prepare_swipe();
     }
