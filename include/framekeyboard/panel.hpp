@@ -82,7 +82,9 @@ enum class ControlKind {
     DictationDirect,
     // On device: the model row's button (Download, Cancel or Delete), the
     // server's fallback switch and the development model format.
-    ModelAction,
+    ModelDownload,
+    ModelCancel,
+    ModelDelete,
     DictationFallback,
     ChooseDeviceModel,
     ChooseDictation,

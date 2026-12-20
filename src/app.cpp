@@ -963,17 +963,21 @@ void App::update_settings_ui() {
     }
     if (needs_model(pending_dictation_, pending_dictation_fallback_)) {
         const auto& model = pending_dictation_device_model_;
-        auto row = field(ControlKind::ModelAction,
+        auto row = field(ControlKind::ModelDownload,
                          SettingField{"model-action", tr("setting.model-action"),
                                       tr("button.model-download"), ControlStyle::Button});
-        // The note fits the label column; the button says what it does.
+        // Capture intent on press. Completion can change this same row to
+        // Delete before the controller is released.
+        row.action.value = model;
         if (download_) {
+            row.action = {ControlKind::ModelCancel, 0, download_->model};
             row.value = tr("button.model-cancel");
             row.note = download_->quantizing
                            ? tr("setting.model-action.preparing")
                            : tr("setting.model-action.downloaded",
                                 {{"percent", static_cast<long long>(model_download_share() * 100)}});
         } else if (const auto sizes = model_sizes(model); sizes.download == 0) {
+            row.action.kind = ControlKind::ModelDelete;
             row.value = tr("button.model-delete");
             row.note = tr("setting.model-action.ready");
         } else {
@@ -6552,17 +6556,21 @@ void App::action(const ControlAction& command) {
             update_settings_ui();
         }
         start_download(model);
-    } else if (kind == ControlKind::ModelAction) {
-        // The model row's button: Download asks first, Cancel and Delete act.
+    } else if (kind == ControlKind::ModelDownload || kind == ControlKind::ModelCancel ||
+               kind == ControlKind::ModelDelete) {
         settings_ui_.close_popup();
         pressed_controls_.clear();
         hovered_.clear();
-        if (download_) {
-            dictation().cancel_download();
-        } else if (model_sizes(pending_dictation_device_model_).download == 0) {
-            delete_model(pending_dictation_device_model_);
+        if (kind == ControlKind::ModelCancel) {
+            if (download_ && command.value == download_->model) {
+                dictation().cancel_download();
+            }
+        } else if (download_ || command.value != pending_dictation_device_model_) {
+            return;
+        } else if (kind == ControlKind::ModelDelete) {
+            delete_model(command.value);
             update_settings_ui();
-        } else {
+        } else if (model_sizes(command.value).download != 0) {
             confirm_ = Confirm::Download;
         }
     } else if (kind == ControlKind::DictationFallback) {

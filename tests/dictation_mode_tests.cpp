@@ -412,6 +412,10 @@ while True:
         # Halfway at once, then the verified file half a second later.
         send(op="download", state="progress", done=50, total=100)
         import time
+        if scenario == "heldcancel":
+            until = time.monotonic() + 10
+            while not os.path.exists(message["directory"] + ".finish") and time.monotonic() < until:
+                time.sleep(.01)
         time.sleep(0.5)
         os.makedirs(message["directory"], exist_ok=True)
         open(os.path.join(message["directory"], "ggml-small-q8_0.bin"), "wb").write(b"model")
@@ -2796,6 +2800,39 @@ std::string configures(const fs::path& directory) {
 
 // On-device dictation: the model download after confirmation, progress on
 // the mic key, the device target, Delete, the fallback and its mark.
+void held_cancel_test() {
+    TemporaryDirectory directory;
+    Options options;
+    options.config_dir = directory.path;
+    options.models_dir = directory.path / "models";
+    options.mode = Mode::Vr;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    use_fake_helper(options, directory.path, "heldcancel");
+    write_config(directory.path, R"(,"dictation":"device")");
+    Sink sink;
+    App app(options, sink);
+    open_settings(app);
+    click(app, "model-action");
+    click(app, "confirm-accept");
+    wait_until(app, [&] { return app.view().dictation_download == .5; });
+    click(app, "settings");
+    open_settings(app);
+    const auto view = app.view();
+    const auto button = std::find_if(view.controls.begin(), view.controls.end(),
+                                     [](const Control& c) { return c.id == "model-action"; });
+    require(button != view.controls.end() && button->label == "Cancel", "download can be canceled");
+    const auto x = button->bounds.x + 10, y = button->bounds.y + 10;
+    app.down(0, x, y, clock);
+    std::ofstream(directory.path / "models.finish") << "finish";
+    wait_until(app, [&] { return !app.view().dictation_download; });
+    app.up(0, x, y);
+    require(field_label(app, "Ready") && app.dictation_model_ready(),
+            "a held Cancel cannot delete newly installed models");
+    click(app, "model-action");
+    require(!app.dictation_model_ready(), "a new Delete press removes the installation");
+}
+
 void device_tests() {
     TemporaryDirectory directory;
     Options options;
@@ -4917,6 +4954,7 @@ int main(int argc, char** argv) {
         terminal_edit_key_tests();
         terminal_paste_tests();
         device_tests();
+        held_cancel_test();
         fallback_tests();
         microphone_tests();
         away_tests();
