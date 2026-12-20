@@ -568,6 +568,7 @@ class App {
     // Applies the context's autocapitalize hint to dictated or swiped text.
     std::string hint_case(std::string text) const;
     void host_event(const std::string& name, JsonPtr fields, bool telemetry = false);
+    void host_download_finished(const char* outcome);
     // Reports what a change of settings changed, with its source.
     void host_settings_changed(const Settings& before, const char* source);
     void route_desktop_text();
@@ -611,7 +612,6 @@ class App {
         int dictation_level{-1};
         std::string dictation_error;
         std::uint64_t download_bytes{};
-        bool download_reported{};
     } host_;
     void update_settings_ui();
     // `keep_reading`: the selection's language and layout are the ones

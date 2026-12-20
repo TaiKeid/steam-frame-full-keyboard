@@ -10680,6 +10680,7 @@ void App::dictation_event(const Dictation::Event& event, double now) {
             // would wait for it until the keyboard restarts.
             std::cout << "Model download failed: helper-exited.\n" << std::flush;
             download_.reset();
+            host_download_finished("failed");
             status_ = tr("dictation.download-stopped");
             update_settings_ui();
         }
@@ -10717,6 +10718,8 @@ void App::dictation_event(const Dictation::Event& event, double now) {
                                : event.reason == "quantize" ? "dictation.model-not-prepared"
                                                             : "dictation.download-failed");
             download_.reset();
+            host_download_finished(event.text == "ready" ? "ready"
+                                   : event.reason == "cancelled" ? "cancelled" : "failed");
             update_settings_ui();
         }
         dirty = true;
@@ -10948,6 +10951,7 @@ void App::start_download(const std::string& model) {
     }
     pause_capture();
     if (!dictation().download(model, models_dir_)) {
+        host_download_finished("failed");
         status_ = tr("dictation.download-no-helper");
         dirty = true;
         return;

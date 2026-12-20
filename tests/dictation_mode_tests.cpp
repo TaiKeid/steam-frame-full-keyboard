@@ -403,6 +403,11 @@ while True:
         with open(os.path.join(os.path.dirname(sys.argv[0]), "configures"), "a") as log:
             log.write(json.dumps(message) + "\n")
         continue
+    if op == "download" and scenario in ("checksum", "cancelled", "unreachable"):
+        if scenario != "unreachable":
+            send(op="download", state="progress", done=50, total=100)
+        send(op="download", state="failed", reason=scenario)
+        continue
     if op == "download" and scenario == "diedownloading":
         send(op="download", state="progress", done=50, total=100)
         import time
@@ -3141,6 +3146,42 @@ void direct_pace_tests() {
 
 // A helper that exits mid-download leaves nothing to report on it: the
 // download ends at once, the mic key returns and Settings can start again.
+void hosted_download_tests() {
+    for (const std::string mode : {"checksum", "cancelled", "unreachable", "success"}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.models_dir = directory.path / "models";
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        options.hosted_fd = 99;
+        use_fake_helper(options, directory.path, mode);
+        write_config(directory.path, R"(,"dictation":"device")");
+        fs::create_directories(options.models_dir);
+        std::ofstream(options.models_dir / "ggml-small-q8_0.bin") << "model";
+        Sink sink;
+        App app(options, sink);
+        open_settings(app);
+        click(app, "model-action");
+        click(app, "confirm-accept");
+        wait_until(app, [&] { return !app.view().dictation_download; });
+        int count = 0;
+        for (const auto& event : app.take_host_events()) {
+            auto* result = json_object_object_get(event.fields.get(), "download_result");
+            if (result) {
+                const std::string expected = mode == "success" ? "ready"
+                                             : mode == "cancelled" ? "cancelled" : "failed";
+                require(event.name == "dictation" && json_object_get_string(result) == expected &&
+                            json_object_get_boolean(json_object_object_get(event.fields.get(), "model_ready")),
+                        "Whisper readiness is independent of the terminal result");
+                ++count;
+            }
+        }
+        require(count == 1, "one reliable terminal event even without progress");
+    }
+}
+
 void download_helper_exit_tests() {
     TemporaryDirectory directory;
     Options options;
@@ -4997,6 +5038,7 @@ int main(int argc, char** argv) {
         direct_pace_tests();
         send_wait_tests();
         download_helper_exit_tests();
+        hosted_download_tests();
         helper_off_tests();
         std::cout << "Dictation mode tests passed\n";
         return 0;

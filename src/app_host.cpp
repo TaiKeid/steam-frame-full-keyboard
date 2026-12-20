@@ -707,6 +707,20 @@ JsonPtr App::host_theme() const {
     return object;
 }
 
+void App::host_download_finished(const char* outcome) {
+    if (!hosted()) {
+        return;
+    }
+    // Completion is reliable even when no progress packet made it to a tick.
+    // A working Whisper installation may survive a cancelled or failed upgrade.
+    host_.download_bytes = 0;
+    auto fields = host_dictation();
+    json_object_object_add(fields.get(), "model_ready",
+                           json_object_new_boolean(model_ready(settings_.dictation_device_model)));
+    json_object_object_add(fields.get(), "download_result", json_object_new_string(outcome));
+    host_event("dictation", std::move(fields));
+}
+
 JsonPtr App::host_dictation() const {
     auto object = json_ptr(json_object_new_object());
     const std::string state = settings_.dictation == "off" || !dictation_available() ? "off"
@@ -941,20 +955,11 @@ void App::host_tick(double now) {
     }
     if (download_ && download_->done != host_.download_bytes) {
         host_.download_bytes = download_->done;
-        host_.download_reported = true;
         auto fields = json_ptr(json_object_new_object());
         json_object_object_add(fields.get(), "state", json_object_new_string(current.c_str()));
         json_object_object_add(fields.get(), "download",
                                json_object_get(json_object_object_get(dictation.get(), "download")));
         host_event("dictation", std::move(fields), true);
-    } else if (!download_ && host_.download_reported) {
-        host_.download_reported = false;
-        host_.download_bytes = 0;
-        auto fields = json_ptr(json_object_new_object());
-        json_object_object_add(fields.get(), "state", json_object_new_string(current.c_str()));
-        json_object_object_add(fields.get(), "model_ready",
-                               json_object_new_boolean(model_ready(settings_.dictation_device_model)));
-        host_event("dictation", std::move(fields));
     }
     // A Test's answer, as a fixed code.
     if (!testing_server_ && host_.test_reported != dictation_test_) {
