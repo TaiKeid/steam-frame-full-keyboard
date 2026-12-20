@@ -1971,6 +1971,7 @@ class App {
         std::string partial; // Installed component when only one file is present.
     };
     ModelSizes model_sizes(const std::string& model) const;
+    std::string download_note() const;
     // Settings that need the model: On device, or the server with fallback.
     static bool needs_model(const std::string& mode, bool fallback) {
         return mode == "device" || (mode == "server" && fallback);

@@ -2841,8 +2841,7 @@ void held_cancel_test() {
     click(app, "model-action");
     click(app, "confirm-accept");
     wait_until(app, [&] { return app.view().dictation_download == .5; });
-    click(app, "settings");
-    open_settings(app);
+    require(field_label(app, "50% downloaded"), "Settings updates progress without reopening");
     const auto view = app.view();
     const auto button = std::find_if(view.controls.begin(), view.controls.end(),
                                      [](const Control& c) { return c.id == "model-action"; });

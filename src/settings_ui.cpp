@@ -20,6 +20,18 @@ bool intersects(Rect a, Rect b) {
     return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
 }
 } // namespace
+// Keep pointer capture and scroll offsets while an existing progress label changes.
+void SettingsUi::set_note(const std::string& id, std::string note) {
+    for (auto& card : cards_) {
+        for (auto& field : card.fields) {
+            if (field.id == id) {
+                field.note = std::move(note);
+                return;
+            }
+        }
+    }
+}
+
 void SettingsUi::set_cards(std::vector<SettingsCard> cards) {
     choice_remainder_ = 0;
     capture_.reset();

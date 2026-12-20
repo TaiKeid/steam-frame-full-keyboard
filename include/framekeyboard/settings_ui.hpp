@@ -47,6 +47,7 @@ class SettingsUi {
   public:
     static constexpr Rect viewport{18, 62, 1564, 476};
     void set_cards(std::vector<SettingsCard> cards);
+    void set_note(const std::string& id, std::string note);
     void append(PanelView& view) const;
     void reset();
     void close_popup();

@@ -973,10 +973,7 @@ void App::update_settings_ui() {
         if (download_) {
             row.action = {ControlKind::ModelCancel, 0, download_->model};
             row.value = tr("button.model-cancel");
-            row.note = download_->quantizing
-                           ? tr("setting.model-action.preparing")
-                           : tr("setting.model-action.downloaded",
-                                {{"percent", static_cast<long long>(model_download_share() * 100)}});
+            row.note = download_note();
         } else if (const auto sizes = model_sizes(model); sizes.download == 0) {
             row.action.kind = ControlKind::ModelDelete;
             row.value = tr("button.model-delete");
@@ -10704,8 +10701,10 @@ void App::dictation_event(const Dictation::Event& event, double now) {
             download_->quantizing = false;
             download_->done = event.done;
             download_->total = event.total;
+            settings_ui_.set_note("model-action", download_note());
         } else if (event.text == "quantizing") {
             download_->quantizing = true;
+            settings_ui_.set_note("model-action", download_note());
         } else if (event.text == "ready" || event.text == "failed") {
             std::cout << "Model download " << event.text << (event.reason.empty() ? "" : ": ")
                       << event.reason << ".\n"
@@ -10896,6 +10895,13 @@ Dictation& App::dictation() {
     return *dictation_;
 }
 
+std::string App::download_note() const {
+    return download_->quantizing
+               ? tr("setting.model-action.preparing")
+               : tr("setting.model-action.downloaded",
+                    {{"percent", static_cast<long long>(model_download_share() * 100)}});
+}
+
 double App::model_download_share() const {
     if (!download_ || download_->quantizing) {
         return -1;
@@ -10945,6 +10951,7 @@ void App::start_download(const std::string& model) {
         return;
     }
     download_ = ModelDownload{model, 0, static_cast<std::uint64_t>(size) * 1000000};
+    update_settings_ui();
     std::cout << "Model download started (" << model << ").\n" << std::flush;
     dirty = true;
 }
