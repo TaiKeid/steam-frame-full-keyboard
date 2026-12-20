@@ -709,6 +709,21 @@ def fake_engine(test):
 
 
 class Device(unittest.TestCase):
+    def test_missing_whisper_rejects_download_and_preserves_server(self):
+        runner, model, _ = fake_engine(self)
+        runner.chmod(0o600)
+        for path in (None, str(runner)):
+            helper = d.Helper.__new__(d.Helper)
+            helper.engine = d.Engine(path)
+            helper.send = mock.Mock()
+            helper.start_download("small-q8_0", str(model.parent))
+            helper.send.assert_called_once_with("download", state="failed", reason="device-failed")
+            with self.assertRaisesRegex(d.Failure, "device-failed"):
+                helper.configure({"device": str(model), "language": "en"})
+            helper.configure({"server": "localhost", "device": str(model), "fallback": True})
+            self.assertFalse(helper.target.fallback)
+            self.assertTrue(helper.target.paths)
+
     def test_remote_session_does_not_extend_local_engine_lifetime(self):
         runner, model, _ = fake_engine(self)
         helper = d.Helper.__new__(d.Helper)

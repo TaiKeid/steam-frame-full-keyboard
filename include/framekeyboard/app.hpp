@@ -1967,9 +1967,12 @@ class App {
     Dictation& dictation();
     // On-device models (docs/dictation.md, On-device recognition).
     fs::path models_dir_;
+    Dictation::Runners runners_;
+    void refresh_runners();
     fs::path model_path(const std::string& model) const;
     // Whisper alone keeps upgraded installations usable until Nano is downloaded.
     bool model_ready(const std::string& model) const;
+    bool has_model_files(const std::string& model) const;
     struct ModelSizes {
         int download, kept; // MB still needed for the pair
         std::string names;

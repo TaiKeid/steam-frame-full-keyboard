@@ -87,6 +87,25 @@ while True:
         peer.send(json.dumps({"op": "text", "id": 9, "text": "x" * 20000}).encode())
 )PY";
 
+void runner_tests(const fs::path& directory) {
+    const auto build = directory / "build";
+    fs::create_directories(build / "engines");
+    const auto whisper = build / "engines/framekeyboard-whisper";
+    const auto nano = build / "engines/framekeyboard-cohere";
+    require(!Dictation::runners(build).whisper, "missing Whisper disables local recognition");
+    std::ofstream(whisper).close();
+    std::ofstream(nano).close();
+    fs::permissions(nano, fs::perms::owner_exec, fs::perm_options::add);
+    const auto disabled = Dictation::runners(build);
+    require(!disabled.whisper && !disabled.nano, "non-executable Whisper cannot support either route");
+    fs::permissions(whisper, fs::perms::owner_exec, fs::perm_options::add);
+    const auto both = Dictation::runners(build);
+    require(both.whisper && both.nano, "both executable runners are available");
+    fs::remove(nano);
+    const auto single = Dictation::runners(build);
+    require(single.whisper && !single.nano, "Whisper-only development builds remain usable");
+}
+
 void scripted_protocol(const fs::path& directory) {
     const auto script = directory / "fake_helper.py";
     std::ofstream(script) << fake_helper;
@@ -249,6 +268,7 @@ int main(int argc, char** argv) {
         char pattern[] = "/tmp/framekeyboard-dictation-XXXXXX";
         require(mkdtemp(pattern), "temporary directory");
         const fs::path directory(pattern);
+        runner_tests(directory);
         scripted_protocol(directory);
         exit_is_reported(directory);
         deliberate_stop_is_quiet(directory);

@@ -88,20 +88,24 @@ Dictation::~Dictation() {
     wait_stopped(1);
 }
 
-bool Dictation::nano_available() {
+Dictation::Runners Dictation::runners(std::filesystem::path directory) {
     // Resolve the same pair of siblings as the helper, including development builds.
     std::error_code error;
-    const auto dir = std::filesystem::canonical("/proc/self/exe", error).parent_path();
-    if (error) {
-        return false;
-    }
-    for (const auto& path : {dir.parent_path() / "lib/framekeyboard", dir / "engines"}) {
-        if (std::filesystem::is_regular_file(path / "framekeyboard-whisper", error)) {
-            const auto nano = path / "framekeyboard-cohere";
-            return std::filesystem::is_regular_file(nano, error) && access(nano.c_str(), X_OK) == 0;
+    if (directory.empty()) {
+        directory = std::filesystem::canonical("/proc/self/exe", error).parent_path();
+        if (error) {
+            return {};
         }
     }
-    return false;
+    const auto executable = [&](const std::filesystem::path& file) {
+        return std::filesystem::is_regular_file(file, error) && access(file.c_str(), X_OK) == 0;
+    };
+    for (const auto& path : {directory.parent_path() / "lib/framekeyboard", directory / "engines"}) {
+        if (executable(path / "framekeyboard-whisper")) {
+            return {true, executable(path / "framekeyboard-cohere")};
+        }
+    }
+    return {};
 }
 
 bool Dictation::start() {

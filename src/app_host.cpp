@@ -787,6 +787,7 @@ std::pair<std::string, JsonPtr> App::host_dictation_request(const std::string& o
         return {std::string{}, std::move(none)};
     }
     if (op == "dictation.model") {
+        refresh_runners();
         json_object* action = nullptr;
         const std::string name = json_object_object_get_ex(body, "action", &action) &&
                                          json_object_is_type(action, json_type_string)
@@ -804,6 +805,9 @@ std::pair<std::string, JsonPtr> App::host_dictation_request(const std::string& o
             return {std::string{}, std::move(fields)};
         }
         if (name == "download") {
+            if (!runners_.whisper) {
+                return {"unavailable", std::move(none)};
+            }
             if (model_sizes(model).download == 0) {
                 return {std::string{}, std::move(none)};
             }

@@ -532,6 +532,9 @@ class Engine:
         self.nano_retry_at = 0.0
         self.nano_request_errors = 0
 
+    def whisper_available(self):
+        return bool(self.path and os.path.isfile(self.path) and os.access(self.path, os.X_OK))
+
     def nano_available(self):
         return bool(self.nano_path and os.path.isfile(self.nano_path) and os.access(self.nano_path, os.X_OK))
 
@@ -1072,8 +1075,13 @@ class Helper:
 
     def configure(self, message):
         try:
+            device = message.get("device")
+            if device and not self.engine.whisper_available():
+                if not (message.get("server") or message.get("url")):
+                    raise Failure("device-failed")
+                device = None  # Missing local capability must not disable a server.
             self.target = Target(message.get("server"), message.get("url"), message.get("model"),
-                                 message.get("language"), message.get("device"),
+                                 message.get("language"), device,
                                  message.get("fallback") is True, self.engine, message.get("script"),
                                  message.get("device_prompt", ""), message.get("withhold_context") is True,
                                  message.get("turkic") is True)
@@ -1312,6 +1320,9 @@ class Helper:
         self.jobs.put((self.target, self.key, bytes(phrase), self.live_prompt, connection, False))
 
     def start_download(self, name, directory):
+        if not self.engine.whisper_available():
+            self.send("download", state="failed", reason="device-failed")
+            return
         if self.download and self.download.is_alive():
             self.send("download", state="failed", reason="busy")
             return
@@ -1531,7 +1542,7 @@ def engine_path():
     here = os.path.dirname(os.path.abspath(__file__))
     for candidate in (os.path.join(here, "..", "..", "..", "lib", "framekeyboard", "framekeyboard-whisper"),
                       os.path.join(here, "..", "engines", "framekeyboard-whisper")):
-        if os.path.isfile(candidate):
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return os.path.normpath(candidate)
     return None
 

@@ -220,6 +220,7 @@ The **Dictation** card is fourth: Languages and Layouts, General, Typing, Dictat
   - **On device**, the default;
   - **Self-hosted** (`server`): the user's own speech server.
 - **On device:**
+  - Local recognition and downloads require an executable Whisper runner. Without it, existing files can still be deleted and a speech server can still be used. A Whisper-only build downloads just Whisper.
   - The **Model** row shows the model's size and state: not downloaded, downloading with its progress, ready or failed, with **Download**, **Cancel** or **Delete**.
   - Applying a change to On device, the fallback or the format without the model asks first ("Download the speech model?"), naming the download size; Cancel applies nothing. Any other Apply does not ask, so the default needs the Model row's **Download**. Progress also shows on the main keyboard without blocking it ("Downloading the speech model: 45%"), and the mic key stays disabled until the model is ready.
   - **Delete** removes both downloaded models. If just one is installed, a separate Delete button beside its name lets you remove it without downloading the other.

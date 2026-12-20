@@ -877,7 +877,14 @@ std::vector<Control> App::controls() const {
 
     return result;
 }
+void App::refresh_runners() {
+    // Probe on settings/capture transitions, not in the per-frame mic check.
+    runners_ = options_.dictation_helper.empty() ? Dictation::runners()
+                                                : Dictation::Runners{true, true};
+}
+
 void App::update_settings_ui() {
+    refresh_runners();
     auto field = [](ControlKind kind, SettingField value) {
         value.action.kind = kind;
         return value;
@@ -960,7 +967,8 @@ void App::update_settings_ui() {
         dictation_fields.push_back(
             field(ControlKind::DictationFallback,
                   checkbox("dictation-fallback", tr("setting.dictation-fallback"),
-                           pending_dictation_fallback_, true, tr("setting.dictation-fallback.note"))));
+                           pending_dictation_fallback_, runners_.whisper || pending_dictation_fallback_,
+                           tr("setting.dictation-fallback.note"))));
     }
     if (needs_model(pending_dictation_, pending_dictation_fallback_)) {
         const auto& model = pending_dictation_device_model_;
@@ -975,6 +983,13 @@ void App::update_settings_ui() {
             row.action = {ControlKind::ModelCancel, 0, download_->model};
             row.value = tr("button.model-cancel");
             row.note = download_note();
+        } else if (!runners_.whisper) {
+            row.enabled = has_model_files(model);
+            if (row.enabled) {
+                row.action.kind = ControlKind::ModelDelete;
+                row.value = tr("button.model-delete");
+            }
+            row.note = tr("dictation.problem.device-failed");
         } else if (const auto sizes = model_sizes(model); sizes.download == 0) {
             row.action.kind = ControlKind::ModelDelete;
             row.value = tr("button.model-delete");
@@ -6552,7 +6567,7 @@ void App::action(const ControlAction& command) {
         const bool changed = pending_dictation_ != settings_.dictation ||
                              pending_dictation_fallback_ != settings_.dictation_fallback ||
                              pending_dictation_device_model_ != settings_.dictation_device_model;
-        if (changed && needs_model(pending_dictation_, pending_dictation_fallback_) && !download_ &&
+        if (changed && runners_.whisper && needs_model(pending_dictation_, pending_dictation_fallback_) && !download_ &&
             !model_ready(pending_dictation_device_model_)) {
             // The model is downloaded only once the user agrees; Download
             // then applies the settings too.
@@ -9920,6 +9935,11 @@ void App::dictation_key_up(const Key& key, OutputFocus destination) {
 }
 
 bool App::start_capture() {
+    refresh_runners();
+    if (settings_.dictation == "device" && !runners_.whisper) {
+        dictation_message(tr("dictation.problem.device-failed"), true);
+        return false;
+    }
     if (capturing_ || sending_ || send_wait_since_) {
         return false;
     }
@@ -10719,6 +10739,7 @@ void App::dictation_event(const Dictation::Event& event, double now) {
             status_ = event.reason == "cancelled" && event.text != "ready"
                           ? ""
                           : tr(event.text == "ready"        ? "dictation.model-ready"
+                               : event.reason == "device-failed" ? "dictation.problem.device-failed"
                                : event.reason == "checksum" ? "dictation.download-corrupted"
                                : event.reason == "disk"     ? "dictation.download-disk"
                                : event.reason == "quantize" ? "dictation.model-not-prepared"
@@ -10928,7 +10949,7 @@ fs::path App::model_path(const std::string& model) const {
 bool App::model_ready(const std::string& model) const {
     // File size is a cheap readiness check. Hashing belongs on the download worker.
     std::error_code error;
-    return valid_device_model(model) && fs::file_size(model_path(model), error) ==
+    return runners_.whisper && valid_device_model(model) && fs::file_size(model_path(model), error) ==
                                             static_cast<std::uintmax_t>(device_model_kept_bytes(model));
 }
 
@@ -10939,12 +10960,20 @@ constexpr auto nano_file = "cohere-transcribe-456M-v2.0-Q5_K.gguf";
 constexpr int nano_bytes = 323258208;
 } // namespace
 
+bool App::has_model_files(const std::string& model) const {
+    std::error_code error;
+    return fs::is_regular_file(model_path(model), error) ||
+           fs::is_regular_file(models_dir_ / nano_file, error);
+}
+
 App::ModelSizes App::model_sizes(const std::string& model) const {
+    if (!runners_.whisper) {
+        return {};
+    }
     std::error_code error;
     const bool whisper = model_ready(model);
     const bool installed = fs::file_size(models_dir_ / nano_file, error) == nano_bytes;
-    const bool supported = !options_.dictation_helper.empty() || Dictation::nano_available();
-    const int nano = supported && !installed ? nano_bytes : 0;
+    const int nano = runners_.nano && !installed ? nano_bytes : 0;
     const auto mb = [](int bytes) { return (bytes + 500000) / 1000000; };
     return {mb(nano + (whisper ? 0 : device_model_bytes(model))),
             mb(nano + (whisper ? 0 : device_model_kept_bytes(model))),
