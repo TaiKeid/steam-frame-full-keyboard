@@ -361,6 +361,8 @@ peer = socket.socket(fileno=3)
 prompts = open(os.path.join(os.path.dirname(sys.argv[0]), "prompts"), "ab", buffering=0)
 scenario = sys.argv[sys.argv.index("--scenario") + 1]
 replies = ["Hello there.", "Again."]
+if scenario == "casing":
+    replies = ["Input identifier"]
 if scenario == "long":
     replies = ["This phrase is much longer than thirty-two characters, so it goes out in pieces."]
 if scenario == "live":
@@ -409,6 +411,7 @@ while True:
         continue
     if op == "configure":
         metadata = dict(hint=message.get("device_prompt", ""), restricted=message.get("withhold_context", False),
+                        turkic=message.get("turkic", False),
                         unspaced=message.get("language") in ("ja", "zh"))
         with open(os.path.join(os.path.dirname(sys.argv[0]), "configures"), "a") as log:
             log.write(json.dumps(message) + "\n")
@@ -905,6 +908,40 @@ bool has_control(App& app, const std::string& id) {
     const auto controls = app.view().controls;
     return std::any_of(controls.begin(), controls.end(),
                        [&](const Control& control) { return control.id == id; });
+}
+
+void queued_case_tests() {
+    for (const bool direct : {false, true}) {
+        for (const bool turkish : {false, true}) {
+            TemporaryDirectory directory;
+            Options options;
+            options.config_dir = directory.path;
+            options.mode = Mode::Vr;
+            options.input = InputBackend::Ei;
+            options.start_enabled = true;
+            use_fake_helper(options, directory.path, "casing");
+            write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")" +
+                                             std::string(direct ? R"(,"dictation_direct":true)" : ""),
+                         turkish ? "tr-tr" : "en-us", turkish ? "international-full" : "en-us-full");
+            Sink sink;
+            App app(options, sink);
+            App::HostHints hints;
+            hints.autocapitalize = direct ? "words" : "none";
+            app.set_context("case", hints);
+            press(app, "Dictation");
+            app.apply({turkish ? "en-us-full" : "international-full", turkish ? "en-us" : "tr-tr",
+                       "graphite"});
+            if (direct) {
+                wait_until(app, [&] { return !sink.text.empty(); });
+                require(sink.text.front() == (turkish ? "Input İdentifier" : "Input Identifier"),
+                        "direct text uses the recording profile for uppercase i");
+            } else {
+                wait_until(app, [&] { return !editor_text(app).empty(); });
+                require(editor_text(app) == (turkish ? "ınput identifier" : "input identifier"),
+                        "editor text uses the recording profile for lowercase I");
+            }
+        }
+    }
 }
 
 void queued_profile_tests() {
@@ -5104,6 +5141,7 @@ int main(int argc, char** argv) {
         live_tests();
         language_tests();
         queued_profile_tests();
+        queued_case_tests();
         direction_tests();
         direct_tests();
         direct_paste_tests();

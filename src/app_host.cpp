@@ -328,14 +328,12 @@ void App::set_forwarded(bool on) {
     dirty = true;
 }
 
-std::string App::hint_case(std::string text) const {
+std::string App::hint_case(std::string text, bool turkic) const {
     if (!host_.context || text.empty() || !g_utf8_validate(text.c_str(), -1, nullptr)) {
         return text;
     }
     // The typing language owns casing: Turkish and Azerbaijani pair i with İ
     // and ı with I, which GLib's locale-free casing doesn't (R152).
-    const auto language = profiles_.languages.find(settings_.active.language);
-    const bool turkic = language != profiles_.languages.end() && turkic_case(language->second.locale);
     std::string result;
     bool start = true;
     for (const char* at = text.c_str(); *at; at = g_utf8_next_char(at)) {

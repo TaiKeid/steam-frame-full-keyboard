@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <glib.h>
 #include <iostream>
@@ -8528,7 +8529,7 @@ void App::apply_swipe(const SwipeService::Result& result) {
             g_unichar_to_utf8(dotted_i && initial == 'i' ? U'İ' : g_unichar_toupper(initial), first);
             cased = first + std::string(g_utf8_next_char(word.c_str()));
         } else {
-            cased = hint_case(cased);
+            cased = hint_case(cased, dotted_i);
         }
         // Case variants of one word (help/Help) are a single choice; keep the better one.
         auto* folded = g_utf8_casefold(cased.c_str(), -1);
@@ -9923,6 +9924,7 @@ bool App::start_capture() {
     Dictation::Target target;
     target.language = language.dictation_language;
     target.script = language.dictation_script;
+    target.turkic = turkic_case(language.locale);
     target.device_prompt = language.dictation_prompt;
     if (settings_.dictation == "device") {
         target.device = model_path(settings_.dictation_device_model).string();
@@ -10116,26 +10118,19 @@ void App::stop_direct(std::string_view key, bool cancel_output) {
     dirty = true;
 }
 
-void App::direct_phrase(const std::string& phrase, bool spaced) {
-    if (host_.context && host_.hints.autocapitalize != "sentences") {
-        const auto cased = hint_case(phrase);
-        if (cased != phrase) {
-            direct_phrase(cased, spaced);
-            return;
-        }
-    }
+void App::direct_phrase(const std::string& phrase, const PendingPhrase& profile) {
     if (!g_utf8_validate(phrase.c_str(), static_cast<gssize>(phrase.size()), nullptr)) {
         return;
     }
-    gchar* stripped = g_strstrip(g_strdup(phrase.c_str()));
-    std::string text(stripped);
-    g_free(stripped);
+    auto text = hint_case(phrase, profile.turkic);
+    g_strstrip(text.data());
+    text.resize(std::strlen(text.c_str()));
     if (text.empty()) {
         return;
     }
     // In space-separated languages every phrase after the session's first
     // starts with a space; the target's text is never read.
-    if (direct_typed_ && spaced) {
+    if (direct_typed_ && profile.spaced) {
         text.insert(0, " ");
     }
     direct_typed_ = true;
@@ -10238,12 +10233,12 @@ std::string App::live_join(const std::vector<std::string>& tokens, std::size_t f
     return result;
 }
 
-void App::live_partial(std::uint64_t id, const std::string& text, bool spaced) {
+void App::live_partial(std::uint64_t id, const std::string& text, const PendingPhrase& profile) {
     if (!live_ || live_->id != id) {
         live_ = LiveWords{id, {}, {}};
     }
     auto& live = *live_;
-    live.guesses.push_back(live_tokens(text, spaced));
+    live.guesses.push_back(live_tokens(text, profile.spaced));
     if (live.guesses.size() > 3) {
         live.guesses.pop_front();
     }
@@ -10267,7 +10262,7 @@ void App::live_partial(std::uint64_t id, const std::string& text, bool spaced) {
     const auto end =
         live_end(live.typed, {newest.begin(), newest.begin() + static_cast<std::ptrdiff_t>(agreed)});
     if (agreed > end) {
-        direct_phrase(live_join(newest, end, agreed, spaced), spaced);
+        direct_phrase(live_join(newest, end, agreed, profile.spaced), profile);
         live.typed.insert(live.typed.end(), newest.begin() + static_cast<std::ptrdiff_t>(end),
                           newest.begin() + static_cast<std::ptrdiff_t>(agreed));
     }
@@ -10588,12 +10583,12 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         dictation_->prompt(event.id, prompt + (withheld  ? std::string{}
                                                : direct_ ? tail(direct_context_, room)
                                                          : editor_.context(room)));
-        pending_phrases_[event.id] = {now, !event.unspaced};
+        pending_phrases_[event.id] = {now, !event.unspaced, event.turkic};
         break;
     }
     case Kind::Partial:
         if (direct_ && pending_phrases_.contains(event.id)) {
-            live_partial(event.id, event.text, pending_phrases_.at(event.id).spaced);
+            live_partial(event.id, event.text, pending_phrases_.at(event.id));
             flush_direct(now);
         }
         break;
@@ -10613,7 +10608,7 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         }
         if (direct_) {
             const bool spaced = pending.mapped().spaced;
-            direct_phrase(live_rest(event.id, event.text, spaced), spaced);
+            direct_phrase(live_rest(event.id, event.text, spaced), pending.mapped());
             flush_direct(now);
             break;
         }
@@ -10627,7 +10622,7 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         const auto start = editor_.selection().first;
         discard_swipe();                 // Its alternatives count back from a cursor that moves.
         swipe_space_ = SwipeSpace::None; // what comes next follows the phrase
-        if (editor_.insert_phrase(hint_case(event.text), spaced)) {
+        if (editor_.insert_phrase(hint_case(event.text, pending.mapped().turkic), spaced)) {
             reveal_ = Reveal{start, editor_.cursor(), start, now, spaced};
             editor_goal_x_.reset();
             dirty = true;

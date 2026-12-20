@@ -1365,7 +1365,7 @@ class Helper(unittest.TestCase):
         helper.target = d.Target(server="new", language="en")
         helper.pump()
         helper.send.assert_called_once_with("ready", id=7, hint="original", restricted=True,
-                                            unspaced=True)
+                                            unspaced=True, turkic=False)
 
     def test_chinese_script_reaches_the_offline_worker(self):
         engine, model, log = fake_engine(self)

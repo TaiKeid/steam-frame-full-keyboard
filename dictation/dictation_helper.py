@@ -304,7 +304,7 @@ class Target:
     """Where phrases go: the user's own server (host:port) or a configured URL."""
 
     def __init__(self, server=None, url=None, model=None, language=None, device=None, fallback=False,
-                 engine=None, script=None, device_prompt="", withhold_context=False):
+                 engine=None, script=None, device_prompt="", withhold_context=False, turkic=False):
         # On device: `device` is the model file; with a server, `fallback`
         # lets a phrase the server could not take be recognized there.
         if device is not None and (not isinstance(device, str) or not os.path.isabs(device) or
@@ -318,6 +318,7 @@ class Target:
         self.device, self.engine = device, engine
         self.device_prompt = device_prompt
         self.withhold_context = withhold_context
+        self.turkic = turkic
         self.nano = None
         if device and (language in NANO_LANGUAGES or (language == "zh" and script == "Hans")):
             self.nano = os.path.join(os.path.dirname(device), NANO[0])
@@ -1074,7 +1075,8 @@ class Helper:
             self.target = Target(message.get("server"), message.get("url"), message.get("model"),
                                  message.get("language"), message.get("device"),
                                  message.get("fallback") is True, self.engine, message.get("script"),
-                                 message.get("device_prompt", ""), message.get("withhold_context") is True)
+                                 message.get("device_prompt", ""), message.get("withhold_context") is True,
+                                 message.get("turkic") is True)
         except Failure:
             self.target = None
             raise
@@ -1266,7 +1268,7 @@ class Helper:
         # Ask for current context with the hint, permission and spacing of
         # the capture that owns this phrase, including the first partial.
         self.send("ready", id=ident, hint=target.device_prompt, restricted=target.withhold_context,
-                  unspaced=target.language in ("ja", "zh"))
+                  unspaced=target.language in ("ja", "zh"), turkic=target.turkic)
 
     def pump(self):
         if self.inflight:

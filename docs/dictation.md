@@ -417,7 +417,7 @@ Keyboard to helper:
 
 | Packet | Meaning |
 | --- | --- |
-| `{"op":"configure","server":"host:port"}` or `{"op":"configure","url":"https://…/v1"}`, or `{"op":"configure","device":"<model file>"}`, with optional `"model"`, `"language"`, `"script"`, `"device_prompt"` and `"withhold_context"`, and, with a server, `"device"` and `"fallback"` | Recognition target for the following session. `server` defaults to port 8031 and path `/v1`, and may fall back to `/inference`; `url` is used as given. |
+| `{"op":"configure","server":"host:port"}` or `{"op":"configure","url":"https://…/v1"}`, or `{"op":"configure","device":"<model file>"}`, with optional `"model"`, `"language"`, `"script"`, `"turkic"`, `"device_prompt"` and `"withhold_context"`, and, with a server, `"device"` and `"fallback"` | Recognition target for the following session. `server` defaults to port 8031 and path `/v1`, and may fall back to `/inference`; `url` is used as given. |
 | `{"op":"capture","on":true}` / `{"op":"capture","on":false}` | Start or resume capture, or pause it. Pausing ends the phrase being spoken, which is still recognized. |
 | `{"op":"prompt","id":N,"text":"…"}` | The prompt for phrase N, sent in answer to `ready`: the profile's script prompt, then the context, at most 200 code points in all. |
 | `{"op":"cancel"}` | Stop capture and drop every pending phrase. The helper answers `cancelled`. |
@@ -431,7 +431,7 @@ Helper to keyboard:
 | --- | --- |
 | `{"op":"level","value":0…255}` | Speech level for the mic bars, at most 15 times a second while capturing. |
 | `{"op":"phrase","id":N}` | A phrase started. |
-| `{"op":"ready","id":N,"hint":"…","restricted":false,"unspaced":false}` | The keyboard replies with the original profile hint and, when permitted, current context. The captured spacing policy applies to live words and the final result. A shell-selected server can only receive the hint. |
+| `{"op":"ready","id":N,"hint":"…","restricted":false,"unspaced":false,"turkic":false}` | The keyboard replies with the original profile hint and, when permitted, current context. The captured spacing and Turkic casing rules apply to live words and the final result. A shell-selected server can only receive the hint. |
 | `{"op":"text","id":N,"text":"…"}` | Cleaned text for phrase N, with `"device":true` when the fallback recognized it on the Frame. |
 | `{"op":"dropped","id":N,"reason":R}` | Phrase N produced nothing usable: `empty`, `invalid` or `too-long`. |
 | `{"op":"capture","on":false,"reason":R}` | Capture stopped by itself: `silence` after 60 s without speech, or an error code. |

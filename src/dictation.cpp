@@ -216,6 +216,9 @@ bool Dictation::configure(const Target& target) {
             add("device", t.device);
             add("script", t.script);
             add("device_prompt", t.device_prompt);
+            if (t.turkic) {
+                json_object_object_add(object, "turkic", json_object_new_boolean(true));
+            }
             if (t.withhold_context) {
                 json_object_object_add(object, "withhold_context", json_object_new_boolean(true));
             }
@@ -368,6 +371,7 @@ void Dictation::tick(double now, bool keep_alive) {
                     }
                     event.text = value;
                 }
+                event.turkic = json_object_get_boolean(json_object_object_get(message.get(), "turkic"));
                 event.unspaced =
                     json_object_get_boolean(json_object_object_get(message.get(), "unspaced"));
                 event.restricted =
