@@ -776,6 +776,7 @@ class App {
     // Alt's place but must not latch as a modifier.
     int ime_press_code(const Key& key) const;
     void commit_cjk();
+    bool replacing_dictation_selection() const;
     void send_finished_syllables();
     void choose_cjk(int index);
     // Either composer has a reading in progress.

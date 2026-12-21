@@ -5522,9 +5522,19 @@ void App::commit_cjk() {
         commit_failed();
     }
 }
+bool App::replacing_dictation_selection() const {
+    return dictation_open_ && editor_.has_selection() &&
+           editor_.length() > DictationEditor::typing_limit;
+}
+
 void App::send_finished_syllables() {
     observe_composition_focus();
     observe_chinese_learning();
+    // Above the typing limit the selection provides the only room for a correction.
+    // Keep Hangul's finished prefix with its open syllable until commit or Escape.
+    if (replacing_dictation_selection() && !cjk_->chinese()) {
+        return;
+    }
     const auto text = cjk_->finished();
     if (text.empty()) {
         return;
@@ -6097,7 +6107,8 @@ bool App::cjk_key_for_context(const Key& key, bool execute, const std::set<int>&
                 // syllables the editor refused, when full, go with the next.
                 // Chinese takes its steps too: text the field refused stays
                 // until an Esc finds nothing else (R156).
-                if (cjk_->chinese() || cjk_->preedit().size() > cjk_->finished().size()) {
+                if (cjk_->chinese() || (!replacing_dictation_selection() &&
+                                        cjk_->preedit().size() > cjk_->finished().size())) {
                     cjk_->cancel_open();
                 } else {
                     cjk_->cancel();

@@ -4025,6 +4025,62 @@ void held_editor_key_during_reading() {
     }
 }
 
+void hangul_selection_tests() {
+    if (!CjkComposer::supported("korean-2set")) {
+        return;
+    }
+    for (int length : {4000, 4500, 5000}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")", "ko-kr");
+        use_fake_helper(options, directory.path, "full-draft");
+        Sink sink;
+        App app(options, sink);
+        for (int count = 500; count <= length; count += 500) {
+            press(app, "Dictation");
+            press(app, "Dictation");
+            wait_until(app,
+                       [&] { return app.view().dictation->counter == std::to_string(count) + "/4000"; });
+            app.tick(clock += 6);
+        }
+        const auto original = editor_text(app);
+        for (int i = 0; i < 2; ++i) {
+            press(app, "ShiftLeft");
+            press(app, "ArrowLeft");
+        }
+        sink.busy = true;
+        if (length > 4000) {
+            type_text(app, "rkskek");
+            press(app, "Dictation-send");
+            const auto refused = *app.view().dictation;
+            require(!refused.sending && refused.notice_error && refused.preedit_end &&
+                        refused.counter == std::to_string(length) + "/4000",
+                    "the entire overlong Hangul reading waits for correction");
+            press(app, "Escape");
+            const auto restored = *app.view().dictation;
+            require(restored.text == original && restored.selection_begin == original.size() - 2 &&
+                        restored.selection_end == original.size() && !restored.preedit_end,
+                    "cancelling the replacement restores the two selected characters");
+        }
+        type_text(app, "rksk");
+        const auto corrected = original.substr(0, original.size() - 2) + "가나";
+        require(editor_text(app) == corrected, "preview both syllables over the selection");
+        press(app, "Dictation-send");
+        const auto sent = *app.view().dictation;
+        require(sent.sending && !sent.preedit_end && sent.text == corrected,
+                "both syllables commit before Send snapshots the corrected draft");
+        press(app, "Escape");
+        type_text(app, "rk");
+        press(app, "Dictation-send");
+        require(!app.view().dictation->sending && app.view().dictation->notice_error,
+                "the previous replacement cannot grant room for unrelated typing");
+    }
+}
+
 void long_draft_conversion_tests() {
     for (const bool chinese : {false, true}) {
         if (chinese && !CjkComposer::supported("chinese-pinyin-simplified")) {
@@ -6306,6 +6362,7 @@ int main(int argc, char** argv) {
         japanese_editor_band_tests();
         japanese_editor_lock_tests();
         held_editor_key_during_reading();
+        hangul_selection_tests();
         long_draft_conversion_tests();
         limit_notice_scroll_tests();
         editor_band_transition_tests();
