@@ -925,7 +925,10 @@ class XClipboard final : public Clipboard {
         notify.selection = request.selection;
         notify.target = request.target;
         notify.property = property;
-        const auto* event = reinterpret_cast<const char*>(&notify);
+        // XCB sends the full event field even though SelectionNotify is shorter.
+        char event[sizeof(xcb_send_event_request_t::event)]{};
+        static_assert(sizeof(notify) <= sizeof(event));
+        std::memcpy(event, &notify, sizeof(notify));
         if (!text || !display.destination || property == XCB_ATOM_NONE) {
             xcb_send_event(connection, 0, request.requestor, XCB_EVENT_MASK_NO_EVENT, event);
             xcb_flush(connection);

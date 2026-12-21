@@ -6,6 +6,7 @@
 
 #include "ext-data-control-server.h"
 #include "wlr-data-control-server.h"
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -666,7 +667,12 @@ struct XReceiver {
             const bool success =
                 (event->response_type & 0x7f) == XCB_SELECTION_NOTIFY &&
                 reinterpret_cast<xcb_selection_notify_event_t*>(event)->property == utf8;
+            const auto* bytes = reinterpret_cast<const unsigned char*>(event);
+            const bool padded = !success || std::all_of(bytes + sizeof(xcb_selection_notify_event_t),
+                                                        bytes + sizeof(xcb_send_event_request_t::event),
+                                                        [](unsigned char byte) { return byte == 0; });
             std::free(event);
+            require(padded, "unused SelectionNotify bytes are zero");
             if (success) {
                 return true;
             }
