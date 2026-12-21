@@ -36,6 +36,8 @@ struct Display {
     std::string name;
     xcb_connection_t* connection{};
     xcb_window_t window{};
+    std::uint32_t selection_sequence{};
+    bool acquired{};
     xcb_atom_t clipboard{}, targets{}, utf8{}, text{}, atom{};
 };
 
@@ -57,6 +59,8 @@ struct Offer {
     const std::string text; // never logged
     std::mutex mutex;
     Clipboard::Transfers transfers;
+    // Only the worker changes ownership. The UI checks it before the paste key.
+    std::atomic<bool> desktop{}, gamescope{};
 };
 
 // One nested Wayland desktop: its connection and the selection set there.
@@ -83,7 +87,13 @@ struct Nested {
     Nested() = default;
     Nested(const Nested&) = delete;
     Nested& operator=(const Nested&) = delete;
+    void lost_selection() {
+        if (offer) {
+            offer->desktop = false;
+        }
+    }
     ~Nested() {
+        lost_selection();
         if (ext_source) {
             ext_data_control_source_v1_destroy(ext_source);
         }
@@ -144,7 +154,9 @@ void selection(void*, zwlr_data_control_device_v1*, zwlr_data_control_offer_v1* 
     }
 }
 void device_finished(void* data, zwlr_data_control_device_v1*) {
-    static_cast<Nested*>(data)->finished = true;
+    auto& nested = *static_cast<Nested*>(data);
+    nested.finished = true;
+    nested.lost_selection();
 }
 const zwlr_data_control_device_v1_listener device_listener{data_offer, selection, device_finished,
                                                            selection};
@@ -156,7 +168,9 @@ void ext_selection(void*, ext_data_control_device_v1*, ext_data_control_offer_v1
     }
 }
 void ext_device_finished(void* data, ext_data_control_device_v1*) {
-    static_cast<Nested*>(data)->finished = true;
+    auto& nested = *static_cast<Nested*>(data);
+    nested.finished = true;
+    nested.lost_selection();
 }
 const ext_data_control_device_v1_listener ext_device_listener{ext_data_offer, ext_selection,
                                                               ext_device_finished, ext_selection};
@@ -237,6 +251,7 @@ void cancelled(void* data, zwlr_data_control_source_v1* source) {
     auto& nested = *static_cast<Nested*>(data);
     if (nested.source == source) {
         nested.source = nullptr; // another copy won
+        nested.lost_selection();
     }
     zwlr_data_control_source_v1_destroy(source);
 }
@@ -248,6 +263,7 @@ void ext_cancelled(void* data, ext_data_control_source_v1* source) {
     auto& nested = *static_cast<Nested*>(data);
     if (nested.ext_source == source) {
         nested.ext_source = nullptr; // another copy won
+        nested.lost_selection();
     }
     ext_data_control_source_v1_destroy(source);
 }
@@ -322,22 +338,19 @@ class XClipboard final : public Clipboard {
             thread_ = std::thread([this] { run(); });
         }
         if (wake_ < 0) {
-            done_ = number; // owned_ stays behind: reported as failed
+            done_ = number; // Neither destination acquired the offer.
         }
         signal();
         return number;
     }
     std::optional<bool> result(std::uint64_t number) const override {
-        if (done_.load() < number) {
-            return {};
-        }
-        return owned_.load() >= number;
+        return owns(number, Destination::Any);
     }
     std::optional<bool> desktop_result(std::uint64_t number) const override {
-        if (done_.load() < number) {
-            return {};
-        }
-        return desktop_owned_.load() >= number;
+        return owns(number, Destination::Desktop);
+    }
+    std::optional<bool> gamescope_result(std::uint64_t number) const override {
+        return owns(number, Destination::Gamescope);
     }
     std::uint64_t served() const override { return served_.load(); }
     std::optional<Transfers> transfers(std::uint64_t number) const override {
@@ -360,6 +373,18 @@ class XClipboard final : public Clipboard {
     }
 
   private:
+    enum class Destination { Any, Desktop, Gamescope };
+    std::optional<bool> owns(std::uint64_t number, Destination destination) const {
+        std::lock_guard lock(mutex_);
+        if (!offer_ || requested_ != number) {
+            return false;
+        }
+        if (done_ != number) {
+            return {};
+        }
+        return (destination != Destination::Gamescope && offer_->desktop) ||
+               (destination != Destination::Desktop && offer_->gamescope);
+    }
     void signal() {
         if (wake_ >= 0) {
             const std::uint64_t one = 1;
@@ -490,7 +515,7 @@ class XClipboard final : public Clipboard {
             }
             nested.ext_source = source;
             nested.offer = offer;
-            return roundtrip(nested.display, 500) && nested.ext_source == source;
+            return roundtrip(nested.display, 500) && !nested.broken() && nested.ext_source == source;
         }
         auto* source = zwlr_data_control_manager_v1_create_data_source(nested.manager);
         for (const char* type : {"text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "TEXT"}) {
@@ -504,28 +529,29 @@ class XClipboard final : public Clipboard {
         }
         nested.source = source;
         nested.offer = offer;
-        return roundtrip(nested.display, 500) && nested.source == source;
+        return roundtrip(nested.display, 500) && !nested.broken() && nested.source == source;
     }
-    // Takes the clipboard on every display; true when at least one holds it.
-    // `desktop` says whether a nested desktop does, the one its own
-    // applications paste from: Gamescope's X displays are not theirs.
-    // `gamescope_only` leaves the nested desktops' clipboards as they are.
-    bool own(const std::shared_ptr<Offer>& offer, bool& desktop, bool gamescope_only) {
-        bool any = false;
-        desktop = false;
-        for (auto& nested : nested_) {
-            desktop |= !gamescope_only && own(*nested, offer);
+    // A Gamescope-only write leaves nested desktops' selections alone.
+    void own(const std::shared_ptr<Offer>& offer, bool gamescope_only) {
+        if (!gamescope_only) {
+            for (auto& nested : nested_) {
+                if (own(*nested, offer)) {
+                    offer->desktop = true;
+                }
+            }
         }
-        any = desktop;
         for (auto& display : displays_) {
-            xcb_set_selection_owner(display.connection, display.window, display.clipboard,
-                                    XCB_CURRENT_TIME);
+            display.selection_sequence = xcb_set_selection_owner(display.connection, display.window,
+                                                                 display.clipboard, XCB_CURRENT_TIME)
+                                             .sequence;
             auto cookie = xcb_get_selection_owner(display.connection, display.clipboard);
             auto* reply = xcb_get_selection_owner_reply(display.connection, cookie, nullptr);
-            any |= reply && reply->owner == display.window;
+            display.acquired = reply && reply->owner == display.window;
+            if (display.acquired) {
+                offer->gamescope = true;
+            }
             std::free(reply);
         }
-        return any;
     }
     void answer(Display& display, const xcb_selection_request_event_t& request, Offer& offer) {
         xcb_atom_t property = request.property == XCB_ATOM_NONE ? request.target : request.property;
@@ -598,30 +624,35 @@ class XClipboard final : public Clipboard {
             if (requested != handled && running_) {
                 connect();
                 connect_nested();
-                bool desktop = false;
-                if (own(offer, desktop, gamescope_only)) {
-                    owned_ = requested;
-                }
-                if (desktop) {
-                    desktop_owned_ = requested;
-                }
+                own(offer, gamescope_only);
                 done_ = requested;
                 handled = requested;
             }
             for (auto& display : displays_) {
                 while (auto* event = xcb_poll_for_event(display.connection)) {
-                    if ((event->response_type & 0x7f) == XCB_SELECTION_REQUEST) {
+                    // XCB can queue an old clear or read while we wait for the new
+                    // ownership reply. Compare serials modulo 2^32 before using it.
+                    const bool current = static_cast<std::int32_t>(event->full_sequence -
+                                                                   display.selection_sequence) >= 0;
+                    const auto type = event->response_type & 0x7f;
+                    if (current && display.acquired && type == XCB_SELECTION_CLEAR) {
+                        display.acquired = false;
+                        offer->gamescope = false;
+                    } else if (current && display.acquired && type == XCB_SELECTION_REQUEST) {
                         answer(display, *reinterpret_cast<xcb_selection_request_event_t*>(event),
                                *offer);
                     }
-                    std::free(event); // a selection clear needs nothing: another copy won
+                    std::free(event);
                 }
             }
             // A display that went away is dropped and found again on the next write.
             std::erase_if(nested_, [](const auto& nested) { return nested->broken(); });
-            std::erase_if(displays_, [](const Display& display) {
+            std::erase_if(displays_, [&](const Display& display) {
                 if (!xcb_connection_has_error(display.connection)) {
                     return false;
+                }
+                if (display.acquired) {
+                    offer->gamescope = false;
                 }
                 xcb_disconnect(display.connection);
                 return true;
@@ -638,7 +669,7 @@ class XClipboard final : public Clipboard {
     // The latest X reads: served()'s count after each, and its reader.
     mutable std::mutex readers_mutex_;
     std::deque<std::pair<std::uint64_t, std::uint64_t>> readers_;
-    std::atomic<std::uint64_t> done_{}, owned_{}, desktop_owned_{}, served_{};
+    std::atomic<std::uint64_t> done_{}, served_{};
     std::atomic<bool> running_{true};
     std::vector<Display> displays_;               // the thread's own
     std::vector<std::unique_ptr<Nested>> nested_; // the thread's own

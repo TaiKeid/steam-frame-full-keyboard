@@ -617,6 +617,17 @@ void desktop_entry() {
     }
     server.pump();
     require(server.keys.empty() && !sink->output_blocked(), "cancelled before Ctrl+V: no keys");
+    require(!sink->commit_text("😀"), "the new paste begins with Ctrl");
+    server.until([&] { return server.keys.size() == 1; });
+    clipboard.elsewhere_only = true;
+    now += EiSink::entry_gap;
+    sink->pump();
+    server.until([&] { return server.keys.size() == 2; });
+    require(server.keys == Keys{{29, true}, {29, false}} && !sink->commit_text("😀") &&
+                !sink->text_pending(),
+            "revoked after Ctrl releases it without V");
+    clipboard.elsewhere_only = false;
+    server.keys.clear();
     // A display that never answers leaves the clipboard unset: the paste gives
     // up after the same wait, rather than holding every later key back.
     clipboard.owned.reset();

@@ -510,12 +510,19 @@ void EiSink::advance_entry() {
         entry_delivered_ = entered(entry);
         return;
     }
+    // Desktop chord keys are paced. Ownership may be revoked while Ctrl is down.
+    if (entry.write && entry.next > entry.paste_at && entry.next < entry.paste_trigger &&
+        (!clipboard || !clipboard->desktop_result(*entry.write).value_or(false))) {
+        release_entry_keys();
+        entry.failed = true;
+        return;
+    }
     if (entry.write && entry.next == entry.paste_at) {
         // Only the Desktop's own clipboard will do: owning Gamescope's X
         // displays alone, Ctrl+V would paste what the Desktop held before. A
         // streaming client reads Gamescope's.
         const auto owned = !clipboard     ? std::optional<bool>(false)
-                           : entry.stream ? clipboard->result(*entry.write)
+                           : entry.stream ? clipboard->gamescope_result(*entry.write)
                                           : clipboard->desktop_result(*entry.write);
         if (!owned) {
             // The clipboard is still being set. An X display that accepts the

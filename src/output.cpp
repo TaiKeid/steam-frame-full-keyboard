@@ -186,11 +186,12 @@ bool OutputController::taps_then_text(int code, std::size_t count, const std::st
     entry->origin = count ? Origin::Replacement : Origin::Generated;
     return enqueue_text(text, entry); // Drains the whole sequence.
 }
-bool OutputController::tap(const std::vector<int>& codes) {
+bool OutputController::tap(const std::vector<int>& codes, std::function<bool()> still_valid) {
     if (!enabled_ || failed_ || codes.empty() || queue_.size() >= capacity) {
         return false;
     }
     auto entry = std::make_shared<Entry>();
+    entry->still_valid = std::move(still_valid);
     entry->codes = codes; // Not held: released as soon as all are delivered.
     entry->swipe_target = swipe_target_;
     mark_caret_edit(*entry);
@@ -998,7 +999,7 @@ void OutputController::drain(bool fresh_tick) {
                     // Release acquired codes through fail(), but never start the
                     // next down of this chord in the new destination.
                     const auto destination = focus();
-                    if (window_moved(destination) ||
+                    if (window_moved(destination) || (entry->still_valid && !entry->still_valid()) ||
                         (entry->swipe_target && *entry->swipe_target != destination)) {
                         target_.cancel_delivery();
                         fail(0, false);

@@ -2449,6 +2449,33 @@ void paste_tests() {
         require(app.dictation_open() && editor_text(app) == "kept",
                 "a paste nobody takes keeps the text");
     }
+    for (bool during_chord : {false, true}) {
+        struct Revoked : FakeClipboard {
+            bool during_chord{};
+            std::optional<bool> desktop_result(std::uint64_t) const override {
+                return desktop && !(during_chord && !sink->keys.empty());
+            }
+        } clipboard;
+        Sink sink;
+        sink.desktop = true;
+        clipboard.sink = &sink;
+        clipboard.during_chord = during_chord;
+        options.clipboard = &clipboard;
+        App app(options, sink);
+        open_editor(app);
+        type_text(app, "kept");
+        press(app, "Dictation-send");
+        app.tick(clock += .05);
+        require(clipboard.written.size() == 1 && sink.keys.empty(), "the draft awaits the paste chord");
+        if (!during_chord) {
+            clipboard.desktop = false;
+        }
+        settle(app);
+        const Keys expected = during_chord ? Keys{{KEY_LEFTCTRL, 1}, {KEY_LEFTCTRL, 0}} : Keys{};
+        require(sink.keys == expected && sink.text.empty() && editor_text(app) == "kept" &&
+                    !app.view().dictation->sending && !app.view().dictation->uncertain,
+                "losing only the desktop selection releases modifiers without triggering Paste");
+    }
     enum class Readers { FailedFirst, FailedLast, BothComplete, Stalled, Superseded };
     for (auto scenario : {Readers::FailedFirst, Readers::FailedLast, Readers::BothComplete,
                           Readers::Stalled, Readers::Superseded}) {

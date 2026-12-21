@@ -16,13 +16,15 @@ class Clipboard {
     virtual ~Clipboard() = default;
     // Starts owning the clipboard with `text`. Returns a number for result().
     virtual std::uint64_t write(const std::string& text) = 0;
-    // Whether write `number` took the clipboard on some display; empty while
+    // Whether write `number` still owns the clipboard on some display; empty while
     // it is still being set.
     virtual std::optional<bool> result(std::uint64_t number) const = 0;
     // The same, but only a nested desktop session counts: its applications
     // paste from its own clipboard, so owning Gamescope's X displays alone
     // would let Ctrl+V paste whatever the desktop held before.
     virtual std::optional<bool> desktop_result(std::uint64_t number) const { return result(number); }
+    // A nested desktop cannot supply the clipboard of Gamescope's own apps either.
+    virtual std::optional<bool> gamescope_result(std::uint64_t number) const { return result(number); }
     // Completed transfers since startup. Send checks for one after Ctrl+V.
     virtual std::uint64_t served() const = 0;
     // Snapshot for a single clipboard write, empty if superseded. A second

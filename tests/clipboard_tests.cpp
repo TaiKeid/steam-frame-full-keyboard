@@ -93,6 +93,7 @@ struct Wlr {
     static void send_send(wl_resource* source, const char* type, int fd) {
         zwlr_data_control_source_v1_send_send(source, type, fd);
     }
+    static void cancel(wl_resource* source) { zwlr_data_control_source_v1_send_cancelled(source); }
 };
 struct Ext {
     static constexpr const wl_interface* manager = &ext_data_control_manager_v1_interface;
@@ -115,6 +116,7 @@ struct Ext {
     static void send_send(wl_resource* source, const char* type, int fd) {
         ext_data_control_source_v1_send_send(source, type, fd);
     }
+    static void cancel(wl_resource* source) { ext_data_control_source_v1_send_cancelled(source); }
 };
 
 void offer_type(wl_client*, wl_resource*, const char* type) {
@@ -290,6 +292,27 @@ template <typename P> void nested_desktop() {
     const auto mixed = clipboard->transfers(fourth);
     require(mixed->complete == 1 && mixed->failed == 2 && !mixed->writing && clipboard->served() == 5,
             "zero-byte failures remain visible on either side of a complete transfer");
+    P::cancel(server.selection);
+    require(server.pump_until([&] { return !server.selection; }), "the old source was retired");
+    require(clipboard->desktop_result(fourth) == false && clipboard->result(fourth) == false,
+            "a lost selection cannot authorize a paste");
+    const auto replacement = clipboard->write(draft);
+    require(server.pump_until([&] { return clipboard->desktop_result(replacement).value_or(false); }),
+            "a later write reacquires the selection");
+    require(clipboard->desktop_result(fourth) == false &&
+                clipboard->gamescope_result(replacement) == false,
+            "ownership belongs to the specific write and destination");
+    P::cancel(server.selection);
+    const auto newest = clipboard->write(draft);
+    require(server.pump_until([&] { return clipboard->desktop_result(newest).value_or(false); }),
+            "a late cancellation of an older source cannot revoke its replacement");
+    require(paste<P>(server) == draft, "the replacement still serves its text");
+    wl_display_destroy_clients(server.display);
+    require(server.pump_until([&] { return clipboard->desktop_result(newest) == false; }),
+            "a disconnected desktop can no longer authorize a paste");
+    const auto reconnected = clipboard->write(draft);
+    require(server.pump_until([&] { return clipboard->desktop_result(reconnected).value_or(false); }),
+            "a new desktop connection can own a fresh write");
     const int blocked = request_paste<P>(server);
     char first_byte;
     require(read(blocked, &first_byte, 1) == 1, "a blocking pipe has started to fill");
@@ -374,7 +397,8 @@ void refused_display() {
     write("c");
     require(attempts == 1, "a display that refused isn't tried again");
     close(fd);
-    std::filesystem::remove(socket_file);
+    // Keep the old inode alive. Immediate reuse would simulate the same server.
+    std::filesystem::rename(socket_file, runtime / "old-socket");
     std::ofstream(socket_file).close();
     fd = listen_abstract();
     write("d");

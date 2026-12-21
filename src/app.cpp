@@ -10585,12 +10585,16 @@ void App::tick_direct_paste(double now) {
         if (paste.empty()) {
             return type_instead("the app has no paste key");
         }
+        if (!paste_ready(p.write).value_or(false)) {
+            return type_instead("the clipboard changed");
+        }
         p.served = clipboard()->served();
         p.failures = output_.failures();
         p.chord = std::make_shared<OutputController::Receipt>();
         const WordOutput chord(output_, p.chord);
         const SwipedOutput destination(output_, *direct_destination_, false);
-        if (!output_.tap(paste)) {
+        if (!output_.tap(paste,
+                         [this, number = p.write] { return paste_ready(number).value_or(false); })) {
             if (now - p.at > 2) {
                 type_instead("the paste key could not be pressed");
             }
@@ -11469,7 +11473,8 @@ void App::route_desktop_text() {
     output_.set_desktop_paste(settings_.desktop_unicode_paste ? clipboard() : nullptr);
 }
 std::optional<bool> App::paste_ready(std::uint64_t number) {
-    return output_.desktop_focused() ? clipboard()->desktop_result(number) : clipboard()->result(number);
+    return output_.desktop_focused() ? clipboard()->desktop_result(number)
+                                     : clipboard()->gamescope_result(number);
 }
 Clipboard* App::clipboard() {
     if (options_.clipboard) {
@@ -11541,11 +11546,15 @@ bool App::tick_paste(double now) {
         if (readers->writing) {
             return now - s.paste_at > 2 ? give_up("dictation.send-clipboard-unavailable") : false;
         }
+        if (!paste_ready(s.paste_write).value_or(false)) {
+            return give_up("dictation.send-clipboard-unavailable");
+        }
         s.paste_readers = *readers;
         s.completed = output_.completed();
         s.failures = output_.failures();
         const SwipedOutput destination(output_, s.destination, false);
-        if (!output_.tap(paste)) {
+        if (!output_.tap(
+                paste, [this, number = s.paste_write] { return paste_ready(number).value_or(false); })) {
             return now - s.paste_at > 2 ? give_up("dictation.send-paste-failed") : false;
         }
         s.paste_stage = 3;
