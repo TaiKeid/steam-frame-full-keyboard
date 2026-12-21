@@ -35,7 +35,7 @@ class Clipboard {
     }
     // A nested desktop cannot supply the clipboard of Gamescope's own apps either.
     virtual std::optional<bool> gamescope_result(std::uint64_t number) const { return result(number); }
-    // Gamescope X reads since startup, for the streaming client's reader history.
+    // Reads on each write's destination X display, for the streaming client's history.
     // The simulator and other single-clipboard sinks can also use this as their count.
     virtual std::uint64_t served() const = 0;
     enum class Target { Gamescope, Desktop };

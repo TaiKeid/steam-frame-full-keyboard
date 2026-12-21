@@ -39,9 +39,10 @@ namespace {
 struct Display {
     std::string name;
     xcb_connection_t* connection{};
-    xcb_window_t window{};
+    xcb_window_t window{}, root{};
     std::uint32_t selection_sequence{};
-    bool acquired{};
+    bool acquired{}, destination{};
+    xcb_atom_t keyboard_display{};
     xcb_atom_t clipboard{}, targets{}, utf8{}, text{}, atom{};
 };
 
@@ -459,6 +460,8 @@ class XClipboard final : public Clipboard {
                 xcb_screen_next(&iterator);
             }
             Display display{name, connection};
+            display.root = iterator.data->root;
+            display.keyboard_display = intern(connection, "GAMESCOPE_KEYBOARD_FOCUS_DISPLAY");
             display.window = xcb_generate_id(connection);
             xcb_create_window(connection, XCB_COPY_FROM_PARENT, display.window, iterator.data->root, 0,
                               0, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_ONLY, XCB_COPY_FROM_PARENT, 0, nullptr);
@@ -577,6 +580,62 @@ class XClipboard final : public Clipboard {
         nested.offer = offer;
         return roundtrip(nested.display, 500) && !nested.broken() && nested.source == source;
     }
+    // Gamescope publishes the keyboard display name on its root window.
+    // The name is a byte string, even on versions that label the property
+    // CARDINAL/32. Ignore any padding after the first terminating NUL.
+    Display* keyboard_display() {
+        std::string name;
+        for (const auto& display : displays_) {
+            const auto cookie =
+                xcb_get_property(display.connection, false, display.root, display.keyboard_display,
+                                 XCB_GET_PROPERTY_TYPE_ANY, 0, 16);
+            auto* reply = xcb_get_property_reply(display.connection, cookie, nullptr);
+            if (!reply) {
+                return nullptr;
+            }
+            const bool known = reply->type != XCB_ATOM_NONE;
+            const auto* bytes = static_cast<const char*>(xcb_get_property_value(reply));
+            const auto size = static_cast<std::size_t>(xcb_get_property_value_length(reply));
+            const std::string current(bytes, strnlen(bytes, size));
+            std::free(reply);
+            if (known) {
+                if (current.empty() || (!name.empty() && name != current)) {
+                    return nullptr;
+                }
+                name = current;
+            }
+        }
+        if (!name.empty()) {
+            for (auto& display : displays_) {
+                if (display.name == name) {
+                    return &display;
+                }
+            }
+            return nullptr; // The intended display is not one we own.
+        }
+        if (displays_.size() == 1) {
+            return &displays_.front();
+        }
+        // Outside Gamescope, X window IDs are local to each server. Only a
+        // single concrete input focus identifies a destination across servers.
+        Display* focused = nullptr;
+        for (auto& display : displays_) {
+            auto* reply = xcb_get_input_focus_reply(display.connection,
+                                                    xcb_get_input_focus(display.connection), nullptr);
+            if (!reply) {
+                return nullptr;
+            }
+            const auto window = reply->focus;
+            std::free(reply);
+            if (window > XCB_INPUT_FOCUS_POINTER_ROOT && window != display.root) {
+                if (focused) {
+                    return nullptr;
+                }
+                focused = &display;
+            }
+        }
+        return focused;
+    }
     // A Gamescope-only write leaves nested desktops' selections alone.
     void own(const std::shared_ptr<Offer>& offer, bool gamescope_only) {
         if (!gamescope_only) {
@@ -597,14 +656,18 @@ class XClipboard final : public Clipboard {
                 offer->desktop = own(*target, offer);
             }
         }
+        // Continue publishing to both X clipboards, but pin the receipt
+        // and ownership checks to the display chosen for this write.
+        const auto* destination = keyboard_display();
         for (auto& display : displays_) {
+            display.destination = &display == destination;
             display.selection_sequence = xcb_set_selection_owner(display.connection, display.window,
                                                                  display.clipboard, XCB_CURRENT_TIME)
                                              .sequence;
             auto cookie = xcb_get_selection_owner(display.connection, display.clipboard);
             auto* reply = xcb_get_selection_owner_reply(display.connection, cookie, nullptr);
             display.acquired = reply && reply->owner == display.window;
-            if (display.acquired) {
+            if (display.acquired && display.destination) {
                 offer->gamescope = true;
             }
             std::free(reply);
@@ -661,7 +724,7 @@ class XClipboard final : public Clipboard {
             xcb_change_property(connection, XCB_PROP_MODE_REPLACE, request.requestor, property,
                                 display.atom, 32, 3, offered);
         } else if (text) {
-            {
+            if (display.destination) {
                 std::lock_guard lock(offer.mutex);
                 offer.gamescope_reads.writing = true;
             }
@@ -682,10 +745,10 @@ class XClipboard final : public Clipboard {
         notify.target = request.target;
         notify.property = property;
         const auto* event = reinterpret_cast<const char*>(&notify);
-        if (!text || property == XCB_ATOM_NONE) {
+        if (!text || !display.destination || property == XCB_ATOM_NONE) {
             xcb_send_event(connection, 0, request.requestor, XCB_EVENT_MASK_NO_EVENT, event);
             xcb_flush(connection);
-            if (text) {
+            if (text && display.destination) {
                 std::lock_guard lock(offer.mutex);
                 offer.gamescope_reads.finish(false);
             }
@@ -757,7 +820,9 @@ class XClipboard final : public Clipboard {
                     const auto type = event->response_type & 0x7f;
                     if (current && display.acquired && type == XCB_SELECTION_CLEAR) {
                         display.acquired = false;
-                        offer->gamescope = false;
+                        if (display.destination) {
+                            offer->gamescope = false;
+                        }
                     } else if (current && display.acquired && type == XCB_SELECTION_REQUEST) {
                         answer(display, *reinterpret_cast<xcb_selection_request_event_t*>(event),
                                *offer);
@@ -771,7 +836,7 @@ class XClipboard final : public Clipboard {
                 if (!xcb_connection_has_error(display.connection)) {
                     return false;
                 }
-                if (display.acquired) {
+                if (display.acquired && display.destination) {
                     offer->gamescope = false;
                 }
                 xcb_disconnect(display.connection);

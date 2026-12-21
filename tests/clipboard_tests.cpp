@@ -517,7 +517,7 @@ template <class Done> void wait_for_x(Done done, const char* message) {
 // private_x11.py starts a dedicated Xvfb process and passes its number explicitly.
 struct XReceiver {
     xcb_connection_t* connection;
-    xcb_window_t window;
+    xcb_window_t window, root;
     xcb_atom_t selection, utf8;
     xcb_atom_t atom(const char* name) {
         const auto cookie = xcb_intern_atom(connection, 0, std::strlen(name), name);
@@ -532,13 +532,31 @@ struct XReceiver {
         selection = atom("CLIPBOARD");
         utf8 = atom("UTF8_STRING");
         window = xcb_generate_id(connection);
-        const auto root = xcb_setup_roots_iterator(xcb_get_setup(connection)).data->root;
+        root = xcb_setup_roots_iterator(xcb_get_setup(connection)).data->root;
         xcb_create_window(connection, XCB_COPY_FROM_PARENT, window, root, 0, 0, 2, 2, 0,
                           XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, 0, nullptr);
         xcb_map_window(connection, window);
         xcb_flush(connection);
     }
     ~XReceiver() { xcb_disconnect(connection); }
+    void focus() {
+        xcb_set_input_focus(connection, XCB_INPUT_FOCUS_PARENT, window, XCB_CURRENT_TIME);
+        sync();
+    }
+    void sync() {
+        auto* reply = xcb_get_input_focus_reply(connection, xcb_get_input_focus(connection), nullptr);
+        require(reply, "private X display round trip");
+        std::free(reply);
+    }
+    void keyboard_display(const char* name) {
+        // Include padding as in Gamescope's CARDINAL property.
+        std::uint32_t words[4]{};
+        require(std::strlen(name) < sizeof words, "private display name fits");
+        std::memcpy(words, name, std::strlen(name));
+        xcb_change_property(connection, XCB_PROP_MODE_REPLACE, root,
+                            atom("GAMESCOPE_KEYBOARD_FOCUS_DISPLAY"), XCB_ATOM_CARDINAL, 32, 4, words);
+        sync();
+    }
     void request(bool close_before_reply = false) {
         // Keep conversion and closure together on this disposable server.
         // The clipboard worker can reply only after the request window is gone.
@@ -584,10 +602,51 @@ void x_transfers(const std::filesystem::path& runtime, const char* display) {
     require(result->last_complete == 2 && result->last_failure == 1 && !result->writing,
             "a later successful transfer cannot erase an earlier failure");
 }
+void two_x_displays(const std::filesystem::path& runtime, const char* first, const char* second) {
+    XReceiver other(first), target(second);
+    target.focus();
+    auto clipboard = make_clipboard(runtime / "x11", runtime);
+    const auto publish = [&] {
+        const auto number = clipboard->write("fixture");
+        wait_for_x([&] { return clipboard->gamescope_result(number).has_value(); }, "X ownership");
+        return number;
+    };
+    const auto number = publish();
+    require(*clipboard->gamescope_result(number), "one X display has a concrete focus");
+    other.request();
+    wait_for_x([&] { return other.notified(); }, "other display still receives its own selection");
+    const Clipboard::Write write{number, Clipboard::Target::Gamescope};
+    require(!clipboard->transfers(write)->started() && !clipboard->served(),
+            "the other display cannot acknowledge delivery");
+    xcb_set_selection_owner(other.connection, other.window, other.selection, XCB_CURRENT_TIME);
+    other.sync();
+    target.request();
+    wait_for_x([&] { return target.notified(); }, "the destination still has the draft");
+    wait_for_x([&] { return clipboard->served() == 1; }, "the destination confirms the paste");
+    require(*clipboard->gamescope_result(number) && clipboard->transfers(write)->last_complete == 1,
+            "losing the unrelated selection does not revoke this paste");
+    other.focus();
+    require(!*clipboard->gamescope_result(publish()), "ambiguous focus cannot authorize Paste");
+    other.keyboard_display(second);
+    const auto selected = publish();
+    require(*clipboard->gamescope_result(selected), "Gamescope chooses the second display");
+    other.request();
+    wait_for_x([&] { return other.notified(); }, "other display can read without confirming");
+    require(!clipboard->transfers({selected, Clipboard::Target::Gamescope})->started(),
+            "Gamescope's reported keyboard display takes priority");
+    target.request();
+    wait_for_x([&] { return clipboard->served() == 2; }, "Gamescope target confirmed");
+    other.keyboard_display(":99999");
+    require(!*clipboard->gamescope_result(publish()), "a missing target cannot authorize Paste");
+}
 } // namespace
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 5 && std::string(argv[1]) == "--private-x11") {
+            two_x_displays(argv[2], argv[3], argv[4]);
+            return 0;
+        }
         if (argc == 4 && std::string(argv[1]) == "--private-x11") {
             x_transfers(argv[2], argv[3]);
             return 0;

@@ -40,3 +40,6 @@ if __name__ == "__main__":
         with display(sys.argv[1], sockets) as first:
             subprocess.run([sys.argv[2], "--private-x11", tmp, first], env=env,
                            check=True, timeout=10)
+            with display(sys.argv[1], sockets) as second:
+                subprocess.run([sys.argv[2], "--private-x11", tmp, first, second], env=env,
+                               check=True, timeout=10)
