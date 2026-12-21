@@ -11695,7 +11695,10 @@ void App::stop_send(bool attempted, bool moved) {
             }
         };
         if (const auto progress = output_.pending_text_progress(piece.text)) {
-            const auto delivered = std::min(progress->delivered, counted(piece));
+            // Teardown can retire the transport before we collect the interruption.
+            // Acknowledgements already observed for this piece still stand.
+            const auto delivered =
+                std::min(std::max(progress->delivered, s.acknowledged), counted(piece));
             const auto* first = piece.text.c_str();
             const auto* rest = g_utf8_offset_to_pointer(first, static_cast<glong>(delivered));
             mark_suffix(piece.text.size() - static_cast<std::size_t>(rest - first), progress->uncertain,

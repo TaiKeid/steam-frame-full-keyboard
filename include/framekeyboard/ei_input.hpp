@@ -146,6 +146,7 @@ class EiSink : public KeySink {
     void read_keymap();
     bool on_keymap(const std::string& text) const;
     void service_text();
+    void disconnect_text();
     bool text_continuation_allowed() const;
     bool connect();
     void connection_lost();
@@ -157,6 +158,9 @@ class EiSink : public KeySink {
     std::optional<bool> num_lock_;
     fs::path socket_, text_socket_;
     std::unique_ptr<GamescopeText> text_;
+    // Only the delivery result survives loss of the socket, never the text.
+    std::size_t disconnected_acknowledged_{};
+    bool disconnected_in_flight_{};
     std::optional<Entry> entry_;
     std::size_t entry_delivered_{};
     bool last_entry_{}, desktop_now_{}, stream_now_{};

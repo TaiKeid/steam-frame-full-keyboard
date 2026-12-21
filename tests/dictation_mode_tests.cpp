@@ -6360,8 +6360,8 @@ void first_character_interruption_tests() {
 }
 
 void interrupted_send_progress_tests() {
-    enum class Stop { Escape, Sleep, Hide, Timeout };
-    for (auto stop : {Stop::Escape, Stop::Sleep, Stop::Hide, Stop::Timeout}) {
+    enum class Stop { Escape, Sleep, Hide, Timeout, Reset };
+    for (auto stop : {Stop::Escape, Stop::Sleep, Stop::Hide, Stop::Timeout, Stop::Reset}) {
         for (bool between : {false, true}) {
             TemporaryDirectory directory;
             Options options;
@@ -6390,6 +6390,9 @@ void interrupted_send_progress_tests() {
             case Stop::Sleep:
                 app.suspend_input(true);
                 break;
+            case Stop::Reset:
+                sink.acknowledged = 0; // The transport has discarded its commit.
+                [[fallthrough]];
             case Stop::Hide:
                 app.set_interaction_active(false);
                 app.set_interaction_active(true);

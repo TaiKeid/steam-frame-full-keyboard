@@ -94,11 +94,20 @@ void EiSink::connection_lost() {
     held_.clear();
     num_lock_.reset();
     keymap_.reset();
-    text_.reset();
+    disconnect_text();
     text_retry_at_ = 0;
     text_retry_delay_ = 1;
     retry_at_ = clock_() + retry_delay_;
     retry_delay_ = std::min(30.0, retry_delay_ * 2);
+}
+void EiSink::disconnect_text() {
+    // The owner collects its interrupted commit after pump() reports loss.
+    // Keep the last acknowledgement even if it arrived in this very pump.
+    if (text_) {
+        disconnected_acknowledged_ = text_->pending() ? text_->acknowledged() : 0;
+        disconnected_in_flight_ = text_->pending() && text_->in_flight();
+        text_.reset();
+    }
 }
 void EiSink::service_text() {
     if (text_socket_.empty() || disconnected_ || !resumed_) {
@@ -108,7 +117,7 @@ void EiSink::service_text() {
         text_retry_delay_ = 1;
     }
     if (text_ && text_->failed()) {
-        text_.reset();
+        disconnect_text();
         text_retry_at_ = clock_() + text_retry_delay_;
         text_retry_delay_ = std::min(30.0, text_retry_delay_ * 2);
     }
@@ -216,7 +225,7 @@ std::size_t EiSink::delivered_characters() const {
     if (last_entry_ && entering()) {
         return entered(*entry_); // Asked before a cancel cuts the entry short.
     }
-    return last_entry_ ? entry_delivered_ : text_ ? text_->acknowledged() : 0;
+    return last_entry_ ? entry_delivered_ : text_ ? text_->acknowledged() : disconnected_acknowledged_;
 }
 bool EiSink::per_character_delivery() const {
     // A desktop entry without a clipboard write sends one Unicode value at a time.
@@ -227,7 +236,7 @@ bool EiSink::per_character_delivery() const {
 // finished entry, or one between characters, has none.
 bool EiSink::character_in_flight() const {
     if (!entry_) {
-        return text_ && text_->in_flight();
+        return text_ ? text_->in_flight() : disconnected_in_flight_;
     }
     if (entry_->failed) {
         return entry_->uncertain;
@@ -251,6 +260,8 @@ std::size_t EiSink::entered(const Entry& entry) {
                                                   [&](auto end) { return end <= entry.next; }));
 }
 void EiSink::cancel_text() {
+    disconnected_acknowledged_ = 0;
+    disconnected_in_flight_ = false;
     if (text_) {
         text_->cancel();
     }

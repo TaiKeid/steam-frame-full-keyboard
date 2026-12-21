@@ -389,6 +389,31 @@ void asynchronous_text() {
         return sink->text_available();
     });
     require(text.connections == connections + 1, "text reconnect restores readiness");
+    for (bool between : {true, false}) {
+        wrapper.set_character_gap(.1);
+        require(!wrapper.commit_dictation_text("abc") && wrapper.text_pending(),
+                "start a paced commit before disconnection");
+        server.until([&] {
+            text.pump();
+            return sink->text_available() && wrapper.delivered_characters() == 1;
+        });
+        if (!between) {
+            now += .11;
+            require(sink->text_available() && wrapper.character_in_flight(), "next character pending");
+        }
+        wl_display_destroy_clients(text.display);
+        server.until([&] { return !sink->text_available(); });
+        require(wrapper.delivered_characters() == 1 && wrapper.character_in_flight() == !between,
+                "disconnect retains only confirmed progress and the outstanding character");
+        wrapper.cancel_text();
+        require(!wrapper.character_in_flight() && wrapper.delivered_characters() == 0,
+                "the next request inherits no disconnected progress");
+        now += 2;
+        server.until([&] {
+            text.pump();
+            return sink->text_available();
+        });
+    }
 }
 // Text the nested Desktop cannot take from Gamescope goes as IBus Unicode
 // entry: plain, paced key events, never Gamescope's temporary keymap.
