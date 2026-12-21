@@ -200,6 +200,28 @@ bool OutputController::tap(const std::vector<int>& codes, std::function<bool(boo
     drain();
     return true;
 }
+void OutputController::cancel_tap(const std::shared_ptr<Receipt>& receipt) {
+    if (!receipt || !receipt->pending) {
+        return;
+    }
+    const auto it = std::find_if(queue_.begin(), queue_.end(), [&](const auto& entry) {
+        return entry->still_valid && entry->receipt == receipt;
+    });
+    if (it == queue_.end()) {
+        return;
+    }
+    auto entry = *it;
+    queue_.erase(it);
+    if (entry->waiting) {
+        target_.cancel_delivery(); // Only the front entry can have an outstanding down.
+    }
+    release_codes(*entry);
+    retire_receipt(*entry);
+    if (queue_.empty()) {
+        window_ = 0;
+    }
+}
+
 bool OutputController::enqueue_text(const std::string& text, const std::shared_ptr<Entry>& entry) {
     if (text.empty()) {
         return true;

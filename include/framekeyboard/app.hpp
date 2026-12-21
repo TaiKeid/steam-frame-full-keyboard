@@ -1830,7 +1830,8 @@ class App {
         std::optional<double> last_read;
     };
     enum class PasteResult { Waiting, Complete, Uncertain, NotTaken };
-    PasteResult check_paste(Clipboard::Write write, PasteWatch& watch, double since, double now);
+    PasteResult check_paste(Clipboard::Write write, PasteWatch& watch, double since, double now,
+                            bool chord_pending);
 
     // Send (docs/dictation.md, Send). Pieces go to the output queue one at a
     // time, each once the previous one is delivered, so a failure knows how
@@ -1962,14 +1963,13 @@ class App {
     // front one may be partly typed already.
     std::deque<std::string> direct_waiting_;
     // With Send set to Paste, each phrase is pasted like Send's text: 1
-    // taking the clipboard, 2 letting Gamescope fetch it, 3 awaiting delivery
-    // and the end of the settling interval.
+    // taking the clipboard, 2 waiting to send the shortcut, 3 waiting for
+    // its trigger key, 4 awaiting delivery and the settling interval.
     struct DirectPaste {
         std::string text; // never logged
         int stage{1};
         Clipboard::Write write{};
         PasteWatch paste_watch{};
-        std::uint64_t failures{};
         double at{};
         std::shared_ptr<OutputController::Receipt> chord{};
     };

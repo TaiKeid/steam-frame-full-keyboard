@@ -190,6 +190,8 @@ class OutputController : public KeySink, public TextOutput {
     // once all are delivered, as a chord such as Shift+Enter. Before each
     // new down, still_valid receives true only for the final, triggering key.
     bool tap(const std::vector<int>& codes, std::function<bool(bool)> still_valid = {});
+    // Retire one guarded chord without cancelling unrelated queued typing.
+    void cancel_tap(const std::shared_ptr<Receipt>& receipt);
     bool single_line_target() const override { return target_.single_line_target(); }
     bool steam_field_target() const override { return target_.steam_field_target(); }
     bool stream_session_target() const override { return target_.stream_session_target(); }

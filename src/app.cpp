@@ -10560,6 +10560,7 @@ void App::tick_direct_paste(double now) {
     };
     auto give_up = [&](const char* why, const char* message) {
         std::cout << "Type as I speak: " << why << ".\n" << std::flush;
+        output_.cancel_tap(p.chord);
         direct_paste_.reset();
         pause_capture();
         // Keep later phrases queued for an explicit Enter, without replaying
@@ -10568,13 +10569,21 @@ void App::tick_direct_paste(double now) {
         status_ = tr(message);
         dirty = true;
     };
-    // Until the chord starts, retain the phrase for a deliberate Enter retry.
-    // This check also precedes fallback typing after clipboard ownership fails.
-    if (p.stage < 3 && direct_destination_ && destination_moved(*direct_destination_)) {
+    auto retain_unsent = [&] {
+        output_.cancel_tap(p.chord);
         direct_waiting_.push_front(std::move(p.text));
         direct_paste_.reset();
-        block_direct_for_window();
-        return;
+        if (direct_destination_ && destination_moved(*direct_destination_)) {
+            block_direct_for_window();
+        } else {
+            direct_blocked_ = true;
+            pause_capture();
+            status_ = tr("dictation.phrase-refused");
+            dirty = true;
+        }
+    };
+    if (p.stage < 3 && direct_destination_ && destination_moved(*direct_destination_)) {
+        return retain_unsent();
     }
     // A second hand may have pressed a key since the clipboard write.
     // Let that press end before choosing a shortcut or falling back to typing.
@@ -10611,42 +10620,46 @@ void App::tick_direct_paste(double now) {
         if (!keyboard_.make_room_for_shortcut(paste)) {
             return;
         }
-        p.failures = output_.failures();
+        // A key typed during the clipboard delay owns its place ahead of
+        // the shortcut. Never spend the application's read timeout here.
+        if (output_.text_pending() || output_.retry_available()) {
+            if (now - p.at > 2 || output_.retry_available()) {
+                retain_unsent();
+            }
+            return;
+        }
         p.chord = std::make_shared<OutputController::Receipt>();
         const WordOutput chord(output_, p.chord);
         const SwipedOutput destination(output_, *direct_destination_, false);
         if (!tap_paste(paste, p.write)) {
             if (now - p.at > 2) {
-                type_instead("the paste key could not be pressed");
+                retain_unsent();
             }
             return;
         }
         discard_swipe(); // A word that landed since the phrase was written.
         swipe_space_ = SwipeSpace::None;
-        p.stage = 3;
+        p.stage = p.chord->native_triggered ? 4 : 3;
         p.at = now;
         return;
     }
     case 3:
-        if (output_.failures() != p.failures) {
-            if (p.chord && !p.chord->native_triggered) {
-                // V was never attempted. Retain the proven-unsent phrase even
-                // if focus returned before this failure was collected.
-                direct_waiting_.push_front(std::move(p.text));
-                direct_paste_.reset();
-                if (direct_destination_ && destination_moved(*direct_destination_)) {
-                    block_direct_for_window();
-                } else {
-                    direct_blocked_ = true;
-                    pause_capture();
-                    status_ = tr("dictation.phrase-refused");
-                    dirty = true;
-                }
-                return;
+        // Modifier delivery can itself be asynchronous. An unattempted V
+        // is safe to retry, even if the target moved away and back.
+        if (!p.chord->native_triggered) {
+            if (!p.chord->pending || p.chord->invalid || now - p.at > 2) {
+                retain_unsent();
             }
+            return;
+        }
+        p.stage = 4;
+        p.at = now;
+        [[fallthrough]];
+    case 4:
+        if (p.chord->invalid) {
             return give_up("Ctrl+V failed", "dictation.paste-uncertain");
         }
-        switch (check_paste(p.write, p.paste_watch, p.at, now)) {
+        switch (check_paste(p.write, p.paste_watch, p.at, now, p.chord->pending != 0)) {
         case PasteResult::Uncertain:
             return give_up("clipboard transfer interrupted", "dictation.paste-uncertain");
         case PasteResult::NotTaken:
@@ -11544,7 +11557,8 @@ Clipboard* App::clipboard() {
     return clipboard_.get();
 }
 
-App::PasteResult App::check_paste(Clipboard::Write write, PasteWatch& watch, double since, double now) {
+App::PasteResult App::check_paste(Clipboard::Write write, PasteWatch& watch, double since, double now,
+                                  bool chord_pending) {
     // A clipboard manager can finish first. Watch the offer through the whole
     // quiet interval and restart that interval on each later completion.
     const auto readers = clipboard()->transfers(write);
@@ -11555,8 +11569,7 @@ App::PasteResult App::check_paste(Clipboard::Write write, PasteWatch& watch, dou
         watch.after = readers->last_complete;
         watch.last_read = now;
     }
-    if (watch.last_read && !readers->writing && now - *watch.last_read >= .1 &&
-        !output_.text_pending()) {
+    if (watch.last_read && !readers->writing && now - *watch.last_read >= .1 && !chord_pending) {
         return PasteResult::Complete;
     }
     // One deadline for the chord, including readers that never finish.
@@ -11645,7 +11658,7 @@ bool App::tick_paste(double now) {
         if (output_.failures() != s.failures) {
             return give_up("dictation.send-paste-failed");
         }
-        switch (check_paste(s.paste_write, s.paste_watch, s.paste_at, now)) {
+        switch (check_paste(s.paste_write, s.paste_watch, s.paste_at, now, output_.text_pending())) {
         case PasteResult::Uncertain:
             stop_send(true);
             return true;

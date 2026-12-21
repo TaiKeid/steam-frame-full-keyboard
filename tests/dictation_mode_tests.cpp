@@ -1920,6 +1920,67 @@ void direct_paste_tests() {
                                  R"("dictation_send_paste":true,"dictation_direct":true)");
     use_fake_helper(options, directory.path, "direct");
     const Keys paste{{KEY_LEFTCTRL, 1}, {KEY_V, 1}, {KEY_V, 0}, {KEY_LEFTCTRL, 0}};
+    // An ordinary key may arrive after publication. Short waits proceed
+    // normally. A timeout before the trigger retains both phrases in order.
+    enum class Delay { Short, Text, Modifier, Trigger };
+    for (auto delay : {Delay::Short, Delay::Text, Delay::Modifier, Delay::Trigger}) {
+        struct Delayed : Sink {
+            int waiting_code{};
+            bool started{};
+            Delivery deliver_key(int code, int value) override {
+                if (value && code == waiting_code) {
+                    if (!started) {
+                        send(code, value);
+                        started = true;
+                    }
+                    return Delivery::Waiting;
+                }
+                return Sink::deliver_key(code, value);
+            }
+        } sink;
+        FakeClipboard clipboard;
+        clipboard.sink = &sink;
+        options.clipboard = &clipboard;
+        App app(options, sink);
+        press(app, "Dictation");
+        wait_until(app, [&] { return clipboard.written.size() == 1; });
+        app.tick(clock += .01667);
+        if (delay == Delay::Short || delay == Delay::Text) {
+            sink.busy = true;
+            press(app, "KeyA");
+            require(sink.commit_attempts > 0, "ordinary text precedes the live paste");
+        } else {
+            sink.waiting_code = delay == Delay::Modifier ? KEY_LEFTCTRL : KEY_V;
+        }
+        for (int i = 0; i < (delay == Delay::Short ? 34 : 145); ++i) {
+            app.tick(clock += .01667);
+        }
+        sink.busy = false;
+        sink.waiting_code = 0;
+        settle(app);
+        if (delay == Delay::Short) {
+            require(clipboard.served() == 1 && app.listening() && sink.text.size() == 1,
+                    "a brief overlap lets typing complete before the paste");
+            continue;
+        }
+        require(!app.listening() && clipboard.written.size() == 1,
+                "a long wait pauses capture without advancing to a new phrase");
+        const bool triggered = delay == Delay::Trigger;
+        require(clipboard.served() == (triggered ? 1u : 0u),
+                "an expired shortcut cannot press V when the receiver becomes ready");
+        if (delay == Delay::Modifier) {
+            require(sink.keys == Keys{{KEY_LEFTCTRL, 1}, {KEY_LEFTCTRL, 0}},
+                    "a timed-out modifier is released exactly once");
+        } else if (delay == Delay::Text) {
+            require(sink.text.size() == 1 && sink.keys.empty(), "the ordinary key was not cancelled");
+        }
+        press(app, "Enter");
+        wait_until(app, [&] { return clipboard.served() == 2; });
+        const auto& writes = clipboard.written;
+        require(writes.size() == (triggered ? 2u : 3u) && (triggered || writes[0] == writes[1]) &&
+                    writes.back() == " Again.",
+                "Enter preserves the first phrase only if V was never attempted");
+    }
     enum class Hold { Released, Moved, Replaced };
     for (auto outcome : {Hold::Released, Hold::Moved, Hold::Replaced}) {
         Sink sink;
