@@ -498,11 +498,11 @@ void EiSink::advance_entry() {
             const auto readers = clipboard
                                      ? clipboard->transfers({*entry.write, Clipboard::Target::Desktop})
                                      : std::nullopt;
-            if (!readers || readers->last_failure > entry.served) {
+            if (!readers || readers->failed_after(entry.served)) {
                 entry.failed = entry.uncertain = true;
                 return;
             }
-            entry.taken = readers->last_complete > entry.served && !readers->writing;
+            entry.taken = readers->completed_after(entry.served) && !readers->writing;
         }
         if (!entry.taken && clock_() >= entry.deadline) {
             // No one read it: Moonlight's own windows ignore its paste
@@ -592,13 +592,13 @@ void EiSink::advance_entry() {
     if (entry.write && !entry.stream && entry.next + 1 == entry.paste_trigger) {
         // Desktop chord keys are paced. Ignore every read already started
         // before V (or the terminal's equivalent), including one still writing.
-        const auto readers = clipboard->transfers({*entry.write, Clipboard::Target::Desktop});
-        if (!readers) {
+        const auto boundary = clipboard->paste_boundary({*entry.write, Clipboard::Target::Desktop});
+        if (!boundary) {
             release_entry_keys();
             entry.failed = true;
             return;
         }
-        entry.served = readers->started();
+        entry.served = *boundary;
     }
     // A streaming client's paste shortcut goes out whole once the clipboard
     // holds the text: its keys all differ, so none reads as a repeat, and

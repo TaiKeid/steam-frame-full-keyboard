@@ -52,6 +52,16 @@ class Clipboard {
         // a later paste, even if it only finishes after the shortcut.
         std::uint64_t last_complete{}, last_failure{};
         bool writing{};
+        // Requests already on the Wayland connection when Paste was pressed
+        // may reach their callbacks after the trigger snapshot.
+        std::uint64_t excluded{};
+        bool completed_after(std::uint64_t mark) const {
+            return last_complete > std::max(mark, excluded);
+        }
+        bool failed_after(std::uint64_t mark) const { return last_failure > std::max(mark, excluded); }
+        bool writing_after(std::uint64_t mark) const {
+            return writing && started() > std::max(mark, excluded);
+        }
         std::uint64_t started() const { return std::max(last_complete, last_failure) + writing; }
         void finish(bool success) {
             const auto request = std::max(last_complete, last_failure) + 1;
@@ -60,6 +70,14 @@ class Clipboard {
         }
     };
     virtual std::optional<Transfers> transfers(Write) const { return Transfers{served()}; }
+    // Called just before the triggering key. Never wait for compositor I/O here.
+    virtual std::optional<std::uint64_t> paste_boundary(Write write) {
+        const auto readers = transfers(write);
+        if (!readers) {
+            return {};
+        }
+        return readers->started();
+    }
     // Like write(), but on Gamescope's own X displays only, where a streaming
     // client such as Moonlight reads it: a nested desktop keeps its own
     // clipboard, and its clipboard history doesn't record each character.

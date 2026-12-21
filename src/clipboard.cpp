@@ -65,6 +65,12 @@ struct Offer {
     const std::uint32_t desktop_pid;
     std::mutex mutex;
     Clipboard::Transfers desktop_reads, gamescope_reads;
+    // Borrowed until the source is cancelled, replaced or disconnected.
+    // The mutex protects these handles and the transition from socket read
+    // to event dispatch. No pipe writes or waits run under it.
+    wl_display* display{};
+    wl_callback* marker{};
+    bool dispatching{};
     // Only the worker changes ownership. The UI checks it before the paste key.
     std::atomic<bool> desktop{}, gamescope{};
 };
@@ -115,8 +121,34 @@ struct Nested {
     Nested& operator=(const Nested&) = delete;
     void lost_selection() {
         if (offer) {
+            std::lock_guard lock(offer->mutex);
             offer->desktop = false;
+            offer->display = nullptr;
+            if (offer->marker) {
+                wl_callback_destroy(offer->marker);
+                offer->marker = nullptr;
+                offer->desktop_reads.excluded = offer->desktop_reads.started();
+            }
         }
+    }
+    // The worker alone reads and dispatches events. Once poll signals input,
+    // serialize the nonblocking socket read with installation of a new marker.
+    void dispatch() {
+        if (!offer) {
+            wl_display_dispatch(display);
+            return;
+        }
+        {
+            std::lock_guard lock(offer->mutex);
+            if (wl_display_prepare_read(display) == 0 && wl_display_read_events(display) < 0) {
+                finished = true;
+                return;
+            }
+            offer->dispatching = true;
+        }
+        wl_display_dispatch_pending(display);
+        std::lock_guard lock(offer->mutex);
+        offer->dispatching = false;
     }
     ~Nested() {
         lost_selection();
@@ -384,7 +416,54 @@ class XClipboard final : public Clipboard {
             return {};
         }
         std::lock_guard status(offer_->mutex);
-        return write.target == Target::Desktop ? offer_->desktop_reads : offer_->gamescope_reads;
+        if (write.target == Target::Gamescope) {
+            return offer_->gamescope_reads;
+        }
+        auto result = offer_->desktop_reads;
+        if (offer_->marker) {
+            result.excluded = result.started();
+        }
+        return result;
+    }
+    std::optional<std::uint64_t> paste_boundary(Write write) override {
+        if (write.target != Target::Desktop) {
+            return Clipboard::paste_boundary(write);
+        }
+        std::lock_guard lock(mutex_);
+        if (!offer_ || requested_ != write.number || done_ != write.number) {
+            return {};
+        }
+        auto& offer = *offer_;
+        std::lock_guard status(offer.mutex);
+        if (!offer.display || !offer.desktop || offer.marker) {
+            return {};
+        }
+        // An earlier pipe can be holding up dispatch of more send events.
+        // When there is a backlog, queue an ordered marker *before* V.
+        // The worker will exclude all reads preceding its reply. Do not
+        // wait for the round trip or dispatch callbacks on the input thread.
+        pollfd socket{wl_display_get_fd(offer.display), POLLIN, 0};
+        if (offer.dispatching || poll(&socket, 1, 0) != 0) {
+            static const wl_callback_listener listener{
+                [](void* data, wl_callback* marker, std::uint32_t) {
+                    auto& current = *static_cast<Offer*>(data);
+                    std::lock_guard guard(current.mutex);
+                    current.desktop_reads.excluded = current.desktop_reads.started();
+                    current.marker = nullptr;
+                    wl_callback_destroy(marker);
+                }};
+            offer.marker = wl_display_sync(offer.display);
+            if (!offer.marker) {
+                return {};
+            }
+            if (wl_callback_add_listener(offer.marker, &listener, &offer) < 0 ||
+                wl_display_flush(offer.display) < 0) {
+                wl_callback_destroy(offer.marker);
+                offer.marker = nullptr;
+                return {};
+            }
+        }
+        return offer.desktop_reads.started();
     }
     std::optional<std::vector<std::uint64_t>> readers_since(std::uint64_t since) const override {
         std::vector<std::uint64_t> found;
@@ -552,6 +631,7 @@ class XClipboard final : public Clipboard {
     // Replaces our selection in a nested desktop; true unless it was refused
     // or the compositor did not answer.
     static bool own(Nested& nested, const std::shared_ptr<Offer>& offer) {
+        nested.lost_selection();
         if (nested.ext_manager) {
             auto* source = ext_data_control_manager_v1_create_data_source(nested.ext_manager);
             for (const char* type : {"text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "TEXT"}) {
@@ -653,7 +733,11 @@ class XClipboard final : public Clipboard {
                 target = nested.get();
             }
             if (target) {
-                offer->desktop = own(*target, offer);
+                if (own(*target, offer)) {
+                    std::lock_guard lock(offer->mutex);
+                    offer->display = target->display;
+                    offer->desktop = true;
+                }
             }
         }
         // Continue publishing to both X clipboards, but pin the receipt
@@ -791,7 +875,7 @@ class XClipboard final : public Clipboard {
             poll(fds.data(), fds.size(), -1);
             for (std::size_t i = 0; i < nested_.size(); ++i) {
                 if (fds[1 + displays_.size() + i].revents) {
-                    wl_display_dispatch(nested_[i]->display); // readable: does not block
+                    nested_[i]->dispatch();
                 }
             }
             std::uint64_t count;

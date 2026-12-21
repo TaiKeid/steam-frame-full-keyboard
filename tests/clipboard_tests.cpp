@@ -331,6 +331,34 @@ template <typename P> void nested_desktop() {
             "the new text replaces the old");
     require(server.received == 0, "the clipboard is never read");
 
+    // Hold the first reader while a second request is already on the
+    // socket. The trigger must cover both, without waiting for either.
+    const auto queued = clipboard->write("queued");
+    require(server.pump_until([&] { return clipboard->desktop_result(queued).value_or(false); }),
+            "own the offer before queueing requests");
+    int fds[2];
+    require(pipe2(fds, O_NONBLOCK) == 0, "pipe for a busy reader");
+    const int capacity = fcntl(fds[1], F_GETPIPE_SZ);
+    require(capacity > 0, "test pipe capacity");
+    std::vector<char> buffer(static_cast<std::size_t>(capacity));
+    require(write(fds[1], buffer.data(), buffer.size()) == capacity, "fill the receiver pipe");
+    P::send_send(server.selection, "text/plain;charset=utf-8", fds[1]);
+    close(fds[1]);
+    require(server.pump_until([&] { return desktop(queued)->writing; }), "first reader stalled");
+    const int early = request_paste<P>(server);
+    const auto mark = clipboard->paste_boundary({queued, Clipboard::Target::Desktop});
+    require(mark && *mark == 1 && desktop(queued)->writing,
+            "the paste key does not wait for the stalled writer");
+    server.pump(); // Process the sync before the actual application reads.
+    require(read(fds[0], buffer.data(), buffer.size()) == capacity, "unblock the first reader");
+    require(server.pump_until([&] { return desktop(queued)->last_complete == 2; }),
+            "both earlier requests finish");
+    close(fds[0]);
+    close(early);
+    require(!desktop(queued)->completed_after(*mark), "a second queued read cannot confirm the paste");
+    require(paste<P>(server) == "queued" && desktop(queued)->completed_after(*mark),
+            "a real read after the trigger still confirms the same paste");
+
     // A long UTF-8 draft crosses the pipe boundary. Linux rounds the pipe
     // size up to a page, so allow for larger pages on other test hosts.
     std::string draft;
@@ -413,6 +441,8 @@ template <typename P> void nested_desktop() {
     const int blocked = request_paste<P>(server);
     char first_byte;
     require(read(blocked, &first_byte, 1) == 1, "a blocking pipe has started to fill");
+    require(clipboard->paste_boundary({reconnected, Clipboard::Target::Desktop}).has_value(),
+            "a pending marker can be abandoned at shutdown");
     auto shutdown = std::async(std::launch::async, [&] { clipboard.reset(); });
     const auto done = shutdown.wait_for(std::chrono::milliseconds(700));
     close(blocked); // Even a regression cannot strand the worker in write().

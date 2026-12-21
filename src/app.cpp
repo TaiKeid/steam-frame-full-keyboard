@@ -11510,14 +11510,14 @@ bool App::tap_paste(const std::vector<int>& keys, Clipboard::Write write) {
         }
         // A queued chord can outlive its caller. Find its owner by write
         // number instead of retaining a reference to the old Send or phrase.
-        const auto readers = clipboard()->transfers(write);
-        if (!readers) {
+        const auto boundary = clipboard()->paste_boundary(write);
+        if (!boundary) {
             return false;
         }
         if (sending_ && sending_->paste_write == write) {
-            sending_->paste_watch.after = readers->started();
+            sending_->paste_watch.after = *boundary;
         } else if (direct_paste_ && direct_paste_->write == write) {
-            direct_paste_->paste_watch.after = readers->started();
+            direct_paste_->paste_watch.after = *boundary;
         } else {
             return false;
         }
@@ -11538,10 +11538,10 @@ App::PasteResult App::check_paste(Clipboard::Write write, PasteWatch& watch, dou
     // A clipboard manager can finish first. Watch the offer through the whole
     // quiet interval and restart that interval on each later completion.
     const auto readers = clipboard()->transfers(write);
-    if (!readers || (watch.after && readers->last_failure > *watch.after)) {
+    if (!readers || (watch.after && readers->failed_after(*watch.after))) {
         return PasteResult::Uncertain;
     }
-    if (watch.after && readers->last_complete > *watch.after) {
+    if (watch.after && readers->completed_after(*watch.after)) {
         watch.after = readers->last_complete;
         watch.last_read = now;
     }
@@ -11551,7 +11551,7 @@ App::PasteResult App::check_paste(Clipboard::Write write, PasteWatch& watch, dou
     }
     // One deadline for the chord, including readers that never finish.
     if (now - since > 2) {
-        const bool active = watch.after && readers->writing && readers->started() > *watch.after;
+        const bool active = watch.after && readers->writing_after(*watch.after);
         return watch.last_read || active ? PasteResult::Uncertain : PasteResult::NotTaken;
     }
     return PasteResult::Waiting;
