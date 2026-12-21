@@ -4,6 +4,7 @@
 #include <chrono>
 #include <csignal>
 #include <fcntl.h>
+#include <glib.h>
 #include <iostream>
 #include <json-c/json.h>
 #include <linux/input-event-codes.h>
@@ -863,6 +864,16 @@ void NativeReplacement::cancel_delivery() {
     pending_result_.reset();
     pending_text_.clear();
     local_.cancel_delivery();
+}
+std::size_t NativeReplacement::delivered_characters() const {
+    // A matching positive reply is final even if cancellation precedes
+    // commit_text() collecting it on the next queue tick.
+    if (pending_id_) {
+        return pending_result_.value_or(false)
+                   ? static_cast<std::size_t>(g_utf8_strlen(pending_text_.c_str(), -1))
+                   : 0;
+    }
+    return remote_ ? 0 : local_.delivered_characters();
 }
 bool NativeReplacement::commit_text(const std::string& text) {
     if (pending_id_) {

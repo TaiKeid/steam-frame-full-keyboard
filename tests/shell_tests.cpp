@@ -376,9 +376,14 @@ void sink_tests() {
     require(!router.commit_text("Hello") && router.take_events().empty(),
             "offered again, it is not sent twice");
     router.acknowledge("other", 1);
-    require(!router.commit_text("Hello"), "an answer for another context is ignored");
+    require(!router.commit_text("Hello") && router.delivered_characters() == 0 &&
+                router.character_in_flight(),
+            "an answer for another context is ignored");
     router.acknowledge("c-1", 1);
-    require(router.commit_text("Hello") && !router.text_pending(), "the shell's ack completes it");
+    require(router.text_pending() && router.delivered_characters() == 5 && !router.character_in_flight(),
+            "the shell's acknowledgement counts before queue collection");
+    require(router.commit_text("Hello") && !router.text_pending() && router.delivered_characters() == 0,
+            "the shell's ack completes it");
     require(backend.sent.size() == 1, "nothing reaches the backend while the sink is on");
     // Named keys carry their logical ID and the modifiers held before them.
     require(router.deliver_key(KEY_LEFTCTRL, 1) == Delivery::Success, "a modifier alone is no event");

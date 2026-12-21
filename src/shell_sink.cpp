@@ -1,6 +1,7 @@
 #include "framekeyboard/shell_sink.hpp"
 
 #include <algorithm>
+#include <glib.h>
 #include <linux/input-event-codes.h>
 #include <utility>
 
@@ -95,6 +96,17 @@ std::optional<bool> ShellRouter::answer(const Event& offered) {
     pending_.push_back(event);
     in_flight_ = InFlight{std::move(event)};
     return std::nullopt;
+}
+
+std::size_t ShellRouter::delivered_characters() const {
+    if (!on_) {
+        return inner_.delivered_characters();
+    }
+    if (!in_flight_ || in_flight_->event.kind != Event::Kind::Commit ||
+        in_flight_->answer != InFlight::Answer::Accepted) {
+        return 0;
+    }
+    return static_cast<std::size_t>(g_utf8_strlen(in_flight_->event.text.c_str(), -1));
 }
 
 bool ShellRouter::commit_text(const std::string& text) {

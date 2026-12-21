@@ -131,11 +131,9 @@ class NativeReplacement : public KeySink {
     }
     bool text_pending() const override { return pending_id_ != 0 || local_.text_pending(); }
     // Steam fields receive each text as one helper request.
-    std::size_t delivered_characters() const override {
-        return remote_ ? 0 : local_.delivered_characters();
-    }
+    std::size_t delivered_characters() const override;
     bool character_in_flight() const override {
-        return remote_ ? text_pending() : local_.character_in_flight();
+        return pending_id_ ? !pending_result_.value_or(false) : !remote_ && local_.character_in_flight();
     }
     std::shared_ptr<const bool> pending_text_ack() override {
         return remote_ || pending_id_ ? nullptr : local_.pending_text_ack();

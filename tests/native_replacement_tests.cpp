@@ -868,10 +868,16 @@ void transport() {
         require(!replacement.commit_text("other"), "pending text cannot be overwritten");
         put(pair[1], "{\"op\":\"text-result\",\"id\":" + std::to_string(id + 1) + ",\"ok\":true}");
         replacement.poll(10.1);
-        require(!replacement.commit_text("café 世界"), "stale result ignored");
+        require(!replacement.commit_text("café 世界") && replacement.character_in_flight() &&
+                    replacement.delivered_characters() == 0,
+                "stale result ignored");
         put(pair[1], "{\"op\":\"text-result\",\"id\":" + std::to_string(id) + ",\"ok\":true}");
         replacement.poll(10.2);
-        require(replacement.commit_text("café 世界") && !replacement.text_pending(),
+        require(replacement.text_pending() && !replacement.character_in_flight() &&
+                    replacement.delivered_characters() == 7,
+                "an accepted request counts Unicode characters before collection");
+        require(replacement.commit_text("café 世界") && !replacement.text_pending() &&
+                    replacement.delivered_characters() == 0,
                 "success consumed once");
         require(local.text.size() == 1, "remote text never leaks to the focused local app");
         replacement.send(KEY_ENTER, 1);

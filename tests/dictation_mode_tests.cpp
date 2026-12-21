@@ -5598,6 +5598,23 @@ void hosted_send_tests() {
                 "the old field's draft never reaches the new one");
     }
     require(editor_text(app) == "hi", "the draft stays in the editor for a fresh Send");
+
+    type_text(app, std::string(40, 'a'));
+    const auto draft = editor_text(app);
+    press(app, "Dictation-send");
+    const auto first = router.take_events();
+    require(first.size() == 1 && first.front().text == draft.substr(0, 32), "first shell chunk");
+    router.acknowledge(first.front().context, first.front().seq);
+    press(app, "Escape"); // No intervening tick to collect the acknowledgement.
+    require(editor_text(app) == draft.substr(32) && app.view().dictation->uncertain == 0,
+            "a confirmed shell chunk leaves the draft without a warning");
+    press(app, "Dictation-send");
+    const auto rest = router.take_events();
+    require(rest.size() == 1 && rest.front().text == draft.substr(32), "retry sends only the suffix");
+    press(app, "Escape");
+    require(editor_text(app) == draft.substr(32) &&
+                app.view().dictation->uncertain == rest.front().text.size(),
+            "the same interruption without an acknowledgement still warns");
 }
 
 // Changing fields inside the same shell pauses delivery. Changing the
