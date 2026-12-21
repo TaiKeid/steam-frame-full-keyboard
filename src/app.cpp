@@ -10576,6 +10576,11 @@ void App::tick_direct_paste(double now) {
         block_direct_for_window();
         return;
     }
+    // A second hand may have pressed a key since the clipboard write.
+    // Let that press end before choosing a shortcut or falling back to typing.
+    if (p.stage < 3 && keyboard_.active()) {
+        return;
+    }
     switch (p.stage) {
     case 1:
         if (const auto owned = paste_ready(p.write)) {
@@ -10600,6 +10605,11 @@ void App::tick_direct_paste(double now) {
         }
         if (!paste_ready(p.write).value_or(false)) {
             return type_instead("the clipboard changed");
+        }
+        // As for the side Paste key, lift conflicting kept-down modifiers
+        // without clearing the user's latches or locks.
+        if (!keyboard_.make_room_for_shortcut(paste)) {
+            return;
         }
         p.failures = output_.failures();
         p.chord = std::make_shared<OutputController::Receipt>();

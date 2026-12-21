@@ -1920,6 +1920,41 @@ void direct_paste_tests() {
                                  R"("dictation_send_paste":true,"dictation_direct":true)");
     use_fake_helper(options, directory.path, "direct");
     const Keys paste{{KEY_LEFTCTRL, 1}, {KEY_V, 1}, {KEY_V, 0}, {KEY_LEFTCTRL, 0}};
+    enum class Hold { Released, Moved, Replaced };
+    for (auto outcome : {Hold::Released, Hold::Moved, Hold::Replaced}) {
+        Sink sink;
+        sink.window = 7;
+        FakeClipboard clipboard;
+        clipboard.sink = &sink;
+        options.clipboard = &clipboard;
+        App app(options, sink);
+        press(app, "Dictation");
+        wait_until(app, [&] { return clipboard.written.size() == 1; });
+        app.tick(clock += .02);
+        const auto [x, y] = key_center(app, "MetaRight");
+        require(app.down(1, x, y, clock), "right Super goes down during the paste delay");
+        app.tick(clock += .3);
+        require(sink.keys == Keys{{KEY_RIGHTMETA, 1}} && sink.text.empty(),
+                "live paste waits for the conflicting key");
+        if (outcome == Hold::Moved) {
+            ++sink.window;
+        } else if (outcome == Hold::Replaced) {
+            clipboard.available = false;
+        }
+        app.up(1, x, y);
+        settle(app);
+        Keys expected{{KEY_RIGHTMETA, 1}, {KEY_RIGHTMETA, 0}};
+        if (outcome == Hold::Released) {
+            expected.insert(expected.end(), paste.begin(), paste.end());
+        }
+        require(sink.keys == expected, "release rechecks the target and owner before a plain paste");
+        if (outcome == Hold::Moved) {
+            require(sink.text.empty() && !app.listening(), "the phrase stays out of the new target");
+        } else if (outcome == Hold::Replaced) {
+            require(sink.text == std::vector<std::string>{"Hello there."},
+                    "ownership loss falls back to typing after the hold");
+        }
+    }
     {
         // A manager can finish before the real paste. Keep monitoring the
         // second reader through the settling interval, including late failure.

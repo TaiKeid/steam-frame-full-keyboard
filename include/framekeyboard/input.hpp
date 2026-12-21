@@ -257,6 +257,9 @@ class KeyboardState {
     // Ends every press as cancel_pointer() does, and any other output hold,
     // keeping latches and locks: the keys come up, not the modifier state.
     void release_presses();
+    // Whether a Cut, Copy or Paste whose chord holds `chord` may go down now;
+    // lets up kept-down modifiers it doesn't hold, so they don't join it.
+    bool make_room_for_shortcut(const std::vector<int>& chord);
     // Before a shortcut button's combinations, which carry their own
     // modifiers: latched ones are cleared, not added, and held or locked
     // ones kept down let up, as Cut, Copy and Paste do; a lock stays locked
@@ -317,9 +320,6 @@ class KeyboardState {
     void hold_down(int code);
     // Lets up every modifier kept down that is no longer held or locked.
     void settle_held_down();
-    // Whether a Cut, Copy or Paste whose chord holds `chord` may go down now;
-    // lets up kept-down modifiers it doesn't hold, so they don't join it.
-    bool make_room_for_shortcut(const std::vector<int>& chord);
     // Records a lock for take_new_locks(), keeping only the newest few.
     void note_new_lock(unsigned pointer);
     KeySink& sink_;
