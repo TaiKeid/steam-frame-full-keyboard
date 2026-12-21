@@ -73,13 +73,11 @@ struct Offer {
     xcb_connection_t* x_connection{};
     std::uint32_t x_sequence{};
     std::vector<XEvent> early_x;
-    // Borrowed until the source is cancelled, replaced or disconnected.
-    // The mutex protects these handles and the transition from socket read
-    // to event dispatch. No pipe writes or waits run under it.
+    // Borrowed while the desktop owns this offer. The clipboard mutex
+    // serializes dispatch and disconnect once the worker publishes it.
     wl_display* display{};
-    wl_callback* marker{};
-    bool dispatching{};
-    // Only the worker changes ownership. The UI checks it before the paste key.
+    bool overflow{};
+    // The worker acquires ownership. Either dispatcher can observe its loss.
     std::atomic<bool> desktop{}, gamescope{};
 };
 
@@ -122,6 +120,7 @@ struct Nested {
     zwlr_data_control_device_v1* device{};
     zwlr_data_control_source_v1* source{}; // the current selection, ours
     std::shared_ptr<Offer> offer;
+    std::vector<int> queued; // Pipes for this offer, guarded by its mutex.
     int wake{-1}; // borrowed from XClipboard until its worker joins
     bool finished{};
     Nested() = default;
@@ -132,34 +131,23 @@ struct Nested {
             std::lock_guard lock(offer->mutex);
             offer->desktop = false;
             offer->display = nullptr;
-            if (offer->marker) {
-                wl_callback_destroy(offer->marker);
-                offer->marker = nullptr;
-                offer->desktop_reads.excluded = offer->desktop_reads.started();
-            }
         }
     }
-    // The worker alone reads and dispatches events. Once poll signals input,
-    // serialize the nonblocking socket read with installation of a new marker.
-    void dispatch() {
-        if (!offer) {
-            wl_display_dispatch(display);
-            return;
-        }
-        {
+    // Only the worker replaces a source or tears down its connection.
+    // Never leave pending pipes attached to an offer retained by X.
+    void retire_source() {
+        lost_selection();
+        if (offer) {
             std::lock_guard lock(offer->mutex);
-            if (wl_display_prepare_read(display) == 0 && wl_display_read_events(display) < 0) {
-                finished = true;
-                return;
+            for (int fd : queued) {
+                offer->desktop_reads.finish(false);
+                close(fd);
             }
-            offer->dispatching = true;
+            queued.clear();
         }
-        wl_display_dispatch_pending(display);
-        std::lock_guard lock(offer->mutex);
-        offer->dispatching = false;
     }
     ~Nested() {
-        lost_selection();
+        retire_source();
         if (ext_source) {
             ext_data_control_source_v1_destroy(ext_source);
         }
@@ -287,24 +275,69 @@ std::size_t write_text(int fd, const std::string& text, int wake) {
     }
     return done;
 }
-void serve_text(Nested& nested, int fd) {
+// Data-control callbacks may run at the paste boundary. Never wait for a
+// reader here. A later cancellation must be visible even while a pipe is full.
+void queue_text(Nested& nested, int fd) {
     auto& offer = *nested.offer;
-    {
-        std::lock_guard lock(offer.mutex);
-        offer.desktop_reads.writing = true;
+    std::lock_guard lock(offer.mutex);
+    if (offer.desktop_reads.writing >= 64) {
+        // Stop acknowledging this offer if we could not track every reader.
+        offer.overflow = true;
+        close(fd);
+        return;
     }
-    // Never hold the status lock across pipe I/O. Publish the outcome and
-    // clearing of the busy flag together so Send cannot miss a late failure.
-    const auto written = write_text(fd, offer.text, nested.wake);
-    {
-        std::lock_guard lock(offer.mutex);
-        // The target may be the reader that got a short or zero-byte write.
-        offer.desktop_reads.finish(written == offer.text.size());
-    }
-    close(fd);
+    nested.queued.push_back(fd);
+    ++offer.desktop_reads.writing;
 }
+
+void serve_queued(Nested& nested) {
+    if (!nested.offer) {
+        return;
+    }
+    auto& offer = *nested.offer;
+    std::vector<int> batch;
+    {
+        std::lock_guard lock(offer.mutex);
+        batch.swap(nested.queued);
+    }
+    for (int fd : batch) {
+        const auto written = write_text(fd, offer.text, nested.wake);
+        {
+            std::lock_guard lock(offer.mutex);
+            offer.desktop_reads.finish(written == offer.text.size());
+        }
+        close(fd); // Publish the outcome before the reader sees EOF.
+    }
+}
+
+// This private connection has a single reader at a time, serialized by the
+// clipboard mutex. Dispatch only events already available. If input keeps
+// arriving past the bounded drain, withhold the paste rather than guessing.
+bool dispatch_ready(wl_display* display) {
+    pollfd socket{wl_display_get_fd(display), POLLIN, 0};
+    for (int batch = 0; batch < 8; ++batch) {
+        if (wl_display_dispatch_pending(display) < 0) {
+            return false;
+        }
+        if (wl_display_prepare_read(display) != 0) {
+            continue;
+        }
+        const auto ready = poll(&socket, 1, 0);
+        // Read hangups too so libwayland records the disconnect.
+        if (ready <= 0 || (socket.revents & POLLNVAL)) {
+            wl_display_cancel_read(display);
+            return ready == 0 && !wl_display_get_error(display);
+        }
+        if (wl_display_read_events(display) < 0) {
+            return false;
+        }
+    }
+    wl_display_dispatch_pending(display);
+    return false;
+}
+
 void send_text(void* data, zwlr_data_control_source_v1*, const char*, std::int32_t fd) {
-    serve_text(*static_cast<Nested*>(data), fd);
+    queue_text(*static_cast<Nested*>(data), fd);
 }
 void cancelled(void* data, zwlr_data_control_source_v1* source) {
     auto& nested = *static_cast<Nested*>(data);
@@ -316,7 +349,7 @@ void cancelled(void* data, zwlr_data_control_source_v1* source) {
 }
 const zwlr_data_control_source_v1_listener source_listener{send_text, cancelled};
 void ext_send_text(void* data, ext_data_control_source_v1*, const char*, std::int32_t fd) {
-    serve_text(*static_cast<Nested*>(data), fd);
+    queue_text(*static_cast<Nested*>(data), fd);
 }
 void ext_cancelled(void* data, ext_data_control_source_v1* source) {
     auto& nested = *static_cast<Nested*>(data);
@@ -431,11 +464,10 @@ class XClipboard final : public Clipboard {
         if (write.target == Target::Gamescope) {
             return offer_->gamescope_reads;
         }
-        auto result = offer_->desktop_reads;
-        if (offer_->marker) {
-            result.excluded = result.started();
+        if (offer_->overflow) {
+            return {};
         }
-        return result;
+        return offer_->desktop_reads;
     }
     std::optional<std::uint64_t> paste_boundary(Write write) override {
         std::lock_guard lock(mutex_);
@@ -443,37 +475,20 @@ class XClipboard final : public Clipboard {
             return {};
         }
         auto& offer = *offer_;
-        std::lock_guard status(offer.mutex);
         if (write.target == Target::Gamescope) {
+            std::lock_guard status(offer.mutex);
             return x_boundary(offer);
         }
-        if (!offer.display || !offer.desktop || offer.marker) {
+        // The worker may still be serving an earlier request. Process the
+        // ownership events before V, without a round trip or any pipe I/O.
+        if (!offer.display || !offer.desktop || events_ < 0) {
             return {};
         }
-        // An earlier pipe can be holding up dispatch of more send events.
-        // When there is a backlog, queue an ordered marker *before* V.
-        // The worker will exclude all reads preceding its reply. Do not
-        // wait for the round trip or dispatch callbacks on the input thread.
-        pollfd socket{wl_display_get_fd(offer.display), POLLIN, 0};
-        if (offer.dispatching || poll(&socket, 1, 0) != 0) {
-            static const wl_callback_listener listener{
-                [](void* data, wl_callback* marker, std::uint32_t) {
-                    auto& current = *static_cast<Offer*>(data);
-                    std::lock_guard guard(current.mutex);
-                    current.desktop_reads.excluded = current.desktop_reads.started();
-                    current.marker = nullptr;
-                    wl_callback_destroy(marker);
-                }};
-            offer.marker = wl_display_sync(offer.display);
-            if (!offer.marker) {
-                return {};
-            }
-            if (wl_callback_add_listener(offer.marker, &listener, &offer) < 0 ||
-                wl_display_flush(offer.display) < 0) {
-                wl_callback_destroy(offer.marker);
-                offer.marker = nullptr;
-                return {};
-            }
+        const bool drained = dispatch_ready(offer.display);
+        std::lock_guard status(offer.mutex);
+        signal(events_); // Serve any registered pipes and flush protocol replies.
+        if (!drained || !offer.desktop || offer.overflow) {
+            return {};
         }
         return offer.desktop_reads.started();
     }
@@ -676,7 +691,7 @@ class XClipboard final : public Clipboard {
     // Replaces our selection in a nested desktop; true unless it was refused
     // or the compositor did not answer.
     static bool own(Nested& nested, const std::shared_ptr<Offer>& offer) {
-        nested.lost_selection();
+        nested.retire_source();
         if (nested.ext_manager) {
             auto* source = ext_data_control_manager_v1_create_data_source(nested.ext_manager);
             for (const char* type : {"text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "TEXT"}) {
@@ -946,7 +961,7 @@ class XClipboard final : public Clipboard {
                 if (display.destination &&
                     (request.target == display.utf8 || request.target == display.text)) {
                     auto& reads = offer.gamescope_reads;
-                    reads.writing = true;
+                    ++reads.writing;
                     if (early) {
                         reads.excluded = reads.started();
                     }
@@ -962,12 +977,15 @@ class XClipboard final : public Clipboard {
         pthread_sigmask(SIG_BLOCK, &pipe, nullptr); // write_text() consumes it
         std::uint64_t handled = 0;
         while (running_) {
+            // Process callbacks queued by either thread before going idle.
+            for (const auto& nested : nested_) {
+                serve_queued(*nested);
+            }
             std::vector<pollfd> fds{{wake_, POLLIN, 0}};
             for (const auto& display : displays_) {
                 fds.push_back({xcb_get_file_descriptor(display.connection), POLLIN, 0});
             }
             for (const auto& nested : nested_) {
-                wl_display_dispatch_pending(nested->display);
                 wl_display_flush(nested->display);
                 fds.push_back({wl_display_get_fd(nested->display), POLLIN, 0});
             }
@@ -979,7 +997,9 @@ class XClipboard final : public Clipboard {
             }
             for (std::size_t i = 0; i < nested_.size(); ++i) {
                 if (fds[1 + displays_.size() + i].revents) {
-                    nested_[i]->dispatch();
+                    std::lock_guard lock(mutex_);
+                    // The trigger check may have consumed this readiness.
+                    dispatch_ready(nested_[i]->display);
                 }
             }
             std::uint64_t count;
@@ -1003,7 +1023,10 @@ class XClipboard final : public Clipboard {
                 dispatch_x(display, *offer);
             }
             // A display that went away is dropped and found again on the next write.
-            std::erase_if(nested_, [](const auto& nested) { return nested->broken(); });
+            {
+                std::lock_guard lock(mutex_);
+                std::erase_if(nested_, [](const auto& nested) { return nested->broken(); });
+            }
             std::erase_if(displays_, [&](const Display& display) {
                 if (!xcb_connection_has_error(display.connection)) {
                     return false;

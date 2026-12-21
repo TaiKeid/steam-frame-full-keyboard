@@ -341,15 +341,18 @@ template <typename P> void nested_desktop() {
     const int capacity = fcntl(fds[1], F_GETPIPE_SZ);
     require(capacity > 0, "test pipe capacity");
     std::vector<char> buffer(static_cast<std::size_t>(capacity));
-    require(write(fds[1], buffer.data(), buffer.size()) == capacity, "fill the receiver pipe");
-    P::send_send(server.selection, "text/plain;charset=utf-8", fds[1]);
-    close(fds[1]);
-    require(server.pump_until([&] { return desktop(queued)->writing; }), "first reader stalled");
+    const auto stall = [&](std::uint64_t offer) {
+        require(write(fds[1], buffer.data(), buffer.size()) == capacity, "fill the receiver pipe");
+        P::send_send(server.selection, "text/plain;charset=utf-8", fds[1]);
+        close(fds[1]);
+        require(server.pump_until([&] { return desktop(offer)->writing; }), "first reader stalled");
+    };
+    stall(queued);
     const int early = request_paste<P>(server);
     const auto mark = clipboard->paste_boundary({queued, Clipboard::Target::Desktop});
-    require(mark && *mark == 1 && desktop(queued)->writing,
-            "the paste key does not wait for the stalled writer");
-    server.pump(); // Process the sync before the actual application reads.
+    require(mark && *mark == 2 && desktop(queued)->writing == 2,
+            "both early requests are registered without waiting for the stalled writer");
+    server.pump();
     require(read(fds[0], buffer.data(), buffer.size()) == capacity, "unblock the first reader");
     require(server.pump_until([&] { return desktop(queued)->last_complete == 2; }),
             "both earlier requests finish");
@@ -358,6 +361,24 @@ template <typename P> void nested_desktop() {
     require(!desktop(queued)->completed_after(*mark), "a second queued read cannot confirm the paste");
     require(paste<P>(server) == "queued" && desktop(queued)->completed_after(*mark),
             "a real read after the trigger still confirms the same paste");
+
+    // The same delay must not hide a cancellation already sent before V.
+    const auto revoked = clipboard->write("revoked");
+    require(server.pump_until([&] { return clipboard->desktop_result(revoked).value_or(false); }),
+            "own the offer before cancellation");
+    require(pipe2(fds, O_NONBLOCK) == 0 && fcntl(fds[1], F_GETPIPE_SZ) == capacity,
+            "another pipe for a busy reader");
+    stall(revoked);
+    P::cancel(server.selection);
+    wl_display_flush_clients(server.display);
+    require(!clipboard->paste_boundary({revoked, Clipboard::Target::Desktop}) &&
+                clipboard->desktop_result(revoked) == false && desktop(revoked)->writing,
+            "a queued cancellation blocks V while the reader is still stalled");
+    require(read(fds[0], buffer.data(), buffer.size()) == capacity,
+            "release the cancelled offer's reader");
+    require(server.pump_until([&] { return desktop(revoked)->last_complete == 1; }),
+            "the request made before cancellation can finish");
+    close(fds[0]);
 
     // A long UTF-8 draft crosses the pipe boundary. Linux rounds the pipe
     // size up to a page, so allow for larger pages on other test hosts.
@@ -441,13 +462,16 @@ template <typename P> void nested_desktop() {
     const int blocked = request_paste<P>(server);
     char first_byte;
     require(read(blocked, &first_byte, 1) == 1, "a blocking pipe has started to fill");
-    require(clipboard->paste_boundary({reconnected, Clipboard::Target::Desktop}).has_value(),
-            "a pending marker can be abandoned at shutdown");
+    const int pending_reader = request_paste<P>(server, O_NONBLOCK);
+    require(clipboard->paste_boundary({reconnected, Clipboard::Target::Desktop}) == 2,
+            "a busy reader and a queued reader still allow the paste before shutdown");
     auto shutdown = std::async(std::launch::async, [&] { clipboard.reset(); });
     const auto done = shutdown.wait_for(std::chrono::milliseconds(700));
     close(blocked); // Even a regression cannot strand the worker in write().
     shutdown.get();
     require(done == std::future_status::ready, "shutdown interrupts a blocked clipboard transfer");
+    require(read(pending_reader, &first_byte, 1) == 0, "shutdown closes the queued reader");
+    close(pending_reader);
     std::filesystem::remove_all(runtime);
 }
 

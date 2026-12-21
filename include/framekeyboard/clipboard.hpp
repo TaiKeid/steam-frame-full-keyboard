@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -47,11 +48,10 @@ class Clipboard {
     // Snapshot for one write and destination, empty if superseded. A second
     // reader can still be receiving data after the first has finished.
     struct Transfers {
-        // The worker serves one request at a time. Keep the latest request
-        // number for each outcome so an earlier, slow reader cannot confirm
-        // a later paste, even if it only finishes after the shortcut.
+        // The worker finishes requests in order. Count queued readers as
+        // started immediately, including those behind a stalled pipe.
         std::uint64_t last_complete{}, last_failure{};
-        bool writing{};
+        std::size_t writing{};
         // Requests already on the display connection when Paste was pressed
         // may reach their callbacks after the trigger snapshot.
         std::uint64_t excluded{};
@@ -66,7 +66,9 @@ class Clipboard {
         void finish(bool success) {
             const auto request = std::max(last_complete, last_failure) + 1;
             (success ? last_complete : last_failure) = request;
-            writing = false;
+            if (writing) {
+                --writing;
+            }
         }
     };
     // All three dictation paths keep the same offer under observation until

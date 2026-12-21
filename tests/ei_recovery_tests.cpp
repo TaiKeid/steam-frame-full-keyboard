@@ -573,6 +573,10 @@ void desktop_entry() {
         std::optional<bool> desktop_result(std::uint64_t) const override {
             return elsewhere_only ? std::optional<bool>(false) : owned;
         }
+        bool revoked_at_trigger{};
+        std::optional<std::uint64_t> paste_boundary(Write write) override {
+            return revoked_at_trigger ? std::nullopt : Clipboard::paste_boundary(write);
+        }
         std::uint64_t older{}, failed{};
         bool writing{};
         std::uint64_t served() const override { return taken + older; }
@@ -676,6 +680,17 @@ void desktop_entry() {
                 !sink->text_pending(),
             "revoked after Ctrl releases it without V");
     clipboard.elsewhere_only = false;
+    server.keys.clear();
+    require(!sink->commit_text("😀"), "start a paste with ownership still reported");
+    server.until([&] { return server.keys.size() == 1; });
+    clipboard.revoked_at_trigger = true;
+    now += EiSink::entry_gap;
+    sink->pump();
+    server.until([&] { return server.keys.size() == 2; });
+    require(server.keys == Keys{{29, true}, {29, false}} && !sink->commit_text("😀") &&
+                !sink->text_pending(),
+            "ownership lost at the trigger releases Ctrl without V");
+    clipboard.revoked_at_trigger = false;
     server.keys.clear();
     // A display that never answers leaves the clipboard unset: the paste gives
     // up after the same wait, rather than holding every later key back.
