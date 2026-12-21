@@ -3811,6 +3811,49 @@ void mixed_send_limit_test() {
             "one Send delivers both phrases once in order");
 }
 
+void held_editor_key_during_reading() {
+    for (const bool commit : {false, true}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")",
+                     "ja-romaji");
+        use_fake_helper(options, directory.path, "main");
+        Sink sink;
+        App app(options, sink);
+        open_editor(app);
+        wait_until(app, [&] { return editor_text(app) == "Hello there."; });
+        press(app, "Home");
+        press(app, "ShiftLeft");
+        const auto [x, y] = key_center(app, "End");
+        require(app.down(0, x, y, clock) && app.holds_repeat(0), "the first hand holds Shift+End");
+        const auto before = *app.view().dictation;
+        require(before.selection_begin == 0 && before.selection_end == before.text.size(),
+                "the entire line is selected");
+        press(app, "KeyK", 1);
+        press(app, "KeyA", 1);
+        app.tick(clock += .6);
+        require(!app.holds_repeat(0) && editor_text(app) == "か",
+                "a reading retires the held editor repeat without changing the replacement range");
+        app.up(0, x, y);
+        press(app, commit ? "Enter" : "Escape", 1);
+        const auto after = *app.view().dictation;
+        require(!app.pointer_pressed(0) && !app.pointer_pressed(1) && sink.text.empty(),
+                "both controllers release without sending to the application");
+        if (commit) {
+            require(after.text == "か" && after.preedit_end == 0,
+                    "conversion replaces the original selection exactly once");
+        } else {
+            require(after.text == before.text && after.selection_begin == before.selection_begin &&
+                        after.selection_end == before.selection_end,
+                    "cancelling restores the full selection even after the repeat deadline");
+        }
+    }
+}
+
 void long_draft_conversion_tests() {
     for (const bool chinese : {false, true}) {
         if (chinese && !CjkComposer::supported("chinese-pinyin-simplified")) {
@@ -5873,6 +5916,7 @@ int main(int argc, char** argv) {
         hosted_start_during_download_tests();
         hosted_start_modal_tests();
         test_race_tests();
+        held_editor_key_during_reading();
         long_draft_conversion_tests();
         long_draft_tests();
         send_during_reveal_tests();

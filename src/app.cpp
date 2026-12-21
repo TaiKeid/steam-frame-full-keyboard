@@ -3225,7 +3225,10 @@ bool App::tick(double now) {
     tick_direct(now);
     tick_passthrough_message(now);
     if (editor_repeat_ && !sending_ && !send_wait_since_) {
-        if (!editor_editable() || !keyboard_.pointer_pressed(editor_repeat_->pointer)) {
+        // A deferred tap or flick can start a reading between ticks. Its
+        // preview has different byte offsets from the underlying draft.
+        if (!editor_editable() || reading_open() ||
+            !keyboard_.pointer_pressed(editor_repeat_->pointer)) {
             stop_local_repeat(editor_repeat_);
         } else if (now >= editor_repeat_->next) {
             if (editor_repeat_->text.empty()) {
@@ -9743,6 +9746,8 @@ bool App::dictation_down(unsigned pointer, const Key& key, double x, double y, d
         save();
     }
     if (ime) {
+        // A second hand starting conversion takes over from a held editor key.
+        stop_local_repeat(editor_repeat_);
         clear_editor_error();
         try {
             japanese_key(key, true, modifiers);
