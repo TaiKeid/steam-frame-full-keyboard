@@ -1824,6 +1824,14 @@ class App {
     void run_editor_command(EditorCommand command, bool extend);
     // Keeps the cursor's line inside the editor after an edit or a move.
     void follow_cursor();
+    // The editor and live dictation share the same transfer and settling rules.
+    struct PasteWatch {
+        std::optional<std::uint64_t> after; // Set just before the paste key.
+        std::optional<double> last_read;
+    };
+    enum class PasteResult { Waiting, Complete, Uncertain, NotTaken };
+    PasteResult check_paste(Clipboard::Write write, PasteWatch& watch, double since, double now);
+
     // Send (docs/dictation.md, Send). Pieces go to the output queue one at a
     // time, each once the previous one is delivered, so a failure knows how
     // much arrived; delivered text leaves the editor as it goes.
@@ -1837,12 +1845,11 @@ class App {
         std::size_t acknowledged{};            // Code points in the current piece only.
         std::size_t total{}, done{};           // Code points, for the counter.
         // A paste: 0 not begun, 1 taking the clipboard, 2 letting Gamescope
-        // fetch it, 3 Ctrl+V sent, waiting for the application's request,
-        // 4 a short wait for it to insert the text.
+        // fetch it, 3 awaiting delivery and the end of the settling interval.
         int paste_stage{};
         Clipboard::Write paste_write;
-        std::optional<std::uint64_t> paste_after; // Set immediately before the trigger key.
-        double paste_at{}, paste_settled{};
+        PasteWatch paste_watch;
+        double paste_at{};
         // The destination when Send was pressed: every piece is for it.
         OutputFocus destination;
     };
@@ -1955,13 +1962,13 @@ class App {
     // front one may be partly typed already.
     std::deque<std::string> direct_waiting_;
     // With Send set to Paste, each phrase is pasted like Send's text: 1
-    // taking the clipboard, 2 letting Gamescope fetch it, 3 Ctrl+V sent and
-    // waiting for the application's request, 4 a short wait before the next.
+    // taking the clipboard, 2 letting Gamescope fetch it, 3 awaiting delivery
+    // and the end of the settling interval.
     struct DirectPaste {
         std::string text; // never logged
         int stage{1};
         Clipboard::Write write{};
-        std::optional<std::uint64_t> paste_after{};
+        PasteWatch paste_watch{};
         std::uint64_t failures{};
         double at{};
         std::shared_ptr<OutputController::Receipt> chord{};

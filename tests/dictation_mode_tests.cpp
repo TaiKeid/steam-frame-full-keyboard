@@ -1921,6 +1921,53 @@ void direct_paste_tests() {
     use_fake_helper(options, directory.path, "direct");
     const Keys paste{{KEY_LEFTCTRL, 1}, {KEY_V, 1}, {KEY_V, 0}, {KEY_LEFTCTRL, 0}};
     {
+        // A manager can finish before the real paste. Keep monitoring the
+        // second reader through the settling interval, including late failure.
+        for (int outcome : {0, 1, 2}) {
+            struct Manager : FakeClipboard {
+                Transfers reads;
+                std::optional<Transfers> transfers(Write) const override { return reads; }
+            } clipboard;
+            Sink sink;
+            sink.desktop = true;
+            clipboard.sink = &sink;
+            options.clipboard = &clipboard;
+            App app(options, sink);
+            press(app, "Dictation");
+            wait_until(app, [&] { return sink.keys.size() == 4; });
+            clipboard.reads.finish(true);
+            app.tick(clock += .01);
+            clipboard.reads.writing = true;
+            app.tick(clock += .15);
+            require(app.view().dictation_capturing && clipboard.written.size() == 1,
+                    "a second reader still has the live phrase");
+            if (outcome == 0) {
+                clipboard.reads.finish(false);
+                app.tick(clock += .01);
+            } else if (outcome == 1) {
+                app.tick(clock += 2);
+            } else {
+                clipboard.reads.finish(true);
+                app.tick(clock += .01);
+                app.tick(clock += .12);
+                require(app.view().dictation_capturing && app.view().status.empty(),
+                        "a later successful reader lets live dictation continue");
+                continue;
+            }
+            require(!app.view().dictation_capturing &&
+                        app.view().status ==
+                            "A phrase may not have been pasted. Dictation paused; check the text.",
+                    "a late failure or stall pauses live dictation with a warning");
+            settle(app);
+            require(sink.keys == paste && clipboard.written.size() == 1,
+                    "pending speech must not replace an uncertain paste");
+            press(app, "Enter");
+            wait_until(app, [&] { return clipboard.written.size() == 2; });
+            require(clipboard.written.back() == " Again.",
+                    "Enter continues with the later phrase without replaying the uncertain one");
+        }
+    }
+    {
         // A previous desktop may still be serving its copy of an earlier phrase.
         struct OlderReader : FakeClipboard {
             std::optional<Transfers> transfers(Write write) const override {

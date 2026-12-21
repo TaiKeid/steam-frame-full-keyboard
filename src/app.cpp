@@ -10562,6 +10562,9 @@ void App::tick_direct_paste(double now) {
         std::cout << "Type as I speak: " << why << ".\n" << std::flush;
         direct_paste_.reset();
         pause_capture();
+        // Keep later phrases queued for an explicit Enter, without replaying
+        // the uncertain phrase or overwriting its clipboard automatically.
+        direct_blocked_ = true;
         status_ = tr(message);
         dirty = true;
     };
@@ -10633,26 +10636,20 @@ void App::tick_direct_paste(double now) {
             }
             return give_up("Ctrl+V failed", "dictation.paste-uncertain");
         }
-        if (const auto readers = clipboard()->transfers(p.write);
-            !readers || (p.paste_after && readers->last_failure > *p.paste_after)) {
+        switch (check_paste(p.write, p.paste_watch, p.at, now)) {
+        case PasteResult::Uncertain:
             return give_up("clipboard transfer interrupted", "dictation.paste-uncertain");
-        } else if (p.paste_after && readers->last_complete > *p.paste_after && !readers->writing) {
-            p.stage = 4;
-            p.at = now;
-        } else if (now - p.at > 2) {
+        case PasteResult::NotTaken:
             return give_up("the application did not take the pasted phrase",
                            "dictation.paste-not-taken");
-        }
-        return;
-    default:
-        // The application has the text; a moment for it to insert it before
-        // the next paste replaces the clipboard.
-        if (now - p.at >= .1) {
+        case PasteResult::Complete:
             std::cout << "Type as I speak: phrase pasted.\n" << std::flush;
             direct_paste_.reset();
             dirty = true;
+            return;
+        case PasteResult::Waiting:
+            return;
         }
-        return;
     }
 }
 
@@ -10677,6 +10674,7 @@ void App::tick_direct(double now) {
         }
         flush_direct(now);
         if (!direct_active()) {
+            direct_blocked_ = false; // No remaining phrase should intercept Enter.
             direct_ = false; // the session is over once its last phrase is queued
         }
     }
@@ -11517,9 +11515,9 @@ bool App::tap_paste(const std::vector<int>& keys, Clipboard::Write write) {
             return false;
         }
         if (sending_ && sending_->paste_write == write) {
-            sending_->paste_after = readers->started();
+            sending_->paste_watch.after = readers->started();
         } else if (direct_paste_ && direct_paste_->write == write) {
-            direct_paste_->paste_after = readers->started();
+            direct_paste_->paste_watch.after = readers->started();
         } else {
             return false;
         }
@@ -11534,6 +11532,29 @@ Clipboard* App::clipboard() {
         clipboard_ = make_clipboard();
     }
     return clipboard_.get();
+}
+
+App::PasteResult App::check_paste(Clipboard::Write write, PasteWatch& watch, double since, double now) {
+    // A clipboard manager can finish first. Watch the offer through the whole
+    // quiet interval and restart that interval on each later completion.
+    const auto readers = clipboard()->transfers(write);
+    if (!readers || (watch.after && readers->last_failure > *watch.after)) {
+        return PasteResult::Uncertain;
+    }
+    if (watch.after && readers->last_complete > *watch.after) {
+        watch.after = readers->last_complete;
+        watch.last_read = now;
+    }
+    if (watch.last_read && !readers->writing && now - *watch.last_read >= .1 &&
+        !output_.text_pending()) {
+        return PasteResult::Complete;
+    }
+    // One deadline for the chord, including readers that never finish.
+    if (now - since > 2) {
+        const bool active = watch.after && readers->writing && readers->started() > *watch.after;
+        return watch.last_read || active ? PasteResult::Uncertain : PasteResult::NotTaken;
+    }
+    return PasteResult::Waiting;
 }
 
 bool App::tick_paste(double now) {
@@ -11610,38 +11631,24 @@ bool App::tick_paste(double now) {
         s.paste_at = now;
         return false;
     }
-    default: {
-        // A clipboard manager may finish before the application. Wait for
-        // all observed transfers of this offer, with one deadline from Ctrl+V.
-        const auto readers = clipboard()->transfers(s.paste_write);
-        if (!readers || (s.paste_after && readers->last_failure > *s.paste_after)) {
-            stop_send(true);
-            return true;
-        }
+    default:
         if (output_.failures() != s.failures) {
             return give_up("dictation.send-paste-failed");
         }
-        if (s.paste_after && readers->last_complete > *s.paste_after) {
-            s.paste_after = readers->last_complete;
-            s.paste_stage = 4;
-            s.paste_settled = now;
-        }
-        if (s.paste_stage == 4 && !readers->writing && now - s.paste_settled >= .1 &&
-            !output_.text_pending()) {
+        switch (check_paste(s.paste_write, s.paste_watch, s.paste_at, now)) {
+        case PasteResult::Uncertain:
+            stop_send(true);
+            return true;
+        case PasteResult::NotTaken:
+            return give_up("dictation.send-paste-not-taken");
+        case PasteResult::Complete:
             s.since = now;
             finish_piece(now);
             return true;
-        }
-        if (now - s.paste_at > 2) {
-            if (s.paste_stage == 4 ||
-                (s.paste_after && readers->writing && readers->started() > *s.paste_after)) {
-                stop_send(true);
-                return true;
-            }
-            return give_up("dictation.send-paste-not-taken");
+        case PasteResult::Waiting:
+            return false;
         }
         return false;
-    }
     }
 }
 
@@ -11649,7 +11656,7 @@ void App::stop_send(bool attempted, bool moved) {
     const auto s = std::move(*sending_);
     sending_.reset();
     const auto& piece = s.pieces[s.next];
-    if (piece.kind == SendPiece::Kind::Paste && !s.paste_after) {
+    if (piece.kind == SendPiece::Kind::Paste && !s.paste_watch.after) {
         attempted = false; // Only modifiers went down.
     }
     std::size_t keep = piece.begin, uncertain = attempted ? piece.end : piece.begin;
