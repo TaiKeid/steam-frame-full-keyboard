@@ -2400,6 +2400,11 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
         if (keyboard_.pointer_pressed(pointer) || !keyboard_.down(pointer, *key, now, true, 0)) {
             return false;
         }
+        // Enter stays local while Steam owns the keys. A disabled queue
+        // admits local presses, but it cannot authorize a later retry.
+        if (!output_.enabled()) {
+            return true;
+        }
         // The click that stopped the phrases can also have stopped text
         // queued before them: its rest goes first, and they follow it. Until
         // it can go, as while Steam's page has the keys, they wait with it.

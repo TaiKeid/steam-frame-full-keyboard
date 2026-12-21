@@ -2163,6 +2163,29 @@ void direct_paste_tests() {
                     writes.back() == " Again.",
                 "Enter preserves the first phrase only if V was never attempted");
     }
+    const auto check_dashboard_retry = [&](App& app, Sink& sink, FakeClipboard& clipboard,
+                                           bool before_trigger) {
+        const auto card = app.view().status;
+        const auto keys = sink.keys;
+        require(!card.empty() && clipboard.written.size() == 1, "a paused live paste awaits retry");
+        clipboard.taken = true;
+        app.set_dashboard_focus(true);
+        press(app, "Enter");
+        settle(app);
+        require(app.view().status == card && sink.keys == keys, "dashboard Enter keeps the retry local");
+        app.set_dashboard_focus(false);
+        settle(app);
+        require(app.view().status == card && sink.keys == keys && clipboard.written.size() == 1,
+                "returning to the field cannot replay the pending phrase");
+        press(app, "Enter");
+        wait_until(app, [&] { return sink.keys.size() == 2 * paste.size(); });
+        require(clipboard.written.size() == (before_trigger ? 3u : 2u) &&
+                    (!before_trigger || clipboard.written[0] == clipboard.written[1]) &&
+                    clipboard.written.back() == " Again." &&
+                    std::none_of(sink.keys.begin(), sink.keys.end(),
+                                 [](const auto& key) { return key.first == KEY_ENTER; }),
+                "only a fresh Enter in the field retries exactly the unsent phrases");
+    };
     enum class Dashboard { Same, Temporary, Moved, Replaced };
     for (auto outcome : {Dashboard::Same, Dashboard::Temporary, Dashboard::Moved, Dashboard::Replaced}) {
         Sink sink;
@@ -2191,6 +2214,7 @@ void direct_paste_tests() {
         if (outcome == Dashboard::Moved) {
             require(!app.listening() && sink.keys.empty() && sink.text.empty(),
                     "the phrase stays out of another window after dashboard focus");
+            check_dashboard_retry(app, sink, clipboard, true);
         } else if (outcome == Dashboard::Replaced) {
             require(app.listening() && sink.keys.empty() &&
                         sink.text == std::vector<std::string>{"Hello there."},
@@ -2365,6 +2389,7 @@ void direct_paste_tests() {
         require(!app.view().dictation_capturing &&
                     app.view().status == "The app did not take a pasted phrase. Dictation paused.",
                 "a paste nobody takes pauses listening and says so");
+        check_dashboard_retry(app, sink, clipboard, false);
     }
 }
 
