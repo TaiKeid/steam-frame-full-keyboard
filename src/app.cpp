@@ -10727,6 +10727,11 @@ void App::dictation_event(const Dictation::Event& event, double now) {
                     cancel_send(input.dictation);
                 }
                 dictation_message(tr("dictation.speech-cut-off"), true);
+                if (!reveal_) {
+                    // A queued phrase may have had no space at all. No reveal
+                    // tick will move the caret above the new notice in that case.
+                    follow_cursor();
+                }
             }
         }
         break;

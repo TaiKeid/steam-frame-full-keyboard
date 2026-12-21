@@ -3072,7 +3072,9 @@ PangoLayout* editor_layout(const PanelView& view) {
 } // namespace
 Rect editor_text_area(const PanelView& view) {
     const auto& r = view.dictation->bounds;
-    const double band = view.dictation->candidates ? dictation_notice_height : 0;
+    // The painted band also limits cursor tracking, hit testing and scrolling.
+    const bool covered = view.dictation->candidates || !view.dictation->notice.empty();
+    const double band = covered ? dictation_notice_height : 0;
     return {r.x + editor_padding_x, r.y + editor_padding_y, r.width - 2 * editor_padding_x,
             r.height - 2 * editor_padding_y - band};
 }

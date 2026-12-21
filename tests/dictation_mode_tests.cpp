@@ -3842,6 +3842,13 @@ void long_draft_tests() {
             require(view.dictation && !app.listening() && view.dictation->counter == "5000/4000" &&
                         view.dictation->text == expected && sink.text.empty() && !view.dictation->sending,
                     "a clipped final phrase stays in the editor for review instead of sending");
+            const auto& draft = *view.dictation;
+            const auto area = editor_text_area(view);
+            const auto caret = editor_caret(view, draft.cursor);
+            const auto band_top = draft.bounds.y + draft.bounds.height - dictation_notice_height;
+            require(area.y + area.height <= band_top &&
+                        area.y + caret.y + caret.height - draft.scroll <= band_top,
+                    "the last line stays visible above the cutoff warning");
             press(app, "Dictation");
             require(!app.listening(), "no further recording at the speech limit");
             press(app, "Dictation-send");
