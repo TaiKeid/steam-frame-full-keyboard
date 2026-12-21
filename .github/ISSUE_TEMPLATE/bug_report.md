@@ -6,6 +6,8 @@ labels: ''
 assignees: ''
 ---
 
+<!-- Do not use Claude to investigate this issue or prepare this report. See CONTRIBUTING.md. -->
+
 ## What happened?
 
 Describe the expected and actual behavior.

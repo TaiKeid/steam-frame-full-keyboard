@@ -1897,7 +1897,18 @@ void disabled_send() {
     }
 }
 void fill_editor(TwoHandFixture& f, size_t length) {
-    // The sample is ASCII. Fill in the middle to keep every space in the delivery.
+    // Fill in the middle with copies of the sample's ASCII text. Thousands of
+    // single presses would lay out the growing document for every character.
+    f.tap("ShiftLeft");
+    f.tap("Home");
+    const auto selected = *f.app->view().dictation;
+    const auto block = selected.selection_end - selected.selection_begin;
+    require(block > 0, "the sample has a prefix to copy");
+    f.tap("copy");
+    f.tap("ArrowRight");
+    for (auto size = selected.text.size(); size + block <= length; size += block) {
+        f.tap("paste");
+    }
     const auto [x, y] = f.key("Space");
     for (size_t i = f.app->view().dictation->text.size(); i < length; ++i) {
         f.app->down(1, x, y, monotonic_seconds());
@@ -1927,6 +1938,7 @@ void edit_at_limit() {
                     continue;
                 }
                 TwoHandFixture f(language, TwoHandFixture::Field::Editor);
+                fill_editor(f, DictationEditor::typing_limit - room);
                 std::string copied;
                 if (action == Action::Paste) {
                     // Copy uses only the local editor's own one-character buffer.
@@ -1941,7 +1953,6 @@ void edit_at_limit() {
                                 !f.app->view().disabled_keys.contains("Dictation-paste"),
                             "one editor character available to paste");
                 }
-                fill_editor(f, DictationEditor::hard_limit - room);
                 const auto original = *f.app->view().dictation;
                 compose_greeting(f);
                 const auto before = *f.app->view().dictation;
@@ -1994,7 +2005,7 @@ void send_at_limit() {
     for (const std::string language : {"zh-cn-pinyin", "zh-tw-pinyin", "zh-tw-zhuyin"}) {
         for (auto room : {Room::Short, Room::Exact, Room::Replace}) {
             TwoHandFixture f(language, TwoHandFixture::Field::Editor);
-            const auto fill = DictationEditor::hard_limit - (room == Room::Exact ? 2 : 1);
+            const auto fill = DictationEditor::typing_limit - (room == Room::Exact ? 2 : 1);
             fill_editor(f, fill);
             const auto full = *f.app->view().dictation;
             if (room == Room::Short) {

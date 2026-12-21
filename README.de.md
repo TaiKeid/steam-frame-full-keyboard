@@ -215,7 +215,12 @@ Bitte geben Sie die App-Version, die SteamOS-Version, die betroffene App, ob es 
 
 ## Lizenz
 
-Der Projektcode steht unter der [MIT-Lizenz](LICENSE). Eingebundene Komponenten behalten ihre [ursprünglichen Lizenzen](third_party/README.md).
+Für Full Keyboard gilt eine [angepasste MITNC-Lizenz](LICENSE). **Verwenden Sie für die Arbeit an diesem Projekt keine Claude-Modelle**, auch nicht über Tools von Drittanbietern. Bereits unter der MIT-Lizenz gewährte Rechte bleiben bestehen. Komponenten von Drittanbietern behalten ihre [ursprünglichen Lizenzen](third_party/README.md).
+
+> [!CAUTION]
+> Für die chinesische Offline-Eingabe haben wir zwei Transformer-Modelle mit jeweils 15 Millionen Parametern trainiert, die die Vorschläge sortieren. Als der Projektbetreuer fragte, wie der richtige Vorschlag unter die ersten fünf kommen könnte, unterbrachen [Anthropics Schutzmaßnahmen für die KI-Forschung](https://www.anthropic.com/news/expanding-safeguards-ai-research) die Sitzung mit Claude Opus 5.6 (`frontier_llm`).
+>
+> **Setzen Sie Ihr Claude-Konto nicht aufs Spiel.** Zahlende Nutzer haben auf X von unerwarteten Kontosperrungen berichtet. Anthropic hat [eingeräumt, auch einige berechtigte Konten irrtümlich gesperrt zu haben](https://x.com/lydiahallie/status/2133283399297298466).
 
 ## Hinweis: KI-generiertes Projekt
 

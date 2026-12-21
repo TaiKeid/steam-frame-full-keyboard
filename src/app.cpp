@@ -8442,11 +8442,7 @@ void App::type_swipe_tap(SwipeTap& track) {
 }
 bool App::EditorOutput::fits(const std::string& text, std::size_t freed) const {
     const auto length = static_cast<std::size_t>(g_utf8_strlen(text.c_str(), -1));
-    // New text replaces a selection, so that room counts as free too.
-    const auto [start, end] = editor_.selection();
-    freed += static_cast<std::size_t>(
-        g_utf8_strlen(editor_.text().c_str() + start, static_cast<gssize>(end - start)));
-    return editor_.length() + length <= DictationEditor::hard_limit + freed;
+    return length <= editor_.typing_room() + freed;
 }
 void App::text_refused() {
     if (field_typing()) {
@@ -9623,14 +9619,14 @@ void App::set_dictation_view(PanelView& view) const {
     }
     if (sending_) {
         editor.sending = true;
-        // Digits as they are, without grouping, as the counter's own N/900.
+        // Digits as they are, without grouping, as in the editor counter.
         editor.counter = tr("dictation.counter-sending", {{"done", std::to_string(sending_->done)},
                                                           {"total", std::to_string(sending_->total)}});
     } else {
-        editor.counter =
-            std::to_string(editor_.length()) + "/" + std::to_string(DictationEditor::dictation_limit);
+        const auto count = editor_.length();
+        editor.counter = std::to_string(count) + "/" + std::to_string(DictationEditor::typing_limit);
         editor.where = recognition_place();
-        editor.at_limit = !editor_.can_dictate();
+        editor.at_limit = count >= DictationEditor::typing_limit;
     }
     view.dictation = std::move(editor);
 }
@@ -9837,7 +9833,9 @@ bool App::dictation_down(unsigned pointer, const Key& key, double x, double y, d
         follow_cursor();
         stop_local_repeat(editor_repeat_);
         editor_repeat_ = EditorRepeat{pointer, EditorCommand::None, text, now + .5};
-    } else if (text.empty() && keymap_->composing() && after_swipe) {
+    } else if (!text.empty()) {
+        text_refused();
+    } else if (keymap_->composing() && after_swipe) {
         // A dead key types nothing yet: its letter still follows the swiped
         // word, as on the keyboard (press_key).
         swipe_space_ = SwipeSpace::Swiped;
@@ -9948,6 +9946,8 @@ void App::dictation_key_up(const Key& key, OutputFocus destination) {
         if (key.action == "cut" ? editor_.cut() : editor_.paste()) {
             editor_goal_x_.reset();
             follow_cursor();
+        } else if (key.action == "paste" && !editor_.typing_room()) {
+            text_refused();
         }
     }
     dirty = true;
@@ -10704,13 +10704,19 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         const auto start = editor_.selection().first;
         discard_swipe();                 // Its alternatives count back from a cursor that moves.
         swipe_space_ = SwipeSpace::None; // what comes next follows the phrase
-        if (editor_.insert_phrase(hint_case(event.text, pending.mapped().turkic), spaced)) {
+        bool clipped = false;
+        if (editor_.insert_phrase(hint_case(event.text, pending.mapped().turkic), spaced, &clipped)) {
             reveal_ = Reveal{start, editor_.cursor(), start, now, spaced};
             editor_goal_x_.reset();
             dirty = true;
         }
-        if (!editor_.can_dictate() && capturing_) {
-            pause_capture(); // Dictation stops at 900; the counter turns amber.
+        if (!editor_.can_dictate()) {
+            pause_capture();
+            if (clipped) {
+                // A Send already waiting for recognition must not submit a cut-off draft.
+                send_wait_since_.reset();
+                dictation_message(tr("dictation.speech-cut-off"), true);
+            }
         }
         break;
     }
@@ -11163,7 +11169,9 @@ bool App::tick_dictation(double now) {
     // One more word every 20 ms; Japanese and Chinese, without spaces, one
     // more character every 10 ms, about as fast. After a slow frame the
     // missed ones appear at once.
+    bool advanced = false;
     while (reveal_ && now >= reveal_->next) {
+        advanced = true;
         const auto& text = editor_.text();
         auto& shown = reveal_->shown;
         if (reveal_->spaced) {
@@ -11180,6 +11188,9 @@ bool App::tick_dictation(double now) {
         if (shown >= reveal_->end) {
             reveal_.reset();
         }
+    }
+    if (advanced) {
+        // One layout for this tick, even when several words caught up at once.
         follow_cursor();
         dirty = true;
     }
@@ -11605,7 +11616,9 @@ void App::run_editor_command(EditorCommand command, bool extend) {
         editor_.erase_forward();
         break;
     case EditorCommand::Newline:
-        editor_.type("\n");
+        if (!editor_.type("\n")) {
+            text_refused();
+        }
         break;
     case EditorCommand::Left:
         step(-1);

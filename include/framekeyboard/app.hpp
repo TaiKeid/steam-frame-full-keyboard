@@ -1760,13 +1760,21 @@ class App {
         }
         bool replaces_text() override { return true; }
         bool replace_text(std::size_t delete_before, const std::string& text) override {
-            if (!fits(text, delete_before)) {
+            if (editor_.has_selection() || !fits(text, delete_before)) {
                 return false;
             }
-            while (delete_before-- > 0) {
-                editor_.backspace();
+            // Keep the old word selected until its replacement is inserted.
+            // Deleting it first would lose the space for a correction above 4,000.
+            const auto end = editor_.cursor();
+            for (std::size_t i = 0; i < delete_before; ++i) {
+                if (!editor_.cursor()) {
+                    editor_.set_cursor(end);
+                    return false;
+                }
+                editor_.left();
             }
-            return text.empty() || editor_.type(text); // nothing to type: a deletion
+            editor_.select_to(end);
+            return text.empty() ? !delete_before || editor_.backspace() : editor_.type(text);
         }
         bool taps_then_text(int, std::size_t, const std::string&) override { return false; }
 

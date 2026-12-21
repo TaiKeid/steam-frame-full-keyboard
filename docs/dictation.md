@@ -73,7 +73,7 @@ The mic key is the tall key at the bottom of the side column, below Cut, Copy an
 - **Order:** resuming while a phrase is still pending queues the new audio, and phrases are inserted in order.
 - **Late text:** a phrase is inserted at the cursor as it is when its text arrives, even if the cursor moved or the text changed meanwhile.
 - **Waiting:** if a phrase takes longer than about 1 s, a band over the editor's foot says it is waiting for recognition.
-- **Automatic stop:** after 60 s without speech, when the editor reaches 900 characters, or when capture or recognition fails (see [errors](#errors)).
+- **Automatic stop.** Listening stops after 60 seconds of silence, when the editor reaches 5,000 characters or when capture or recognition fails. A minute of continuous speech can span several phrases in the same draft.
 
 ### Script prompts
 
@@ -107,10 +107,10 @@ Short conversational sentences are used rather than descriptions such as 以下�
   - Send always sends the whole text, whatever is selected.
 - **Cut, Copy and Paste:** these keys use a buffer of the editor's own, kept in memory and never logged. They never touch the system clipboard, so Paste only inserts what was copied or cut in the editor, and that text does not reach other applications. Copy and Cut need a selection, Paste needs something copied, and all three wait while the editor is locked. The buffer lasts until the keyboard exits.
 - **Scrolling:** the thumbstick scrolls the editor a line a step while the laser points at it. With the dashboard open, the overlay requests SteamVR's scroll events; in passthrough, the stick is read directly, as for the emoji grid. Pressing on the text and dragging scrolls it like a touch screen; a press released where it began places the cursor. Scrolling works while listening too. The view follows the cursor as text is inserted.
-- **Counter:** a character counter in the toolbar row shows, for example, `412/900`, turning amber at 900. Characters are counted as Unicode code points, not bytes.
-  - Dictation cannot start or continue at 900 characters or more.
-  - A phrase still pending when 900 is reached is inserted, up to the hard cap.
-  - Manual typing is allowed up to 1000 characters; the counter may then show `1000/900`.
+- **Counter.** The toolbar counts Unicode code points, including spaces and line breaks. The counter turns amber at `4000/4000`.
+  - Typing, swiping and pasting can grow the draft to 4,000 characters. Above that, you can still delete text or replace a selection with an equal or shorter correction.
+  - Speech can fill another 1,000 characters. Listening stops at `5000/4000`. Shorten the draft to resume dictating.
+  - If a phrase exceeds the remaining space, the editor keeps only the part that fits and warns you. If **Send** was waiting for that result, review the draft and press **Send** again.
 - **Undo last phrase:** removes the most recently inserted phrase. Repeated presses remove earlier phrases. A phrase whose text was edited since is no longer undoable; edits before it only move it.
 - **Composers:** Japanese, Chinese and Korean composers commit into the editor instead of the application, with the same keys as on the normal keyboard.
   - The reading being composed shows in the editor at the cursor rather than in a reading line, underlined as in a text field, with the segment being converted underlined more strongly. A reading started over a selection replaces it at once, as on a PC.
@@ -134,7 +134,7 @@ Esc in dictation mode is local and never reaches the application.
 - **Send** types the editor text into the focused application, clears the editor and returns to the normal keyboard. It never presses Enter, so the text waits in the application until you submit it. It is disabled while the editor is empty.
 - Press and release **Send** on the same enabled key. Sliding onto it from another key or tapping it while disabled leaves the draft in the editor. Moving the panel or switching pointers while holding **Send** cancels that press.
 - If you release **Send** while the other hand holds a letter, tone, pull or candidate, or while a choice is still loading, finish the gesture and review the text before pressing **Send** again.
-- If the conversion would take the draft over 1,000 characters, **Send** leaves it open. Shorten the draft or replace selected text, then press **Send** again.
+- If a pending conversion would exceed the typing limit, **Send** leaves the draft open. Shorten the draft or cancel the reading, then press **Send** again. You can send a completed draft of up to 5,000 characters.
 - **Enter** in the editor only adds a line break.
 - **Line breaks:**
   - Line breaks and spaces at the start and end are dropped.
@@ -143,19 +143,19 @@ Esc in dictation mode is local and never reaches the application.
 - **Delivery:**
   - Text is cut into commits of at most 32 code points through the output queue. Each line break is a native key entry. Each piece goes out once the previous one is delivered, so a failure knows exactly what arrived.
   - Plain text to local applications goes one acknowledged character at a time. Whole commits are unusable there: Gamescope's temporary keymap leaks into the text, and words are lost or reordered even with the Frame idle.
-  - The **Send** setting sets the pace: 20 ms between characters (the default, about 19 s for 900 characters), 10 ms, faster but more likely to swap characters, or 30 or 40 ms, slower but steadier when the Frame is busy. Each character also waits for the previous one to be acknowledged, about one frame. Under heavy load, 20 ms can occasionally swap neighboring characters. Other typing keeps 20 ms.
-  - **Paste,** the fourth choice of the **Send** setting: Send writes the text to the clipboard, line breaks included, presses Ctrl+V, or a terminal's own paste key such as Ctrl+Shift+V, and waits until the application takes the text. A terminal with no paste key, such as xterm, is typed into instead, and so is a streaming client such as Moonlight, whose PC types a paste itself.
+  - **Send** defaults to 20 ms between characters. At that pace a 4,000-character draft takes about 80 seconds or longer to type into a local application. Each character also waits for the previous one to be acknowledged. The 10 ms setting is faster but more prone to reordering. Try 30 or 40 ms if characters arrive out of order when the Frame is busy. Other typing keeps 20 ms.
+  - **Paste** can deliver long drafts in one go. Send writes the text to the clipboard, including line breaks, presses Ctrl+V or the terminal's own paste key and waits for the application to take the text. A terminal with no paste key, such as xterm, still receives typed text. So does a streaming client such as Moonlight, whose PC types a paste itself.
     - The keyboard owns the clipboard on every X display, since Steam uses `:0` and the applications it starts use `:1`, and Gamescope does not copy one to the other. It also sets the clipboard of SteamOS's Desktop, which keeps its own; while the Desktop has the keys, Ctrl+V is pressed only once that clipboard holds the text, and otherwise the text stays in the editor. It answers requests for its own text and never asks for anyone else's. The text stays there until something else is copied or the keyboard exits.
     - Gamescope fetches a new clipboard at once, so Send waits 150 ms before Ctrl+V; it finishes 100 ms after the application's request, so the text is inserted before later keys.
     - If no application asks for the text within 2 s, the text stays in the editor. An interruption after Ctrl+V marks the whole text as possibly arrived.
     - Steam's own fields reached through native keyboard replacement, and games Steam streams from a PC with Streaming support, keep the direct path, which already inserts text at once; the clipboard cannot reach them. A stream's PC gets the text as text: a Windows PC types it, a Linux PC ignores it ([streamed games](streamed-games.md#through-steams-own-streaming-streaming-support)).
-    - Applications that paste with another shortcut, such as terminals, do not take it.
+    - If the application expects a different shortcut, switch **Send** back to typing.
   - Sending waits until no key is held, so a held modifier cannot turn letters into shortcuts.
   - The editor is locked and shows progress while sending: delivered text leaves the editor as it goes, the rest is dimmed without a caret, and the counter shows `Sending 120/412`. Esc stops sending.
 - **Failure:** if delivery fails or is interrupted (Esc, hiding the panel, losing or changing the target, or no answer for 5 s), the unsent remainder stays in the editor and the mode stays open. Send continues from there. The message saying so shows on the card above the keyboard, not in the toolbar row, so it is seen from the window being typed into.
   - Text the target acknowledged leaves the editor.
   - A commit that timed out may have arrived anyway, so the editor underlines the text that may have arrived in amber: the one character that timed out when text went one character at a time, or the whole commit otherwise. Editing the marked text removes the mark.
-- **Send while capturing** stops capture and waits for pending phrases. Each phrase keeps its recording-time limit even if Settings changes (35 s on device, 15 s with a server, 45 s with a usable local fallback). The wait restarts when the next phrase reaches the front of the queue. Esc cancels the wait.
+- **Send while capturing** stops capture and waits for pending phrases. Each phrase keeps its recording-time limit even if Settings changes (35 s on device, 15 s with a server, 45 s with a usable local fallback). The wait restarts when the next phrase reaches the front of the queue. Esc or a cut-off phrase cancels the wait and keeps the draft open.
 - **Target:** Send types into the window that has keyboard focus when it is pressed. If focus moves while you hold Send or while the press waits for conversion, releasing it keeps the draft in the editor. If another window takes focus once sending has started, by a click or because closing the dashboard moved the focus, Send stops there, and the rest stays in the editor, marked in amber where it may have arrived; Send again types it wherever focus is then. Inside SteamOS's Desktop, switching windows also stops Send, even when both windows belong to the same application. A focus change during Paste stops any remaining paste keystrokes.
 
 ## Type as I speak

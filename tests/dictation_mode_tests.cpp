@@ -371,6 +371,9 @@ if scenario == "liveshift":
     replies = ["I have 25 dollars and fifty cents."]
 if scenario == "verylong":
     replies = [" ".join("word%d" % i for i in range(60))]
+if scenario in ("full-draft", "cut-draft"):
+    # Each phrase adds 500 code points including its joining space.
+    replies = ["a" * 500] + ["b" * 499] * 8 + ["c" * (500 if scenario == "cut-draft" else 499)]
 phrase = 0
 metadata = {}
 def send(**m):
@@ -1231,7 +1234,7 @@ void language_tests() {
         settle(app);
         // Fill up to one free character without changing the fake helper's
         // phrase. Its undo record must survive the refused conversion.
-        const std::string padding(DictationEditor::hard_limit - 1 - editor_text(app).size(), ' ');
+        const std::string padding(DictationEditor::typing_limit - 1 - editor_text(app).size(), ' ');
         const auto [x, y] = key_center(app, "Space");
         for (size_t i = 0; i < padding.size(); ++i) {
             app.down(0, x, y, clock);
@@ -3408,7 +3411,7 @@ void fallback_tests() {
     require(configures(directory.path).find(R"("fallback": true)") != std::string::npos &&
                 configures(directory.path).find(R"("server": "127.0.0.1")") != std::string::npos,
             "the helper gets the server and the model for its fallback");
-    require(app.view().dictation->where == Icon::Headset && app.view().dictation->counter == "12/900",
+    require(app.view().dictation->where == Icon::Headset && app.view().dictation->counter == "12/4000",
             "a phrase from the fallback shows the headset by the counter");
     open_settings(app);
     click(app, "dictation-fallback");
@@ -3790,6 +3793,57 @@ void mixed_send_limit_test() {
 
 // Send pressed while listening waits for the last phrase, then starts in
 // the tick that phrase arrives, while it is still appearing word by word.
+void long_draft_tests() {
+    for (const bool clipped : {false, true}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")");
+        use_fake_helper(options, directory.path, clipped ? "cut-draft" : "full-draft");
+        Sink sink;
+        App app(options, sink);
+        for (int count = 500; count <= 4500; count += 500) {
+            press(app, "Dictation");
+            require(app.listening(), "speech can resume past the typing limit");
+            press(app, "Dictation");
+            wait_until(app, [&] { return editor_text(app).size() == static_cast<std::size_t>(count); });
+            const auto draft = *app.view().dictation;
+            require(draft.counter == std::to_string(count) + "/4000" &&
+                        draft.at_limit == (count >= 4000),
+                    "the counter turns amber at the typing limit and keeps counting speech");
+            if (count == 4000 || count == 4500) {
+                press(app, "KeyD");
+                require(editor_text(app) == draft.text, "a typed letter cannot use the speech reserve");
+            }
+        }
+        const auto expected = editor_text(app) + " " + std::string(499, 'c');
+        press(app, "Dictation");
+        press(app, "Dictation-send");
+        if (clipped) {
+            wait_until(app,
+                       [&] { return app.view().dictation->notice.starts_with("Speech was cut off"); });
+            settle(app);
+            require(!app.listening() && app.view().dictation->counter == "5000/4000" &&
+                        editor_text(app) == expected && sink.text.empty(),
+                    "a clipped final phrase stays in the editor for review instead of sending");
+            press(app, "Dictation");
+            require(!app.listening(), "no further recording at the speech limit");
+            press(app, "Dictation-send");
+        }
+        for (int i = 0; i < 1000 && app.dictation_open(); ++i) {
+            app.tick(clock += .02);
+        }
+        std::string sent;
+        for (const auto& piece : sink.text) {
+            sent += piece;
+        }
+        require(!app.dictation_open() && sent == expected, "Send delivers all 5000 characters once");
+    }
+}
+
 // Sending erases delivered text, so the reveal must end first.
 void send_during_reveal_tests() {
     for (const bool paste : {true, false}) {
@@ -5715,6 +5769,7 @@ int main(int argc, char** argv) {
         hosted_start_during_download_tests();
         hosted_start_modal_tests();
         test_race_tests();
+        long_draft_tests();
         send_during_reveal_tests();
         direct_esc_tests();
         direct_to_editor_tests();

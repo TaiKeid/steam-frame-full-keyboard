@@ -105,6 +105,7 @@
         "dictation.server.outside-network":
             "Outside your local network: speech would cross the internet unencrypted.",
         "dictation.server.title": "Server address",
+        "dictation.speech-cut-off": "Speech was cut off at the editor limit. Review the draft before sending.",
         "dictation.stayed-open": "The keyboard stayed open because dictation is active.",
         "dictation.stopped": "Dictation stopped.",
         "dictation.stopped-asleep": "Listening stopped: the headset was asleep.",

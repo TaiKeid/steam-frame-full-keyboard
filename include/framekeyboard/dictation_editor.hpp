@@ -16,14 +16,16 @@ namespace framekeyboard {
 // count Unicode code points, as the counter shows them.
 class DictationEditor {
   public:
-    static constexpr std::size_t dictation_limit = 900; // dictation stops here
-    static constexpr std::size_t hard_limit = 1000;     // typing and pending phrases stop here
+    static constexpr std::size_t typing_limit = 4000; // ordinary edits and the counter's denominator
+    static constexpr std::size_t hard_limit = 5000;   // recognition can use the extra space
 
     const std::string& text() const { return text_; }
     std::size_t cursor() const { return cursor_; }
     std::size_t length() const; // code points
     bool empty() const { return text_.empty(); }
-    bool can_dictate() const { return length() < dictation_limit; }
+    bool can_dictate() const { return length() < hard_limit; }
+    // A selection can be corrected without growing a draft already over the typing limit.
+    std::size_t typing_room() const;
 
     // The selection runs between its anchor and the cursor, which stays its
     // moving end. Typing, erasing and phrases replace it; moving the cursor
@@ -39,7 +41,7 @@ class DictationEditor {
     bool paste();
     bool can_paste() const { return !copied_.empty(); }
 
-    // Typed text at the cursor, cut at the hard limit. Tabs and other control
+    // Typed text at the cursor, cut to typing_room(). Tabs and other control
     // characters except line breaks are dropped. False when nothing changed.
     bool type(const std::string& text);
     bool backspace();
@@ -59,7 +61,7 @@ class DictationEditor {
     // A recognized phrase at the cursor, joined to its neighbours: a space at
     // either edge where needed in space-separated languages, and no final
     // period when text follows. Cut at the hard limit. False when nothing fit.
-    bool insert_phrase(const std::string& phrase, bool spaced_language);
+    bool insert_phrase(const std::string& phrase, bool spaced_language, bool* clipped = nullptr);
     // Removes the most recent phrase whose text is unchanged since it was
     // inserted; repeated calls remove earlier ones. False when none is left.
     bool undo_phrase();

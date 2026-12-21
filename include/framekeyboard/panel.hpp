@@ -197,9 +197,9 @@ struct DictationView {
     std::string text;        // Never logged.
     std::size_t cursor{};    // Byte offset into `text`.
     double scroll{};         // Content pixels scrolled out above the frame.
-    std::string counter;     // For example "412/900".
+    std::string counter;     // Speech can take the count as high as "5000/4000".
     Icon where{Icon::None};  // Where speech is recognized, shown left of the counter.
-    bool at_limit{};         // Dictation cannot continue; the counter turns amber.
+    bool at_limit{};         // The typing limit turns the counter amber.
     bool sending{};          // Locked: dimmed text and no caret.
     std::size_t uncertain{}; // Leading bytes that may already have reached the target.
     bool capturing{};        // Read-only: dimmed text, caret kept.

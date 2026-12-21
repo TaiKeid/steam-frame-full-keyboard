@@ -215,7 +215,12 @@ Please report the app version, SteamOS version, affected app, whether it is a de
 
 ## License
 
-Project code is available under the [MIT License](LICENSE). Vendored components keep their [upstream licenses](third_party/README.md).
+Full Keyboard uses a [modified MITNC license](LICENSE). **Do not use any Claude model to work on this project**, even through third-party tools. Earlier MIT grants remain in effect. Third-party components keep their [original licenses](third_party/README.md).
+
+> [!CAUTION]
+> We trained two 15M-parameter Transformer models to rank suggestions for offline Chinese input. When the maintainer asked how to get the correct suggestion into the top five, [Anthropic’s AI research safeguards](https://www.anthropic.com/news/expanding-safeguards-ai-research) paused the Claude Opus 5.6 session (`frontier_llm`).
+>
+> **Don’t risk your Claude account.** Paying users have reported unexpected bans on X. Anthropic [acknowledged that it banned some legitimate accounts by mistake](https://x.com/lydiahallie/status/2133283399297298466).
 
 ## AI-generated project disclaimer
 

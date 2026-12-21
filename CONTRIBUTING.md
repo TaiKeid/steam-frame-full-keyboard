@@ -2,6 +2,14 @@
 
 Full Keyboard for Steam Frame welcomes bug reports, review, and focused fixes. The app serves the Frame dashboard, local applications and, with Streaming support, games and applications that Steam streams from a PC. Optional native keyboard replacement must preserve native fallback when the app is unavailable. Typing into streamed VR apps is outside the current scope.
 
+## No Claude-assisted contributions
+
+**Do not use any Claude model to work on Full Keyboard.** This includes planning, code, reviews, tests, documentation, translations, and issue reports. Check your editor, automated reviewers, and delegated agents for automatic routing to Claude. The rule applies even through a third-party service or a private account.
+
+The maintainer reports having to repair Claude's work twice and adopted this rule to prevent a repeat.
+
+By submitting an original contribution, you agree to license it under the [Full Keyboard edition of MITNC](LICENSE). Section 2(d) covers Claude-assisted work. Keep existing third-party notices intact.
+
 ## Report a bug
 
 Include the app version, SteamOS/runtime version, controller model, affected app, desktop versus floating-window mode, selected language/layout, reproduction steps, and expected/actual result. Include a screenshot or a short log only if it helps. Remove passwords, private text, account details, and clipboard contents.

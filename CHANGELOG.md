@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### License
+
+- Full Keyboard now uses a [modified MITNC license](LICENSE) that prohibits Claude-assisted project work. Earlier MIT grants and separate third-party licenses remain in effect.
+
+### Longer dictation drafts
+
+- You can type up to 4,000 characters in the [dictation editor](docs/dictation.md#editor) and dictate up to 5,000. If the last phrase doesn't fit, the keyboard warns you and pauses any pending **Send** so you can review the draft.
+- Long drafts scroll and update more efficiently while words appear.
+
 ### Offline dictation
 
 - Full Keyboard now chooses the speech model from your [keyboard language and writing system](docs/dictation.md#languages). Cohere Transcribe 2.0 Nano handles 14 languages, including Japanese and Simplified Chinese. Whisper small handles the rest, including Traditional Chinese on Pinyin, Zhuyin, Cangjie and Quick keyboards.

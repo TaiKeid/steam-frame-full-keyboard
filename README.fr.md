@@ -215,7 +215,12 @@ Indiquez la version de l'appli, la version de SteamOS, l'appli concernée, s'il 
 
 ## Licence
 
-Le code du projet est disponible sous la [licence MIT](LICENSE). Les composants intégrés gardent leurs [licences d’origine](third_party/README.md).
+Full Keyboard est distribué sous une [licence MITNC modifiée](LICENSE). **N’utilisez aucun modèle Claude pour travailler sur ce projet**, même par l’intermédiaire d’outils tiers. Les droits déjà accordés sous licence MIT restent en vigueur. Les composants tiers conservent leurs [licences d’origine](third_party/README.md).
+
+> [!CAUTION]
+> Nous avons entraîné deux modèles Transformer de 15 millions de paramètres chacun pour classer les suggestions de saisie du chinois hors ligne. Lorsque le responsable du projet a demandé comment faire apparaître la bonne suggestion parmi les cinq premières, [les mesures de protection d’Anthropic pour la recherche en IA](https://www.anthropic.com/news/expanding-safeguards-ai-research) ont mis en pause la session Claude Opus 5.6 (`frontier_llm`).
+>
+> **Ne risquez pas de perdre votre compte Claude.** Des abonnés payants ont signalé sur X des bannissements inattendus. Anthropic [a reconnu avoir banni par erreur des comptes légitimes](https://x.com/lydiahallie/status/2133283399297298466).
 
 ## Avertissement : projet généré par IA
 

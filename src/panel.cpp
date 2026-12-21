@@ -3028,12 +3028,10 @@ Rect panel_rect(const PanelView& view, Rect r) {
 namespace {
 constexpr double editor_font_size = 19;
 constexpr double editor_padding_x = 14, editor_padding_y = 7;
-// One Pango layout of the editor text, built the same way for painting and
-// for App's cursor movement, so both agree on every line break.
+// Share shaping and wrapping between cursor movement, scrolling and painting.
+// Callers get a reference to a read-only layout. Each thread retains just the
+// latest one, since the VR loop and shell previews can render concurrently.
 PangoLayout* editor_layout(const PanelView& view) {
-    // Measuring needs a context but no pixels: one tiny surface per thread.
-    // Shell previews lay out the editor on a worker thread while the VR
-    // thread does, and a Cairo context must not be shared between them.
     struct Measuring {
         cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
         cairo_t* context = [this] {
@@ -3041,23 +3039,34 @@ PangoLayout* editor_layout(const PanelView& view) {
             grey_text(created);
             return created;
         }();
+        PangoLayout* layout{};
+        std::string family;
         ~Measuring() {
+            g_clear_object(&layout);
             cairo_destroy(context);
             cairo_surface_destroy(surface);
         }
     };
     thread_local Measuring measuring;
+    const auto& text = view.dictation->text;
+    const auto& family = view.language->font;
+    const int width = static_cast<int>(std::max(1.0, editor_text_area(view).width) * PANGO_SCALE);
+    if (measuring.layout && measuring.family == family &&
+        pango_layout_get_width(measuring.layout) == width &&
+        text == pango_layout_get_text(measuring.layout)) {
+        return static_cast<PangoLayout*>(g_object_ref(measuring.layout));
+    }
     auto* layout = pango_cairo_create_layout(measuring.context);
     auto* font = pango_font_description_new();
-    pango_font_description_set_family(font, view.language->font.c_str());
+    pango_font_description_set_family(font, family.c_str());
     pango_font_description_set_absolute_size(font, editor_font_size * PANGO_SCALE);
     pango_layout_set_font_description(layout, font);
     pango_font_description_free(font);
-    const auto area = editor_text_area(view);
-    pango_layout_set_width(layout, static_cast<int>(std::max(1.0, area.width) * PANGO_SCALE));
+    pango_layout_set_width(layout, width);
     pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
-    const auto& text = view.dictation->text;
     pango_layout_set_text(layout, text.c_str(), static_cast<int>(text.size()));
+    measuring.family = family;
+    g_set_object(&measuring.layout, layout);
     return layout;
 }
 } // namespace
@@ -3144,24 +3153,10 @@ std::pair<std::size_t, std::size_t> editor_line(const PanelView& view, std::size
     return {start, end};
 }
 double editor_content_height(const PanelView& view) {
-    // App asks for this every frame while a laser is on the editor, and laying
-    // out the whole text is the costly part. Keep each thread's last answer
-    // until the text, its width or its font changes.
-    struct Measured {
-        std::string font, text;
-        double width{-1}, height{};
-    };
-    thread_local Measured last;
-    const double area_width = editor_text_area(view).width;
-    const auto& text = view.dictation->text;
-    if (area_width == last.width && text == last.text && view.language->font == last.font) {
-        return last.height;
-    }
     auto* layout = editor_layout(view);
-    int width = 0, height = 0;
-    pango_layout_get_pixel_size(layout, &width, &height);
+    int height = 0;
+    pango_layout_get_pixel_size(layout, nullptr, &height);
     g_object_unref(layout);
-    last = {view.language->font, text, area_width, static_cast<double>(height)};
     return height;
 }
 bool compact_toolbar(const PanelView& view) {

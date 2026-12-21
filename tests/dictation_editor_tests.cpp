@@ -89,10 +89,10 @@ void selection() {
     require(editor.paste() && editor.text() == "there", "the copied text outlives the editor's text");
 
     editor.clear();
-    editor.type(std::string(DictationEditor::hard_limit, 'a'));
+    editor.type(std::string(DictationEditor::typing_limit, 'a'));
     editor.set_cursor(0);
     editor.select_to(3);
-    require(editor.type("bcd") && editor.length() == DictationEditor::hard_limit &&
+    require(editor.type("bcd") && editor.length() == DictationEditor::typing_limit &&
                 editor.text().starts_with("bcda"),
             "the selection's room is free for what replaces it");
 
@@ -114,19 +114,37 @@ void selection() {
 
 void limits() {
     DictationEditor editor;
-    editor.type(std::string(899, 'a'));
-    require(editor.can_dictate(), "dictation continues below 900");
-    editor.type("é");
-    require(!editor.can_dictate() && editor.length() == 900, "dictation stops at 900");
-    editor.type(std::string(150, 'b'));
-    require(editor.length() == DictationEditor::hard_limit, "typing stops at the hard limit");
-    require(!editor.type("c") && !editor.insert_phrase("more", true),
-            "nothing fits past the hard limit");
+    editor.type("中文");
+    editor.select_to(0);
+    require(editor.copy(), "copy two multibyte characters");
     editor.clear();
-    editor.type(std::string(995, 'a'));
-    require(editor.insert_phrase("abcdefgh", true) && editor.length() == 1000 &&
-                editor.text().ends_with(" abcd"),
-            "a phrase is cut at the hard limit, after its joining space");
+    editor.type(std::string(3999, 'a'));
+    require(editor.typing_room() == 1 && editor.paste() && editor.text().ends_with("中"),
+            "a paste fills the last code point without splitting UTF-8");
+    require(editor.length() == 4000 && editor.can_dictate() && !editor.type("x") && !editor.paste(),
+            "typing stops at 4000 but speech can continue");
+    bool clipped = false;
+    require(editor.insert_phrase(std::string(499, 'b'), true, &clipped) && !clipped &&
+                editor.length() == 4500 && editor.can_dictate() && editor.typing_room() == 0,
+            "speech can use the extra space, including the joining space");
+    editor.left();
+    editor.select_to(editor.text().size());
+    require(editor.type("猫") && editor.length() == 4500 && !editor.type("x"),
+            "a correction can replace a character above the typing limit without growing the draft");
+    require(editor.insert_phrase(std::string(499, 'c'), true, &clipped) && !clipped &&
+                editor.length() == 5000 && !editor.can_dictate(),
+            "an exact fit stops dictation without reporting lost speech");
+    require(!editor.insert_phrase("more", true, &clipped) && clipped && editor.length() == 5000,
+            "a later result cannot exceed the hard cutoff");
+    require(editor.undo_phrase() && editor.length() == 4500 && editor.can_dictate(),
+            "undo frees the last phrase and reopens dictation");
+    editor.clear();
+    editor.insert_phrase(std::string(4995, 'a'), false);
+    require(editor.insert_phrase("é中文字🙂", true, &clipped) && clipped && editor.length() == 5000 &&
+                editor.text().ends_with(" é中文字"),
+            "the hard cutoff counts the joining space and complete code points");
+    require(editor.undo_phrase() && editor.length() == 4995,
+            "undo removes exactly the inserted part of a clipped phrase");
 }
 
 void joining() {

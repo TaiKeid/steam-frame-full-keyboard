@@ -217,7 +217,12 @@ Full Keyboard は**ヘッドセット上での利用**のために作られて�
 
 ## ライセンス
 
-プロジェクトのコードは [MIT License](LICENSE) で公開しています。同梱のコンポーネントは、それぞれの[上流のライセンス](third_party/README.md)に従います。
+Full Keyboard には [MITNC ライセンスの修正版](LICENSE) が適用されます。**このプロジェクトの作業には、どの Claude モデルも使用しないでください。** サードパーティ製ツールを介した利用も禁止です。MIT ライセンスの下ですでに付与された権利は引き続き有効です。サードパーティ製のコンポーネントには、それぞれの[元のライセンス](third_party/README.md)が適用されます。
+
+> [!CAUTION]
+> 中国語のオフライン入力で変換候補の順位を決めるために、パラメータ数がそれぞれ1,500万の Transformer モデルを2つ独自に学習させました。開発者が正しい候補を上位5件に入れる方法を尋ねたところ、[Anthropic の AI 研究に関する安全対策](https://www.anthropic.com/news/expanding-safeguards-ai-research)が作動し、Claude Opus 5.6 のセッションが一時停止しました（`frontier_llm`）。
+>
+> **Claude のアカウントを失うリスクを冒さないでください。** 有料ユーザーが突然アカウントを停止されたと X で報告しています。Anthropic も[正規のアカウントを一部誤って停止したことを認めています](https://x.com/lydiahallie/status/2133283399297298466)。
 
 ## AI 生成プロジェクトについて
 

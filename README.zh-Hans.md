@@ -215,7 +215,12 @@ Full Keyboard 专为 **设备端体验** 而设计：Frame 仪表板、Steam 自
 
 ## 许可证
 
-项目代码以 [MIT 许可证](LICENSE) 提供。内含的第三方组件保留其[上游许可证](third_party/README.md)。
+Full Keyboard 采用[经修改的 MITNC 许可证](LICENSE)。**禁止使用任何 Claude 模型参与本项目的工作**，包括通过第三方工具间接使用。此前根据 MIT 许可证授予的权利仍然有效。第三方组件保留各自的[原始许可证](third_party/README.md)。
+
+> [!CAUTION]
+> 我们自行训练了两个各有 1500 万个参数的 Transformer 模型，用于离线中文输入法的候选词排序。项目维护者询问如何让正确的候选词排进前五时，触发了 [Anthropic 针对 AI 研究的防护措施](https://www.anthropic.com/news/expanding-safeguards-ai-research)，Claude Opus 5.6 随即暂停了会话（`frontier_llm`）。
+>
+> **别拿你的 Claude 账号冒险。** 付费用户在 X 上反映账号突然被封禁。Anthropic 也[承认误封了部分正常账号](https://x.com/lydiahallie/status/2133283399297298466)。
 
 ## AI 生成项目声明
 

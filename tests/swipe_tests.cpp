@@ -1896,7 +1896,7 @@ void swipes_in_the_editor() {
     // A word that doesn't fit stays out whole, and so do its alternatives'
     // replacements of text before it. The notice goes with the text.
     for (const auto [dx, dy] = key_point(app, "KeyD");
-         text().size() < DictationEditor::hard_limit - 2;) {
+         text().size() < DictationEditor::typing_limit - 2;) {
         app.down(0, dx, dy, 3.5);
         app.up(0, dx, dy);
     }
@@ -4381,15 +4381,16 @@ void editor_space_needs_room() {
     };
     const auto [dx, dy] = key_point(*app, "KeyD");
     double now = 1;
-    for (int i = 0; i < 1200 && length() < DictationEditor::hard_limit - 7; ++i) {
+    for (std::size_t i = 0;
+         i < DictationEditor::typing_limit && length() < DictationEditor::typing_limit - 7; ++i) {
         app->down(0, dx, dy, now += .05);
         app->up(0, dx, dy);
     }
-    require(length() == DictationEditor::hard_limit - 7, "the editor fills to 7 short");
+    require(length() == DictationEditor::typing_limit - 7, "the editor fills to 7 short");
     tap(*app, "Space", now += 1);
     swipe(*app, {"KeyH", "KeyE", "KeyL", "KeyO"}, now += 1);
-    settle(*app, [&] { return length() == DictationEditor::hard_limit - 1; });
-    require(length() == DictationEditor::hard_limit - 1,
+    settle(*app, [&] { return length() == DictationEditor::typing_limit - 1; });
+    require(length() == DictationEditor::typing_limit - 1,
             "the swiped word fills the editor to one short");
     const auto full = app->view().dictation->text;
     tap(*app, "KeyS", now += 1);

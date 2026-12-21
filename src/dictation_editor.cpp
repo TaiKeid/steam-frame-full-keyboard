@@ -88,6 +88,13 @@ bool DictationEditor::paste() {
     return type(copied_);
 }
 
+std::size_t DictationEditor::typing_room() const {
+    const auto [start, end] = selection();
+    const auto selected =
+        static_cast<std::size_t>(g_utf8_strlen(text_.c_str() + start, static_cast<gssize>(end - start)));
+    return typing_limit - std::min(typing_limit, length()) + selected;
+}
+
 bool DictationEditor::type(const std::string& input) {
     if (!g_utf8_validate(input.c_str(), static_cast<gssize>(input.size()), nullptr)) {
         return false;
@@ -102,12 +109,14 @@ bool DictationEditor::type(const std::string& input) {
     if (clean.empty()) {
         return false;
     }
-    const bool erased = erase_selection(); // Its room is free for the new text.
-    const auto room = hard_limit - std::min(hard_limit, length());
-    clean = head(clean, std::min(room, code_points(clean)));
-    if (clean.empty()) {
-        return erased;
+    const auto room = typing_room();
+    if (!room) {
+        return false;
     }
+    if (code_points(clean) > room) {
+        clean = head(clean, room);
+    }
+    erase_selection();
     replace(cursor_, cursor_, clean);
     cursor_ += clean.size();
     return true;
@@ -183,7 +192,10 @@ void DictationEditor::mark_uncertain(std::size_t bytes) {
     uncertain_ = std::min(bytes, text_.size());
 }
 
-bool DictationEditor::insert_phrase(const std::string& input, bool spaced) {
+bool DictationEditor::insert_phrase(const std::string& input, bool spaced, bool* clipped) {
+    if (clipped) {
+        *clipped = false;
+    }
     if (!g_utf8_validate(input.c_str(), static_cast<gssize>(input.size()), nullptr)) {
         return false;
     }
@@ -227,7 +239,12 @@ bool DictationEditor::insert_phrase(const std::string& input, bool spaced) {
         }
     }
     const auto room = hard_limit - std::min(hard_limit, length());
-    phrase = head(phrase, std::min(room, code_points(phrase)));
+    if (code_points(phrase) > room) {
+        if (clipped) {
+            *clipped = true;
+        }
+        phrase = head(phrase, room);
+    }
     if (phrase.empty()) {
         return false;
     }
