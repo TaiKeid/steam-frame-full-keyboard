@@ -1940,6 +1940,9 @@ class App {
     void tick_direct(double now);
     // Shows a dictation message over the editor, or in direct mode on the status line.
     void dictation_message(std::string text, bool error);
+    bool editor_has_notice() const;
+    void set_notice_flag(bool& flag, bool value);
+    void resize_for_notice(bool was_visible);
     void tick_passthrough_message(double now);
     void end_passthrough_message();
     // Recognized phrases waiting for room in the output queue, in order. The

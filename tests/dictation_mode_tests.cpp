@@ -373,7 +373,7 @@ if scenario == "verylong":
     replies = [" ".join("word%d" % i for i in range(60))]
 if scenario == "ime-draft":
     replies = ["あ" * 500]
-if scenario in ("full-draft", "cut-draft"):
+if scenario in ("full-draft", "cut-draft", "notice-draft"):
     # Each phrase adds 500 code points including its joining space.
     replies = ["a" * 500] + ["b" * 499] * 8 + ["c" * (500 if scenario == "cut-draft" else 499)]
 phrase = 0
@@ -502,7 +502,7 @@ while True:
         if scenario == "livecase":
             for _ in range(3):
                 send(op="partial", id=message["id"], text=replies[0])
-        if scenario == "noanswer":
+        if scenario == "noanswer" or (scenario == "notice-draft" and message["id"] == 5):
             continue  # recognition that takes its time
         if scenario == "limits":
             release = os.path.join(os.path.dirname(sys.argv[0]), "result-" + str(message["id"]))
@@ -4002,6 +4002,66 @@ void limit_notice_scroll_tests() {
     require(sink.text.empty(), "all refused edits stay local");
 }
 
+void editor_band_transition_tests() {
+    enum class Band { Field, Dashboard, Waiting, Discard };
+    for (auto band : {Band::Field, Band::Dashboard, Band::Waiting, Band::Discard}) {
+        for (bool reading_back : {false, true}) {
+            TemporaryDirectory directory;
+            Options options;
+            options.config_dir = directory.path;
+            options.mode = Mode::Vr;
+            options.input = InputBackend::Ei;
+            options.start_enabled = true;
+            write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")");
+            use_fake_helper(options, directory.path, "notice-draft");
+            Sink sink;
+            App app(options, sink);
+            for (std::size_t count = 500; count <= 2000; count += 500) {
+                press(app, "Dictation");
+                press(app, "Dictation");
+                wait_until(app, [&] { return editor_text(app).size() == count; });
+            }
+            const auto original = *app.view().dictation;
+            const auto scroll_up = [&] {
+                app.move(0, original.bounds.x + 20, original.bounds.y + 20);
+                require(app.scroll(0, 0, -1000), "scroll to earlier text");
+            };
+            if (reading_back) {
+                scroll_up();
+            }
+            switch (band) {
+            case Band::Field:
+                app.set_field_needed(true);
+                break;
+            case Band::Dashboard:
+                app.set_dashboard_focus(true, true);
+                break;
+            case Band::Waiting:
+                press(app, "Dictation");
+                press(app, "Dictation");
+                wait_until(app, [&] { return !app.view().dictation->notice.empty(); });
+                break;
+            case Band::Discard:
+                press(app, "Escape");
+                break;
+            }
+            const auto view = app.view();
+            const auto& draft = *view.dictation;
+            require(!draft.notice.empty() && draft.text == original.text &&
+                        draft.cursor == original.cursor,
+                    "a notice leaves the draft and caret unchanged");
+            if (!reading_back) {
+                const auto caret = editor_caret(view, draft.cursor);
+                require(caret.y + caret.height - draft.scroll <= editor_text_area(view).height + .01,
+                        "a new band keeps the visible caret in view");
+                scroll_up();
+            }
+            settle(app);
+            require(app.view().dictation->scroll == 0, "the notice respects manual scrolling");
+        }
+    }
+}
+
 void long_draft_tests() {
     for (auto [clipped, held] : {std::pair{false, false}, {true, false}, {false, true}, {true, true}}) {
         TemporaryDirectory directory;
@@ -6008,6 +6068,7 @@ int main(int argc, char** argv) {
         held_editor_key_during_reading();
         long_draft_conversion_tests();
         limit_notice_scroll_tests();
+        editor_band_transition_tests();
         long_draft_tests();
         send_during_reveal_tests();
         direct_esc_tests();

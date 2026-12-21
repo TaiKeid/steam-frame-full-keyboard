@@ -6518,7 +6518,7 @@ void App::action(const ControlAction& command) {
     } else if (kind == ControlKind::DictationDiscard && confirm_discard_) {
         discard_dictation();
     } else if (kind == ControlKind::DictationKeep) {
-        confirm_discard_ = false;
+        set_notice_flag(confirm_discard_, false);
     } else if (kind == ControlKind::Quit && resident_replacement()) {
         if (dictation_at_stake()) {
             pressed_controls_.clear();
@@ -8983,7 +8983,7 @@ bool App::dictation_holds_panel() const {
 }
 void App::set_field_needed(bool needed) {
     if (needed != field_needed_) {
-        field_needed_ = needed;
+        set_notice_flag(field_needed_, needed);
         dirty = true;
         // Gate output now, before this frame's pointer events, not at the next tick.
         refresh_typing();
@@ -9002,7 +9002,7 @@ bool App::refuse_without_target(double now) {
 void App::set_dashboard_focus(bool focused, bool known) {
     dashboard_focus_known_ = known;
     if (focused != dashboard_focus_) {
-        dashboard_focus_ = focused;
+        set_notice_flag(dashboard_focus_, focused);
         if (!focused && status_is(dashboard_keys_status)) {
             status_.clear(); // The click it asked for happened.
         }
@@ -9075,11 +9075,12 @@ void App::tick_passthrough_message(double now) {
 void App::end_passthrough_message() {
     passthrough_message_since_.reset();
     const auto shown = tr(passthrough_message);
-    for (auto* message : {&status_, &notice_}) {
-        if (*message == shown) {
-            message->clear();
-            dirty = true;
-        }
+    if (status_ == shown) {
+        status_.clear();
+        dirty = true;
+    }
+    if (notice_ == shown) {
+        dictation_message({}, false);
     }
 }
 bool App::take_dismissal() {
@@ -9773,7 +9774,7 @@ bool App::dictation_down(unsigned pointer, const Key& key, double x, double y, d
         } else {
             // A held key must not edit behind the question or resume on Keep.
             stop_local_repeat(editor_repeat_);
-            confirm_discard_ = true;
+            set_notice_flag(confirm_discard_, true);
         }
         return true;
     }
@@ -9836,8 +9837,7 @@ bool App::dictation_down(unsigned pointer, const Key& key, double x, double y, d
 
 void App::clear_editor_error() {
     if (notice_error_) {
-        notice_.clear();
-        notice_error_ = false;
+        dictation_message({}, false);
     }
     if (status_is(editor_full_notice)) {
         status_.clear();
@@ -10016,8 +10016,9 @@ bool App::start_capture() {
     }
     mic_levels_.assign(6, 0);
     mic_incoming_.clear();
-    notice_.clear();
-    notice_error_ = false;
+    if (dictation_open_) {
+        dictation_message({}, false);
+    }
     stop_local_repeat(editor_repeat_);
     editor_.mark_uncertain(0);
     dirty = true;
@@ -10047,7 +10048,7 @@ void App::cancel_capture() {
     mic_levels_.clear();
     pending_phrases_.clear();
     pause_limits_.clear();
-    waiting_ = false;
+    set_notice_flag(waiting_, false);
     send_wait_since_.reset();
     dirty = true;
 }
@@ -10125,16 +10126,45 @@ bool App::recognizing() const {
                        [&](const auto& phrase) { return !capturing_ || phrase.first != speaking_id_; });
 }
 
+bool App::editor_has_notice() const {
+    return confirm_discard_ || !notice_.empty() || waiting_ || field_needed_ || dashboard_focus_;
+}
+
+void App::set_notice_flag(bool& flag, bool value) {
+    const bool was_visible = editor_has_notice();
+    flag = value;
+    resize_for_notice(was_visible);
+}
+
+void App::resize_for_notice(bool was_visible) {
+    if (!dictation_open_ || was_visible == editor_has_notice()) {
+        return;
+    }
+    const auto view = geometry();
+    if (view.dictation->candidates) {
+        return; // The candidates already occupy the same band.
+    }
+    const double height = editor_text_area(view).height;
+    if (was_visible) {
+        // The editor grew. Remove any blank space left below the last line.
+        editor_scroll_ = std::min(editor_scroll_, std::max(0.0, editor_content_height(view) - height));
+        return;
+    }
+    // Only move a caret that was visible before the band appeared. Scrolling
+    // back to read earlier lines must survive the notice and subsequent ticks.
+    const auto caret = editor_caret(view, view.dictation->cursor);
+    const double bottom = caret.y + caret.height;
+    if (caret.y >= editor_scroll_ && bottom <= editor_scroll_ + height + dictation_notice_height) {
+        editor_scroll_ = std::max(editor_scroll_, bottom - height);
+    }
+}
+
 void App::dictation_message(std::string text, bool error) {
     if (dictation_open_) {
-        const bool showing_band = notice_.empty() && !text.empty();
+        const bool was_visible = editor_has_notice();
         notice_ = std::move(text);
         notice_error_ = error;
-        // Even a refused edit shrinks the viewport. Follow once on appearance
-        // so the user can still scroll freely while the notice stays up.
-        if (showing_band && !reveal_) {
-            follow_cursor();
-        }
+        resize_for_notice(was_visible);
     } else {
         status_ = std::move(text);
     }
@@ -11200,7 +11230,7 @@ bool App::tick_dictation(double now) {
             return phrase.second.started > 0 && now - phrase.second.started > 1;
         });
     if (waiting != waiting_) {
-        waiting_ = waiting;
+        set_notice_flag(waiting_, waiting);
         dirty = true;
     }
     if (send_wait_since_) {
