@@ -1958,7 +1958,7 @@ class App {
     struct DirectPaste {
         std::string text; // never logged
         int stage{1};
-        std::uint64_t write{}, served{}, failures{};
+        std::uint64_t write{}, completed_reads{}, failures{};
         double at{};
         std::shared_ptr<OutputController::Receipt> chord{};
     };

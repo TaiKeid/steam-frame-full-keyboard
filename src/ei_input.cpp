@@ -400,7 +400,9 @@ bool EiSink::enter(const std::string& text, std::size_t deletions) {
         // The text may arrive any time after the paste keys, so none counts as delivered.
         entry.write = entry.stream ? clipboard->write_gamescope(text)
                                    : clipboard->write_for_desktop(text, desktop_compositor());
-        entry.served = clipboard->served(); // Reads from here on are of this text.
+        if (entry.stream) {
+            entry.served = clipboard->served(); // Baseline for the streaming client's reader history.
+        }
         entry.paste_at = entry.keys.size();
         for (const int modifier : paste.modifiers) {
             entry.keys.emplace_back(modifier, 1);
@@ -492,7 +494,13 @@ void EiSink::advance_entry() {
         if (entry.stream) {
             follow_stream_reads(entry, clipboard);
         } else {
-            entry.taken = clipboard && clipboard->served() != entry.served;
+            // Other compositors can still be serving earlier clipboard writes.
+            const auto readers = clipboard ? clipboard->transfers(*entry.write) : std::nullopt;
+            if (!readers) {
+                entry.failed = entry.uncertain = true;
+                return;
+            }
+            entry.taken = readers->complete != entry.served;
         }
         if (!entry.taken && clock_() >= entry.deadline) {
             // No one read it: Moonlight's own windows ignore its paste
@@ -545,8 +553,8 @@ void EiSink::advance_entry() {
             entry.failed = true; // nothing pasted, so nothing to finish
             return;
         }
-        const auto served = clipboard->served();
         if (entry.stream) {
+            const auto served = clipboard->served();
             // Gamescope reads a new clipboard itself at once. Counted as
             // Moonlight's, it would let the next character's write overtake
             // the paste, landing it amid later keys: the shortcut waits
@@ -576,8 +584,13 @@ void EiSink::advance_entry() {
             if (clock_() - *entry.quiet_since < stream_quiet) {
                 return;
             }
+            entry.served = served;
+        } else if (const auto readers = clipboard->transfers(*entry.write)) {
+            entry.served = readers->complete;
+        } else {
+            entry.failed = true;
+            return;
         }
-        entry.served = served;
     }
     // A streaming client's paste shortcut goes out whole once the clipboard
     // holds the text: its keys all differ, so none reads as a repeat, and

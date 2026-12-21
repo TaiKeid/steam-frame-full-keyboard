@@ -1921,6 +1921,27 @@ void direct_paste_tests() {
     use_fake_helper(options, directory.path, "direct");
     const Keys paste{{KEY_LEFTCTRL, 1}, {KEY_V, 1}, {KEY_V, 0}, {KEY_LEFTCTRL, 0}};
     {
+        // A previous desktop may still be serving its copy of an earlier phrase.
+        struct OlderReader : FakeClipboard {
+            std::optional<Transfers> transfers(std::uint64_t number) const override {
+                require(number == written.size(), "live paste tracks its own write");
+                return Transfers{};
+            }
+        } clipboard;
+        Sink sink;
+        sink.desktop = true;
+        clipboard.sink = &sink;
+        options.clipboard = &clipboard;
+        App app(options, sink);
+        press(app, "Dictation");
+        wait_until(app, [&] { return clipboard.served() == 1; });
+        app.tick(clock += .1);
+        app.tick(clock += 2.1);
+        require(!app.view().dictation_capturing && sink.keys == paste && sink.text.empty() &&
+                    app.view().status == "The app did not take a pasted phrase. Dictation paused.",
+                "a read on an older offer cannot silently advance the live phrase");
+    }
+    {
         Sink sink;
         FakeClipboard clipboard;
         clipboard.sink = &sink;

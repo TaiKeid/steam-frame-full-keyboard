@@ -573,7 +573,14 @@ void desktop_entry() {
         std::optional<bool> desktop_result(std::uint64_t) const override {
             return elsewhere_only ? std::optional<bool>(false) : owned;
         }
-        std::uint64_t served() const override { return taken; }
+        std::uint64_t older{};
+        std::uint64_t served() const override { return taken + older; }
+        std::optional<Transfers> transfers(std::uint64_t number) const override {
+            if (number != written.size()) {
+                return {};
+            }
+            return Transfers{taken};
+        }
     } clipboard;
     sink->set_desktop_paste(&clipboard);
     server.keys.clear();
@@ -596,6 +603,9 @@ void desktop_entry() {
     require(sink->output_blocked() && !sink->commit_text("😀") && sink->character_in_flight() &&
                 !sink->per_character_delivery(),
             "waiting for an application, which may take the text any time");
+    ++clipboard.older;
+    sink->pump();
+    require(sink->output_blocked(), "an old offer cannot confirm this Desktop paste");
     ++clipboard.taken;
     sink->pump();
     require(!sink->output_blocked() && sink->commit_text("😀"), "taken: the paste succeeded");

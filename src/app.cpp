@@ -10595,7 +10595,11 @@ void App::tick_direct_paste(double now) {
         if (!paste_ready(p.write).value_or(false)) {
             return type_instead("the clipboard changed");
         }
-        p.served = clipboard()->served();
+        const auto readers = clipboard()->transfers(p.write);
+        if (!readers) {
+            return type_instead("the clipboard changed");
+        }
+        p.completed_reads = readers->complete;
         p.failures = output_.failures();
         p.chord = std::make_shared<OutputController::Receipt>();
         const WordOutput chord(output_, p.chord);
@@ -10632,7 +10636,9 @@ void App::tick_direct_paste(double now) {
             }
             return give_up("Ctrl+V failed", "dictation.paste-uncertain");
         }
-        if (clipboard()->served() != p.served) {
+        if (const auto readers = clipboard()->transfers(p.write); !readers) {
+            return give_up("the clipboard changed during paste", "dictation.paste-uncertain");
+        } else if (readers->complete != p.completed_reads) {
             p.stage = 4;
             p.at = now;
         } else if (now - p.at > 2) {
