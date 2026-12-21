@@ -29,6 +29,9 @@ std::size_t DictationEditor::length() const {
 
 void DictationEditor::replace(std::size_t start, std::size_t end, const std::string& insertion) {
     text_.replace(start, end - start, insertion);
+    if (start == 0) {
+        continues_sent_text_ = false;
+    }
     if (start < uncertain_) {
         uncertain_ = 0; // the user is correcting the marked text
     }
@@ -175,6 +178,7 @@ void DictationEditor::right() {
 
 void DictationEditor::clear() {
     text_.clear();
+    continues_sent_text_ = false;
     cursor_ = 0;
     anchor_.reset();
     phrases_.clear();
@@ -183,7 +187,10 @@ void DictationEditor::clear() {
 
 void DictationEditor::erase_front(std::size_t bytes) {
     bytes = std::min(bytes, text_.size());
-    replace(0, bytes, "");
+    if (bytes) {
+        replace(0, bytes, "");
+        continues_sent_text_ = !text_.empty();
+    }
     anchor_.reset();
     cursor_ = cursor_ > bytes ? cursor_ - bytes : 0;
 }

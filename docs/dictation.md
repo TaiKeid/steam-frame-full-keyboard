@@ -137,7 +137,7 @@ Esc in dictation mode is local and never reaches the application.
 - If a pending conversion would exceed the typing limit, **Send** leaves the draft open. Shorten the draft or cancel the reading, then press **Send** again. You can send a completed draft of up to 5,000 characters.
 - **Enter** in the editor only adds a line break.
 - **Line breaks:**
-  - Line breaks and spaces at the start and end are dropped.
+  - Line breaks and spaces at the start and end of a new draft are dropped. Resuming an interrupted Send keeps the spaces and line breaks between the delivered text and the rest of the draft.
   - Those between paragraphs are kept and sent as Shift+Enter, so chat applications insert a line break instead of sending early.
   - A Steam field that holds only one line, such as search, cannot take Shift+Enter. There each run of line breaks, with the spaces around it, becomes a single space, so `a\n\n\nb` is sent as `a b`. Multi-line Steam fields, such as the friends chat message box, keep the line breaks.
 - **Delivery:**

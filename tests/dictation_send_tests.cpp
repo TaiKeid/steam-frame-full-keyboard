@@ -86,6 +86,9 @@ void paste() {
                 pasted[0].begin == 0,
             "a paste is the trimmed text in one piece");
     require(pieces.back().end == pasted[0].end, "both end where the trimmed text ends");
+    const auto resumed = paste_pieces(text, true);
+    require(resumed.size() == 1 && resumed.front().text == " \nOne\n\ntwo",
+            "switching to Paste keeps a continuation's leading separator");
     require(paste_pieces(" \n").empty(), "nothing to paste without text");
 }
 void commits() {

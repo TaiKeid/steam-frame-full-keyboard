@@ -5603,6 +5603,54 @@ void send_tests() {
     }
 }
 
+void send_continuation_tests() {
+    for (bool single : {false, true}) {
+        for (const std::string separator : {" ", "\n", "\n\n  "}) {
+            TemporaryDirectory directory;
+            Options options;
+            options.config_dir = directory.path;
+            options.mode = Mode::Vr;
+            options.input = InputBackend::Ei;
+            options.start_enabled = true;
+            write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")");
+            use_fake_helper(options, directory.path, "silent");
+            Sink sink;
+            sink.single_line = single;
+            sink.window = 5;
+            App app(options, sink);
+            const auto prefix = std::string(32, 'a');
+            const auto tail = separator + "next";
+            const auto begin = [&] {
+                open_editor(app);
+                type_text(app, " " + prefix + tail);
+                press(app, "Dictation-send");
+                require(sink.text == std::vector<std::string>{prefix}, "first piece trims outer space");
+            };
+            begin();
+            settle(app);
+            const auto text = sink.text;
+            const auto keys = sink.keys;
+            for (bool move : {false, true}) {
+                sink.text.clear();
+                sink.keys.clear();
+                begin();
+                if (move) {
+                    ++sink.window;
+                    settle(app);
+                    --sink.window;
+                } else {
+                    press(app, "Escape");
+                }
+                require(editor_text(app) == tail, "an interrupted draft retains the separator");
+                press(app, "Dictation-send");
+                settle(app);
+                require(!app.dictation_open() && sink.text == text && sink.keys == keys,
+                        "continued delivery matches uninterrupted spaces and line breaks");
+            }
+        }
+    }
+}
+
 void interrupted_send_progress_tests() {
     enum class Stop { Escape, Sleep, Hide, Timeout };
     for (auto stop : {Stop::Escape, Stop::Sleep, Stop::Hide, Stop::Timeout}) {
@@ -6207,6 +6255,7 @@ int main(int argc, char** argv) {
         held_kana_mic_tests();
         modal_repeat_tests();
         send_tests();
+        send_continuation_tests();
         interrupted_send_progress_tests();
         suspend_input_tests();
         reload_tests();

@@ -30,21 +30,23 @@ std::vector<std::string> text_commits(const std::string& text) {
     return result;
 }
 
-std::vector<SendPiece> paste_pieces(const std::string& text) {
-    const auto first = text.find_first_not_of(" \n");
-    if (first == std::string::npos) {
+std::vector<SendPiece> paste_pieces(const std::string& text, bool continuation) {
+    const auto end = text.find_last_not_of(" \n");
+    if (end == std::string::npos) {
         return {};
     }
-    const auto last = text.find_last_not_of(" \n") + 1;
+    const auto first = continuation ? 0 : text.find_first_not_of(" \n");
+    const auto last = end + 1;
     return {{SendPiece::Kind::Paste, text.substr(first, last - first), 0, last}};
 }
 
-std::vector<SendPiece> send_pieces(const std::string& text, bool line_breaks) {
-    const auto first = text.find_first_not_of(" \n");
-    if (first == std::string::npos) {
+std::vector<SendPiece> send_pieces(const std::string& text, bool line_breaks, bool continuation) {
+    const auto end = text.find_last_not_of(" \n");
+    if (end == std::string::npos) {
         return {};
     }
-    const auto last = text.find_last_not_of(" \n") + 1;
+    const auto first = continuation ? 0 : text.find_first_not_of(" \n");
+    const auto last = end + 1;
     std::vector<SendPiece> pieces;
     std::size_t start = first;
     std::size_t i = first;

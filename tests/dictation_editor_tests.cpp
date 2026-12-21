@@ -219,9 +219,10 @@ void sent_text() {
     editor.insert_phrase("Two.", true);
     editor.set_cursor(6);
     editor.erase_front(4);
-    require(editor.text() == " Two." && editor.cursor() == 2,
+    editor.erase_front(0); // Another stop before any progress.
+    require(editor.continues_sent_text() && editor.text() == " Two." && editor.cursor() == 2,
             "delivered text leaves the front; the cursor stays on its character");
-    require(editor.undo_phrase() && editor.text().empty(),
+    require(editor.undo_phrase() && editor.text().empty() && !editor.continues_sent_text(),
             "a phrase after the delivered text stays undoable");
     editor.type("abcdef");
     editor.erase_front(99);

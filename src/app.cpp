@@ -11325,9 +11325,10 @@ void App::start_send() {
         // them. A terminal without a paste key, such as xterm, is typed into,
         // and so is a streaming client: its computer types a paste itself,
         // and a Linux one loses characters of a long one.
-        send.pieces = paste_pieces(editor_.text());
+        send.pieces = paste_pieces(editor_.text(), editor_.continues_sent_text());
     } else {
-        send.pieces = send_pieces(editor_.text(), !output_.single_line_target());
+        send.pieces =
+            send_pieces(editor_.text(), !output_.single_line_target(), editor_.continues_sent_text());
     }
     if (send.pieces.empty()) {
         return; // Send may wait for phrases that leave the editor blank.

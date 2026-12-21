@@ -53,6 +53,8 @@ class DictationEditor {
     // Removes delivered text from the start, keeping the cursor on the same
     // character where it survives.
     void erase_front(std::size_t bytes);
+    // Leading whitespace belongs to the preceding delivered piece until the user edits the join.
+    bool continues_sent_text() const { return continues_sent_text_; }
     // Marks the first `bytes` as text that may already have reached the target,
     // after Send failed. An edit before the mark's end removes it.
     void mark_uncertain(std::size_t bytes);
@@ -81,6 +83,7 @@ class DictationEditor {
     std::string text_;
     std::size_t cursor_{};
     std::optional<std::size_t> anchor_; // the selection's fixed end
+    bool continues_sent_text_{};
     std::size_t uncertain_{};           // bytes from the start
     std::vector<Phrase> phrases_;
     std::string copied_;
