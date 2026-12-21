@@ -256,14 +256,8 @@ void serve_text(Nested& nested, int fd) {
     const auto written = write_text(fd, offer.text, nested.wake);
     {
         std::lock_guard lock(offer.mutex);
-        if (written == offer.text.size()) {
-            ++offer.desktop_reads.complete;
-        } else {
-            // A closed reader may be the target even if another client
-            // already accepted the entire offer.
-            ++offer.desktop_reads.failed;
-        }
-        offer.desktop_reads.writing = false;
+        // The target may be the reader that got a short or zero-byte write.
+        offer.desktop_reads.finish(written == offer.text.size());
     }
     close(fd);
 }
@@ -627,7 +621,7 @@ class XClipboard final : public Clipboard {
                                 display.utf8, 8, static_cast<std::uint32_t>(text.size()), text.data());
             {
                 std::lock_guard lock(offer.mutex);
-                ++offer.gamescope_reads.complete;
+                offer.gamescope_reads.finish(true);
             }
             // Who asked: a display and its window, never what was asked for.
             const auto reader = std::hash<std::string>{}(display.name) * 31 + request.requestor;

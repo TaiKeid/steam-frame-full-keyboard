@@ -10598,17 +10598,11 @@ void App::tick_direct_paste(double now) {
         if (!paste_ready(p.write).value_or(false)) {
             return type_instead("the clipboard changed");
         }
-        const auto readers = clipboard()->transfers(p.write);
-        if (!readers) {
-            return type_instead("the clipboard changed");
-        }
-        p.completed_reads = readers->complete;
         p.failures = output_.failures();
         p.chord = std::make_shared<OutputController::Receipt>();
         const WordOutput chord(output_, p.chord);
         const SwipedOutput destination(output_, *direct_destination_, false);
-        if (!output_.tap(paste,
-                         [this, write = p.write] { return paste_ready(write).value_or(false); })) {
+        if (!tap_paste(paste, p.write)) {
             if (now - p.at > 2) {
                 type_instead("the paste key could not be pressed");
             }
@@ -10639,9 +10633,10 @@ void App::tick_direct_paste(double now) {
             }
             return give_up("Ctrl+V failed", "dictation.paste-uncertain");
         }
-        if (const auto readers = clipboard()->transfers(p.write); !readers) {
-            return give_up("the clipboard changed during paste", "dictation.paste-uncertain");
-        } else if (readers->complete != p.completed_reads) {
+        if (const auto readers = clipboard()->transfers(p.write);
+            !readers || (p.paste_after && readers->last_failure > *p.paste_after)) {
+            return give_up("clipboard transfer interrupted", "dictation.paste-uncertain");
+        } else if (p.paste_after && readers->last_complete > *p.paste_after && !readers->writing) {
             p.stage = 4;
             p.at = now;
         } else if (now - p.at > 2) {
@@ -11507,6 +11502,30 @@ std::optional<bool> App::paste_ready(Clipboard::Write write) {
     return desktop ? clipboard()->desktop_result_for(write.number, output_.desktop_compositor())
                    : clipboard()->gamescope_result(write.number);
 }
+bool App::tap_paste(const std::vector<int>& keys, Clipboard::Write write) {
+    return output_.tap(keys, [this, write](bool trigger) {
+        if (!paste_ready(write).value_or(false)) {
+            return false;
+        }
+        if (!trigger) {
+            return true;
+        }
+        // A queued chord can outlive its caller. Find its owner by write
+        // number instead of retaining a reference to the old Send or phrase.
+        const auto readers = clipboard()->transfers(write);
+        if (!readers) {
+            return false;
+        }
+        if (sending_ && sending_->paste_write == write) {
+            sending_->paste_after = readers->started();
+        } else if (direct_paste_ && direct_paste_->write == write) {
+            direct_paste_->paste_after = readers->started();
+        } else {
+            return false;
+        }
+        return true;
+    });
+}
 Clipboard* App::clipboard() {
     if (options_.clipboard) {
         return options_.clipboard;
@@ -11580,12 +11599,10 @@ bool App::tick_paste(double now) {
         if (!paste_ready(s.paste_write).value_or(false)) {
             return give_up("dictation.send-clipboard-unavailable");
         }
-        s.paste_readers = *readers;
         s.completed = output_.completed();
         s.failures = output_.failures();
         const SwipedOutput destination(output_, s.destination, false);
-        if (!output_.tap(paste,
-                         [this, write = s.paste_write] { return paste_ready(write).value_or(false); })) {
+        if (!tap_paste(paste, s.paste_write)) {
             return now - s.paste_at > 2 ? give_up("dictation.send-paste-failed") : false;
         }
         s.paste_stage = 3;
@@ -11597,15 +11614,15 @@ bool App::tick_paste(double now) {
         // A clipboard manager may finish before the application. Wait for
         // all observed transfers of this offer, with one deadline from Ctrl+V.
         const auto readers = clipboard()->transfers(s.paste_write);
-        if (!readers || readers->failed != s.paste_readers.failed) {
+        if (!readers || (s.paste_after && readers->last_failure > *s.paste_after)) {
             stop_send(true);
             return true;
         }
         if (output_.failures() != s.failures) {
             return give_up("dictation.send-paste-failed");
         }
-        if (readers->complete != s.paste_readers.complete) {
-            s.paste_readers = *readers;
+        if (s.paste_after && readers->last_complete > *s.paste_after) {
+            s.paste_after = readers->last_complete;
             s.paste_stage = 4;
             s.paste_settled = now;
         }
@@ -11616,7 +11633,8 @@ bool App::tick_paste(double now) {
             return true;
         }
         if (now - s.paste_at > 2) {
-            if (readers->writing || s.paste_stage == 4) {
+            if (s.paste_stage == 4 ||
+                (s.paste_after && readers->writing && readers->started() > *s.paste_after)) {
                 stop_send(true);
                 return true;
             }
@@ -11631,6 +11649,9 @@ void App::stop_send(bool attempted, bool moved) {
     const auto s = std::move(*sending_);
     sending_.reset();
     const auto& piece = s.pieces[s.next];
+    if (piece.kind == SendPiece::Kind::Paste && !s.paste_after) {
+        attempted = false; // Only modifiers went down.
+    }
     std::size_t keep = piece.begin, uncertain = attempted ? piece.end : piece.begin;
     if (attempted && piece.kind == SendPiece::Kind::Text) {
         // A text sent one character at a time reports which characters were

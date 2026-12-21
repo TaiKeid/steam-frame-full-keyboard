@@ -105,7 +105,7 @@ class EiSink : public KeySink {
         std::optional<std::uint64_t> write; // the clipboard write a paste waits for
         std::size_t paste_at{};             // key index of Ctrl+V's first event
         std::size_t paste_trigger{};        // key index after the paste key's down
-        std::uint64_t served{}; // Reader history for streaming, completions of this write for Desktop.
+        std::uint64_t served{}; // Stream reader history, or the last Desktop request started before V.
         double deadline{};
         std::optional<double> clipboard_since; // When Ctrl+V first waited for the clipboard.
         bool taken{};

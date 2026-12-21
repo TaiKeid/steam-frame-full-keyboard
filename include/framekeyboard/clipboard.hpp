@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -41,12 +42,22 @@ class Clipboard {
     struct Write {
         std::uint64_t number{};
         Target target{};
+        bool operator==(const Write&) const = default;
     };
     // Snapshot for one write and destination, empty if superseded. A second
     // reader can still be receiving data after the first has finished.
     struct Transfers {
-        std::uint64_t complete{}, failed{}; // failures include short and zero-byte writes
+        // The worker serves one request at a time. Keep the latest request
+        // number for each outcome so an earlier, slow reader cannot confirm
+        // a later paste, even if it only finishes after the shortcut.
+        std::uint64_t last_complete{}, last_failure{};
         bool writing{};
+        std::uint64_t started() const { return std::max(last_complete, last_failure) + writing; }
+        void finish(bool success) {
+            const auto request = std::max(last_complete, last_failure) + 1;
+            (success ? last_complete : last_failure) = request;
+            writing = false;
+        }
     };
     virtual std::optional<Transfers> transfers(Write) const { return Transfers{served()}; }
     // Like write(), but on Gamescope's own X displays only, where a streaming

@@ -236,7 +236,7 @@ bool EiSink::character_in_flight() const {
     }
     const auto& entry = *entry_;
     if (entry.write) {
-        return entry.next > entry.paste_at;
+        return entry.next >= entry.paste_trigger;
     }
     // The deletions' taps come before the first character.
     return entry.next > 2 * entry.deletions &&
@@ -498,11 +498,11 @@ void EiSink::advance_entry() {
             const auto readers = clipboard
                                      ? clipboard->transfers({*entry.write, Clipboard::Target::Desktop})
                                      : std::nullopt;
-            if (!readers) {
+            if (!readers || readers->last_failure > entry.served) {
                 entry.failed = entry.uncertain = true;
                 return;
             }
-            entry.taken = readers->complete != entry.served;
+            entry.taken = readers->last_complete > entry.served && !readers->writing;
         }
         if (!entry.taken && clock_() >= entry.deadline) {
             // No one read it: Moonlight's own windows ignore its paste
@@ -587,13 +587,18 @@ void EiSink::advance_entry() {
                 return;
             }
             entry.served = served;
-        } else if (const auto readers =
-                       clipboard->transfers({*entry.write, Clipboard::Target::Desktop})) {
-            entry.served = readers->complete;
-        } else {
+        }
+    }
+    if (entry.write && !entry.stream && entry.next + 1 == entry.paste_trigger) {
+        // Desktop chord keys are paced. Ignore every read already started
+        // before V (or the terminal's equivalent), including one still writing.
+        const auto readers = clipboard->transfers({*entry.write, Clipboard::Target::Desktop});
+        if (!readers) {
+            release_entry_keys();
             entry.failed = true;
             return;
         }
+        entry.served = readers->started();
     }
     // A streaming client's paste shortcut goes out whole once the clipboard
     // holds the text: its keys all differ, so none reads as a repeat, and

@@ -187,8 +187,9 @@ class OutputController : public KeySink, public TextOutput {
     // transport is still blocked. Releasing its owner cancels an unsent repeat.
     bool repeat_precedes_edit(std::uint64_t order) const;
     // Presses `codes` in order as one entry, then releases them in reverse
-    // once all are delivered, as a chord such as Shift+Enter.
-    bool tap(const std::vector<int>& codes, std::function<bool()> still_valid = {});
+    // once all are delivered, as a chord such as Shift+Enter. Before each
+    // new down, still_valid receives true only for the final, triggering key.
+    bool tap(const std::vector<int>& codes, std::function<bool(bool)> still_valid = {});
     bool single_line_target() const override { return target_.single_line_target(); }
     bool steam_field_target() const override { return target_.steam_field_target(); }
     bool stream_session_target() const override { return target_.stream_session_target(); }
@@ -218,7 +219,7 @@ class OutputController : public KeySink, public TextOutput {
         std::string text;
         std::size_t delete_before{}; // Text entries only: deletions sent with the text.
         std::vector<int> codes, acquired;
-        std::function<bool()> still_valid; // A clipboard offer may be lost between chord keys.
+        std::function<bool(bool)> still_valid; // A clipboard offer may be lost between chord keys.
         std::set<int> released_modifiers;
         std::size_t next{};
         int repeat_code{};

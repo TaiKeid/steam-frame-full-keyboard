@@ -2515,7 +2515,7 @@ void paste_tests() {
         press(app, "Dictation-send");
         wait_until(app, [&] { return clipboard.served() == 1; });
         auto& other = desktop ? clipboard.gamescope : clipboard.wayland;
-        ++other.complete;
+        other.finish(true);
         for (int i = 0; i < 120; ++i) {
             app.tick(clock += .02);
         }
@@ -2523,11 +2523,56 @@ void paste_tests() {
                 "a read on the other clipboard cannot clear the draft");
         press(app, "Dictation-send");
         wait_until(app, [&] { return clipboard.served() == 2; });
-        ++other.failed;
+        other.finish(false);
         other.writing = true;
-        ++(desktop ? clipboard.wayland : clipboard.gamescope).complete;
+        (desktop ? clipboard.wayland : clipboard.gamescope).finish(true);
         settle(app);
         require(!app.dictation_open(), "only the destination's transfers affect Send");
+    }
+    // A reader can also appear while the queued shortcut is pressing Ctrl.
+    for (bool pending : {false, true}) {
+        struct Manager : FakeClipboard {
+            Transfers reads;
+            std::optional<Transfers> transfers(Write) const override { return reads; }
+        } clipboard;
+        struct Receiver : Sink {
+            Manager* manager{};
+            bool pending{};
+            Delivery deliver_key(int code, int value) override {
+                if (code == KEY_LEFTCTRL && value) {
+                    if (pending) {
+                        manager->reads.writing = true;
+                    } else {
+                        manager->reads.finish(true);
+                    }
+                }
+                return Sink::deliver_key(code, value);
+            }
+        } sink;
+        sink.manager = &clipboard;
+        sink.pending = pending;
+        clipboard.sink = &sink;
+        options.clipboard = &clipboard;
+        App app(options, sink);
+        open_editor(app);
+        type_text(app, "kept");
+        press(app, "Dictation-send");
+        wait_until(app, [&] { return clipboard.served() == 1; });
+        if (pending) {
+            clipboard.reads.finish(true);
+        }
+        app.tick(clock += .02);
+        app.tick(clock += .2);
+        require(app.dictation_open() && app.view().dictation->sending,
+                "a pre-trigger read cannot confirm the chord");
+        if (pending) {
+            clipboard.reads.finish(true);
+        }
+        for (int i = 0; i < 120; ++i) {
+            app.tick(clock += .02);
+        }
+        require(pending ? !app.dictation_open() : editor_text(app) == "kept",
+                "only a new request after V clears the draft");
     }
     enum class Readers { FailedFirst, FailedLast, BothComplete, Stalled, Superseded };
     for (auto scenario : {Readers::FailedFirst, Readers::FailedLast, Readers::BothComplete,
@@ -2548,7 +2593,7 @@ void paste_tests() {
         open_editor(app);
         type_text(app, "review");
         if (scenario == Readers::BothComplete) {
-            clipboard.progress.failed = 1; // A failed read before Ctrl+V is outside this paste.
+            clipboard.progress.finish(false); // A failed read before Ctrl+V is outside this paste.
             clipboard.progress.writing = true;
         }
         press(app, "Dictation-send");
@@ -2556,28 +2601,28 @@ void paste_tests() {
             app.tick(clock += .05);
             app.tick(clock += .2);
             require(sink.keys.empty(), "a pre-existing clipboard read must finish before Ctrl+V");
-            clipboard.progress = {1, 1, false};
+            clipboard.progress.finish(true);
         }
         wait_until(app, [&] { return clipboard.served() == 1; }); // Ctrl+V reached the private sink.
         if (scenario == Readers::FailedFirst) {
-            ++clipboard.progress.failed;
+            clipboard.progress.finish(false);
             app.tick(clock += .01);
-            ++clipboard.progress.complete;
+            clipboard.progress.finish(true);
         } else {
-            ++clipboard.progress.complete;
+            clipboard.progress.finish(true);
             app.tick(clock += .01);
             clipboard.progress.writing = true;
             app.tick(clock += .2); // Beyond the first reader's normal settling time.
             require(app.dictation_open() && app.view().dictation->sending,
                     "Send waits for a second reader even after the first transfer succeeded");
             if (scenario == Readers::BothComplete) {
-                clipboard.progress = {3, 1, false};
+                clipboard.progress.finish(true);
                 settle(app);
                 require(!app.dictation_open(), "two complete transfers finish normally");
                 continue;
             }
             if (scenario == Readers::FailedLast) {
-                clipboard.progress = {1, 1, false};
+                clipboard.progress.finish(false);
             } else if (scenario == Readers::Superseded) {
                 clipboard.write("new offer");
             }

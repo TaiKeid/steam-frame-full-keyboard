@@ -319,13 +319,13 @@ template <typename P> void nested_desktop() {
     require(server.selection, "the selection is set");
     require(server.types.size() == 4 && server.types[0] == "text/plain;charset=utf-8",
             "text types offered");
-    require(paste<P>(server) == "あいう" && desktop(first)->complete == 1, "a paste gets the text");
+    require(paste<P>(server) == "あいう" && desktop(first)->last_complete == 1, "a paste gets the text");
 
     const auto second = clipboard->write("かきく");
     require(server.pump_until([&] { return clipboard->result(second).has_value(); }), "second write");
     require(server.pump_until([&] { return server.offers_destroyed == 2; }),
             "offers are destroyed, our own included");
-    require(paste<P>(server) == "かきく" && desktop(second)->complete == 1,
+    require(paste<P>(server) == "かきく" && desktop(second)->last_complete == 1,
             "the new text replaces the old");
     require(server.received == 0, "the clipboard is never read");
 
@@ -347,44 +347,45 @@ template <typename P> void nested_desktop() {
     require(server.pump_until([&] { return desktop(third)->writing; }),
             "a second reader still owns an active transfer");
     const auto gamescope = clipboard->transfers({third, Clipboard::Target::Gamescope});
-    require(gamescope && !gamescope->complete && !gamescope->writing,
+    require(gamescope && !gamescope->last_complete && !gamescope->writing,
             "a successful and a pending Desktop read do not reach Gamescope");
     const auto pending = desktop(third);
-    require(pending->complete == 1 && pending->failed == 0 && pending->writing,
+    require(pending->last_complete == 1 && pending->last_failure == 0 && pending->writing,
             "a complete transfer does not hide a stalled reader");
-    require(server.pump_until([&] { return desktop(third)->failed == 1; }),
+    require(server.pump_until([&] { return desktop(third)->last_failure == 2; }),
             "a stalled reader times out after a partial write");
     close(stalled);
-    require(desktop(third)->complete == 1 && !desktop(third)->writing,
+    require(desktop(third)->last_complete == 1 && !desktop(third)->writing,
             "a prefix is never a complete paste");
-    require(paste<P>(server) == draft && desktop(third)->complete == 2,
+    require(paste<P>(server) == draft && desktop(third)->last_complete == 3,
             "a reader that drains the pipe gets the complete multibyte draft after a timeout");
     const auto finished = desktop(third);
-    require(finished->complete == 2 && finished->failed == 1 && !finished->writing,
+    require(finished->last_complete == 3 && finished->last_failure == 2 && !finished->writing,
             "a later success cannot mask an earlier partial transfer");
 
     const auto fourth = clipboard->write(draft);
     require(server.pump_until([&] { return clipboard->desktop_result(fourth).value_or(false); }),
             "the same text can be offered again");
     const auto fresh = desktop(fourth);
-    require(fresh && !fresh->complete && !fresh->failed && !fresh->writing,
+    require(fresh && !fresh->last_complete && !fresh->last_failure && !fresh->writing,
             "each write has independent reader state");
-    const auto closed_reader = [&](std::uint64_t failures) {
+    const auto closed_reader = [&](std::uint64_t request) {
         int fds[2];
         require(pipe(fds) == 0, "create a pipe for a cancelled reader");
         close(fds[0]);
         P::send_send(server.selection, "text/plain;charset=utf-8", fds[1]);
         close(fds[1]);
-        require(server.pump_until([&] { return desktop(fourth)->failed == failures; }),
+        require(server.pump_until([&] { return desktop(fourth)->last_failure == request; }),
                 "losing the reader before the first byte is a failed transfer");
     };
     closed_reader(1);
     require(paste<P>(server) == draft, "a separate manager can take the whole offer");
-    closed_reader(2);
+    closed_reader(3);
     const auto mixed = desktop(fourth);
-    require(mixed->complete == 1 && mixed->failed == 2 && !mixed->writing && clipboard->served() == 0,
+    require(mixed->last_complete == 2 && mixed->last_failure == 3 && !mixed->writing &&
+                clipboard->served() == 0,
             "zero-byte failures remain visible on either side of a complete transfer");
-    require(!clipboard->transfers({fourth, Clipboard::Target::Gamescope})->failed,
+    require(!clipboard->transfers({fourth, Clipboard::Target::Gamescope})->last_failure,
             "failed Desktop readers belong only to the Desktop");
     P::cancel(server.selection);
     require(server.pump_until([&] { return !server.selection; }), "the old source was retired");

@@ -574,12 +574,13 @@ void desktop_entry() {
             return elsewhere_only ? std::optional<bool>(false) : owned;
         }
         std::uint64_t older{};
+        bool writing{};
         std::uint64_t served() const override { return taken + older; }
         std::optional<Transfers> transfers(Write write) const override {
             if (write.number != written.size() || write.target != Target::Desktop) {
                 return {};
             }
-            return Transfers{taken};
+            return Transfers{taken, 0, writing};
         }
     } clipboard;
     sink->set_desktop_paste(&clipboard);
@@ -620,6 +621,41 @@ void desktop_entry() {
             "nobody took it: failed, with nothing known to have arrived");
     server.until([&] { return server.keys.size() == 8; }); // two Ctrl+V so far
     server.keys.clear();
+    for (bool pending : {false, true}) {
+        require(!sink->commit_text("😀"), "Ctrl begins a Desktop paste");
+        server.until([&] { return server.keys.size() == 1; });
+        require(!sink->character_in_flight(), "Ctrl alone cannot deliver anything");
+        // A manager requests this offer after Ctrl. Its write can finish
+        // before V, or after all four key events have been delivered.
+        if (pending) {
+            clipboard.writing = true;
+        } else {
+            ++clipboard.taken;
+        }
+        for (int i = 0; i < 5; ++i) {
+            now += EiSink::entry_gap;
+            sink->pump();
+        }
+        server.until([&] { return server.keys.size() == 4; });
+        if (pending) {
+            ++clipboard.taken;
+            clipboard.writing = false;
+        }
+        sink->pump();
+        require(sink->output_blocked() && sink->character_in_flight(),
+                "the manager's earlier request does not confirm this paste");
+        if (pending) {
+            ++clipboard.taken;
+            sink->pump();
+            require(sink->commit_text("😀"), "a new request after V confirms delivery");
+        } else {
+            now += EiSink::paste_wait;
+            sink->pump();
+            require(!sink->commit_text("😀") && !sink->text_pending(),
+                    "without a later request the paste times out");
+        }
+        server.keys.clear();
+    }
     clipboard.owned.reset();
     require(!sink->commit_text("😀"), "a paste starts");
     sink->cancel_text();
