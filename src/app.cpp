@@ -3035,6 +3035,10 @@ void App::end_input(bool discard_composition, bool cancel_delivery, const char* 
         }
     }
     if (cancel_delivery) {
+        // Hiding or losing a target will cancel the backend along with the keys.
+        if (sending_ && sending_->in_flight) {
+            stop_send(true);
+        }
         keyboard_.cancel_all();
     } else {
         keyboard_.release_all();
@@ -11580,15 +11584,25 @@ void App::stop_send(bool attempted, bool moved) {
         // A text sent one character at a time reports which characters were
         // acknowledged: only one in flight, such as one that timed out, may
         // have arrived. None is between characters, or before the piece went out.
-        const auto rest = output_.retry_text();
-        if (!rest.empty() && piece.text.ends_with(rest)) {
-            keep = piece.end - rest.size();
-            if (!output_.retry_uncertain()) {
+        const auto mark_suffix = [&](std::size_t remaining, bool in_flight, bool split) {
+            keep = piece.end - remaining;
+            if (!in_flight || !remaining) {
                 uncertain = keep;
-            } else if (keep > piece.begin) {
-                uncertain =
-                    keep + static_cast<std::size_t>(g_utf8_next_char(rest.c_str()) - rest.c_str());
+            } else if (split || remaining < piece.text.size()) {
+                const auto* first = piece.text.c_str() + piece.text.size() - remaining;
+                uncertain = keep + static_cast<std::size_t>(g_utf8_next_char(first) - first);
             }
+        };
+        if (const auto progress = output_.pending_text_progress(piece.text)) {
+            const auto delivered = std::min(progress->delivered, counted(piece));
+            const auto* first = piece.text.c_str();
+            const auto* rest = g_utf8_offset_to_pointer(first, static_cast<glong>(delivered));
+            mark_suffix(piece.text.size() - static_cast<std::size_t>(rest - first), progress->uncertain,
+                        progress->one_by_one);
+        } else if (output_.completed() != s.completed && output_.failures() == s.failures) {
+            keep = uncertain = piece.end;
+        } else if (const auto rest = output_.retry_text(); !rest.empty() && piece.text.ends_with(rest)) {
+            mark_suffix(rest.size(), output_.retry_uncertain(), false);
         }
     }
     // The editor keeps what is left, so the queue must not retry it as well.

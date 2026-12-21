@@ -377,6 +377,21 @@ bool OutputController::commit(const std::string& text, Origin origin, bool autom
     // An admitted long batch owns its retry even if the first chunk was refused.
     return accepted;
 }
+std::optional<OutputController::TextProgress>
+OutputController::pending_text_progress(const std::string& text) const {
+    if (queue_.size() != 1 || queue_.front()->text != text || text.empty()) {
+        return {};
+    }
+    const auto& entry = *queue_.front();
+    // While waiting for submission the sink may still report the previous commit.
+    TextProgress progress{entry.done_characters, false, entry.one_by_one};
+    if (entry.submitted) {
+        progress.delivered += target_.delivered_characters();
+        progress.uncertain = target_.character_in_flight();
+    }
+    return progress;
+}
+
 std::string OutputController::retry_text() const {
     std::string text;
     for (const auto& entry : retry_) {

@@ -5603,6 +5603,63 @@ void send_tests() {
     }
 }
 
+void interrupted_send_progress_tests() {
+    enum class Stop { Escape, Sleep, Hide, Timeout };
+    for (auto stop : {Stop::Escape, Stop::Sleep, Stop::Hide, Stop::Timeout}) {
+        for (bool between : {false, true}) {
+            TemporaryDirectory directory;
+            Options options;
+            options.config_dir = directory.path;
+            options.mode = Mode::Vr;
+            options.input = InputBackend::Ei;
+            options.start_enabled = true;
+            write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")",
+                         "ja-romaji");
+            use_fake_helper(options, directory.path, "ime-draft");
+            Sink sink;
+            App app(options, sink);
+            open_editor(app);
+            wait_until(app, [&] { return app.view().dictation->counter == "500/4000"; });
+            app.tick(clock += 6);
+            const auto original = editor_text(app);
+            sink.busy = true;
+            sink.acknowledged = 5;
+            sink.between_characters = between;
+            press(app, "Dictation-send");
+            require(sink.commit_attempts && app.view().dictation->sending, "a piece is in flight");
+            switch (stop) {
+            case Stop::Escape:
+                press(app, "Escape");
+                break;
+            case Stop::Sleep:
+                app.suspend_input(true);
+                break;
+            case Stop::Hide:
+                app.set_interaction_active(false);
+                app.set_interaction_active(true);
+                break;
+            case Stop::Timeout:
+                app.tick(clock += 6);
+                break;
+            }
+            const auto draft = *app.view().dictation;
+            require(!draft.sending && draft.text == original.substr(15) &&
+                        draft.uncertain == (between ? 0u : 3u),
+                    "an interruption skips exactly the five acknowledged multibyte characters");
+            sink.busy = false;
+            sink.acknowledged = 0;
+            press(app, "Dictation-send");
+            settle(app);
+            std::string retried;
+            for (const auto& part : sink.text) {
+                retried += part;
+            }
+            require(!app.dictation_open() && retried == draft.text,
+                    "a deliberate retry sends only the unacknowledged suffix");
+        }
+    }
+}
+
 void suspend_input_tests() {
     auto options_for = [](const fs::path& directory, const std::string& extra = "",
                           const char* scenario = "silent") {
@@ -6150,6 +6207,7 @@ int main(int argc, char** argv) {
         held_kana_mic_tests();
         modal_repeat_tests();
         send_tests();
+        interrupted_send_progress_tests();
         suspend_input_tests();
         reload_tests();
         reload_pauses_capture();

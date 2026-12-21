@@ -83,6 +83,12 @@ class OutputController : public KeySink, public TextOutput {
     // sent when delivery stopped. Not when another window took focus between
     // the characters of a commit, or before the text went out.
     bool retry_uncertain() const { return retry_uncertain_; }
+    struct TextProgress {
+        std::size_t delivered{}; // Acknowledged code points in the entire queue entry.
+        bool uncertain{}, one_by_one{};
+    };
+    // A producer sending a single piece at a time can collect its progress before cancel().
+    std::optional<TextProgress> pending_text_progress(const std::string& text) const;
     bool admit(bool produces_output) { return admit(produces_output, now_); }
     // `first_repeat`: how long a held key waits before it repeats. `stream_paced`: into a stream
     // session it repeats only at stream_key_on_the_way (stream_paced_key, R420).
