@@ -1962,12 +1962,12 @@ class App {
         Clipboard::Write write{};
         Clipboard::PasteWatch paste_watch{};
         double at{};
+        std::optional<double> queue_since{}; // Only while ready to submit the shortcut.
         std::shared_ptr<OutputController::Receipt> chord{};
     };
     std::optional<DirectPaste> direct_paste_;
     bool direct_type_only_{}; // the clipboard failed this session; phrases are typed
-    // Advances a paste; false while it waits.
-    void tick_direct_paste(double now);
+    void tick_direct_paste(double now, bool reading);
     // The phrases of this capture session as the prompt's context, at most
     // 200 code points; never logged.
     std::string direct_context_;

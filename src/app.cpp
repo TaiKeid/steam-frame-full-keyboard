@@ -10463,7 +10463,7 @@ void App::flush_direct(double now) {
         block_direct_for_window();
     }
     if (direct_paste_) {
-        tick_direct_paste(now);
+        tick_direct_paste(now, reading);
     } else if (paste && !direct_waiting_.empty() && !direct_blocked_ && !reading && output_.enabled() &&
                !keyboard_.active() && !output_.text_pending() && !output_.retry_available()) {
         // Written, never read: the keyboard owns the clipboard with this text.
@@ -10548,7 +10548,7 @@ void App::flush_direct(double now) {
     }
 }
 
-void App::tick_direct_paste(double now) {
+void App::tick_direct_paste(double now, bool reading) {
     auto& p = *direct_paste_;
     // Before Ctrl+V nothing reached the application, so the phrase is typed
     // instead; after it, the phrase may have arrived and is not repeated.
@@ -10585,9 +10585,11 @@ void App::tick_direct_paste(double now) {
     if (p.stage < 3 && direct_destination_ && destination_moved(*direct_destination_)) {
         return retain_unsent();
     }
-    // A second hand may have pressed a key since the clipboard write.
-    // Let that press end before choosing a shortcut or falling back to typing.
-    if (p.stage < 3 && keyboard_.active()) {
+    // Input can start after the clipboard write. A reading can outlive
+    // both pointers, and its eventual commit must precede the phrase.
+    // Once the chord starts, keep collecting its result even during typing.
+    if (p.stage < 3 && (reading || keyboard_.active())) {
+        p.queue_since.reset();
         return;
     }
     switch (p.stage) {
@@ -10622,8 +10624,11 @@ void App::tick_direct_paste(double now) {
         }
         // A key typed during the clipboard delay owns its place ahead of
         // the shortcut. Never spend the application's read timeout here.
+        if (!p.queue_since) {
+            p.queue_since = now;
+        }
         if (output_.text_pending() || output_.retry_available()) {
-            if (now - p.at > 2 || output_.retry_available()) {
+            if (now - *p.queue_since > 2 || output_.retry_available()) {
                 retain_unsent();
             }
             return;
@@ -10632,7 +10637,7 @@ void App::tick_direct_paste(double now) {
         const WordOutput chord(output_, p.chord);
         const SwipedOutput destination(output_, *direct_destination_, false);
         if (!tap_paste(paste, p.write)) {
-            if (now - p.at > 2) {
+            if (now - *p.queue_since > 2) {
                 retain_unsent();
             }
             return;

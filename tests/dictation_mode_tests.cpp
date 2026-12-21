@@ -1909,6 +1909,77 @@ struct FakeClipboard : Clipboard {
 };
 
 // Type as I speak with Send set to Paste: each phrase is pasted.
+void live_paste_reading_tests() {
+    enum class End { Commit, Cancel, Moved, Replaced, SlowCommit };
+    for (auto end : {End::Commit, End::Cancel, End::Moved, End::Replaced, End::SlowCommit}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        write_config(directory.path,
+                     R"(,"dictation":"server","dictation_server":"127.0.0.1",)"
+                     R"("dictation_send_paste":true,"dictation_direct":true)",
+                     "ja-romaji");
+        use_fake_helper(options, directory.path, "direct");
+        struct OrderedSink : Sink {
+            std::vector<std::size_t> commits_before_paste;
+            Delivery deliver_key(int code, int value) override {
+                if (code == KEY_V && value) {
+                    commits_before_paste.push_back(text.size());
+                }
+                return Sink::deliver_key(code, value);
+            }
+        } sink;
+        sink.window = 7;
+        FakeClipboard clipboard;
+        clipboard.sink = &sink;
+        options.clipboard = &clipboard;
+        App app(options, sink);
+        press(app, "Dictation");
+        wait_until(app, [&] { return clipboard.written.size() == 1; });
+        app.tick(clock += .02); // Take ownership before the reading starts.
+        press(app, "KeyA");
+        app.tick(clock += 2.5); // Time spent composing is not a stuck output queue.
+        require(!app.view().preedit.empty() && sink.commits_before_paste.empty() && sink.text.empty() &&
+                    app.listening(),
+                "a reading opened during the clipboard delay keeps the phrase waiting");
+        if (end == End::Moved) {
+            ++sink.window;
+            settle(app);
+            require(!app.listening() && sink.keys.empty() && sink.text.empty(),
+                    "a change of target during composition pauses the phrase");
+            continue;
+        }
+        if (end == End::Replaced) {
+            clipboard.available = false;
+        }
+        sink.busy = end == End::SlowCommit;
+        press(app, end == End::Cancel ? "Backspace" : "Enter");
+        if (end == End::SlowCommit) {
+            app.tick(clock += .2);
+            require(app.listening() && sink.commits_before_paste.empty(),
+                    "the released reading gets time to reach the receiver");
+            sink.busy = false;
+        }
+        settle(app);
+        require(app.view().preedit.empty() && clipboard.written.size() == 1,
+                "the original offer is used once");
+        if (end == End::Replaced) {
+            require(sink.commits_before_paste.empty() &&
+                        sink.text == std::vector<std::string>{"あ", "Hello there."},
+                    "ownership loss falls back to typing only after the reading commits");
+        } else {
+            require(sink.commits_before_paste ==
+                            std::vector<std::size_t>{end == End::Cancel ? 0u : 1u} &&
+                        (end == End::Cancel ? sink.text.empty()
+                                            : sink.text == std::vector<std::string>{"あ"}),
+                    "commit or discard the reading before issuing exactly one paste");
+        }
+    }
+}
+
 void direct_paste_tests() {
     TemporaryDirectory directory;
     Options options;
@@ -6810,6 +6881,7 @@ int main(int argc, char** argv) {
         queued_case_tests();
         direction_tests();
         direct_tests();
+        live_paste_reading_tests();
         direct_paste_tests();
         dictation_destination_tests();
         terminal_edit_key_tests();
