@@ -728,7 +728,7 @@ class App {
     void discard_lost_chip_input();
     bool chinese_input_pending() const;
     bool japanese_holding() const {
-        return japanese_wait_ || pinyin_swipe_was_open_ || pending_tap_ || !held_input_.empty();
+        return japanese_wait_ || pinyin_swipe_pending_ || pending_tap_ || !held_input_.empty();
     }
     // Whether 変換 waits for its answer with nothing pressed after it. ⌫,
     // Esc and ↶ then leave it at once, as on a phone, and its answer is
@@ -974,7 +974,7 @@ class App {
     // Return the time the following edit can actually begin, after decoding.
     double finish_swipe_for_key(double now);
     void continue_pinyin_swipe(const char* word);
-    std::optional<bool> pinyin_swipe_was_open_;
+    bool pinyin_swipe_pending_{};
     void apply_swipe(const SwipeService::Result& result);
     void choose_swipe(int index);
     void forget_failed_swipe();
@@ -2110,10 +2110,6 @@ class App {
     bool reading_open() const { return !composition_.empty() || (cjk_ && !cjk_->empty()); }
     template <class Repeat> void stop_local_repeat(std::optional<Repeat>& repeat);
     bool continue_held_backspace(double now);
-    // In the editor, a reading that starts over a selection replaces it at
-    // once, as a PC's input method does, rather than leave it lit until the
-    // commit. A target's selection can't be known, so only the editor's.
-    void reading_replaces_selection(bool was_open);
     void start_reading_repeat(unsigned pointer, const Key& key, const std::set<int>& modifiers,
                               double now);
 

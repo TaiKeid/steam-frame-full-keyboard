@@ -371,6 +371,8 @@ if scenario == "liveshift":
     replies = ["I have 25 dollars and fifty cents."]
 if scenario == "verylong":
     replies = [" ".join("word%d" % i for i in range(60))]
+if scenario == "ime-draft":
+    replies = ["あ" * 500]
 if scenario in ("full-draft", "cut-draft"):
     # Each phrase adds 500 code points including its joining space.
     replies = ["a" * 500] + ["b" * 499] * 8 + ["c" * (500 if scenario == "cut-draft" else 499)]
@@ -3791,6 +3793,65 @@ void mixed_send_limit_test() {
             "one Send delivers both phrases once in order");
 }
 
+void long_draft_conversion_tests() {
+    for (const bool chinese : {false, true}) {
+        if (chinese && !CjkComposer::supported("chinese-pinyin-simplified")) {
+            continue;
+        }
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")",
+                     chinese ? "zh-cn-pinyin" : "ja-romaji");
+        use_fake_helper(options, directory.path, "ime-draft");
+        Sink sink;
+        App app(options, sink);
+        for (int count = 500; count <= 5000; count += 500) {
+            press(app, "Dictation");
+            press(app, "Dictation");
+            const auto counter = std::to_string(count) + "/4000";
+            wait_until(app, [&] { return app.view().dictation->counter == counter; });
+            app.tick(clock += 6); // Reveal all 500 characters.
+            if (count < 4500) {
+                continue;
+            }
+            const auto original = editor_text(app);
+            const auto select_one = [&] {
+                press(app, "ShiftLeft");
+                press(app, "ArrowLeft");
+            };
+            const auto convert = [&] {
+                type_text(app, chinese ? "nihao" : "kana");
+                const auto view = app.view();
+                require(view.dictation->selection_begin == view.dictation->selection_end &&
+                            view.disabled_keys.contains("Dictation-cut") &&
+                            view.disabled_keys.contains("Dictation-copy"),
+                        "the reading hides the selection until committed or cancelled");
+                press(app, chinese ? "Space" : "Enter");
+                settle(app);
+            };
+            select_one();
+            convert();
+            require(app.view().dictation->preedit_end > 0, "a longer conversion stays provisional");
+            press(app, "Escape");
+            const auto restored = *app.view().dictation;
+            require(restored.text == original && restored.selection_end == original.size() &&
+                        restored.selection_begin == original.size() - 3,
+                    "cancel after refusal restores the original text and selection");
+            select_one();
+            convert();
+            const auto draft = *app.view().dictation;
+            const auto expected = original.substr(0, original.size() - 6) + (chinese ? "你好" : "かな");
+            require(draft.text == expected && draft.preedit_end == 0 && draft.counter == counter &&
+                        sink.text.empty(),
+                    "an equal-length conversion can use the selected speech above the typing limit");
+        }
+    }
+}
+
 void long_draft_tests() {
     for (auto [clipped, held] : {std::pair{false, false}, {true, false}, {false, true}, {true, true}}) {
         TemporaryDirectory directory;
@@ -3840,7 +3901,8 @@ void long_draft_tests() {
             settle(app);
             const auto view = app.view();
             require(view.dictation && !app.listening() && view.dictation->counter == "5000/4000" &&
-                        view.dictation->text == expected && sink.text.empty() && !view.dictation->sending,
+                        view.dictation->text == expected && sink.text.empty() &&
+                        !view.dictation->sending,
                     "a clipped final phrase stays in the editor for review instead of sending");
             const auto& draft = *view.dictation;
             const auto area = editor_text_area(view);
@@ -5793,6 +5855,7 @@ int main(int argc, char** argv) {
         hosted_start_during_download_tests();
         hosted_start_modal_tests();
         test_race_tests();
+        long_draft_conversion_tests();
         long_draft_tests();
         send_during_reveal_tests();
         direct_esc_tests();
