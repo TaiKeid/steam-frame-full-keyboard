@@ -69,6 +69,15 @@ class Clipboard {
             writing = false;
         }
     };
+    // All three dictation paths keep the same offer under observation until
+    // readers have finished and the destination has had time to insert it.
+    enum class PasteResult { Waiting, Complete, Uncertain, NotTaken };
+    struct PasteWatch {
+        std::optional<std::uint64_t> after; // Captured just before the trigger key.
+        std::optional<double> last_read;
+        PasteResult check(std::optional<Transfers> readers, double now, double deadline,
+                          bool chord_pending = false);
+    };
     virtual std::optional<Transfers> transfers(Write) const { return Transfers{served()}; }
     // Called just before the triggering key. Never wait for compositor I/O here.
     virtual std::optional<std::uint64_t> paste_boundary(Write write) {

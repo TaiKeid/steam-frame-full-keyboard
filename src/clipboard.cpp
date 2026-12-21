@@ -947,6 +947,28 @@ class XClipboard final : public Clipboard {
 };
 } // namespace
 
+Clipboard::PasteResult Clipboard::PasteWatch::check(std::optional<Transfers> readers, double now,
+                                                    double deadline, bool chord_pending) {
+    // A clipboard manager can finish first. Watch the offer through the whole
+    // quiet interval and restart that interval on each later completion.
+    if (!readers || (after && readers->failed_after(*after))) {
+        return PasteResult::Uncertain;
+    }
+    if (after && readers->completed_after(*after)) {
+        after = readers->last_complete;
+        last_read = now;
+    }
+    if (last_read && !readers->writing && now - *last_read >= .1 && !chord_pending) {
+        return PasteResult::Complete;
+    }
+    // One deadline for the chord, including readers that never finish.
+    if (now >= deadline) {
+        const bool active = after && readers->writing_after(*after);
+        return last_read || active ? PasteResult::Uncertain : PasteResult::NotTaken;
+    }
+    return PasteResult::Waiting;
+}
+
 std::unique_ptr<Clipboard> make_clipboard(std::filesystem::path x11_sockets,
                                           std::filesystem::path runtime) {
     return std::make_unique<XClipboard>(std::move(x11_sockets), std::move(runtime));

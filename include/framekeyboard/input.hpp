@@ -68,6 +68,8 @@ class KeySink {
     virtual bool can_resume() const { return false; }
     virtual bool text_available() { return false; }
     virtual bool commit_text(const std::string&) { return false; }
+    // A dictated chunk can require a longer clipboard acknowledgement than an individual key.
+    virtual bool commit_dictation_text(const std::string& text) { return commit_text(text); }
     // Delete characters before the cursor, then insert text, as one ordered
     // transport request. Only transports that order both actions offer it.
     virtual bool replaces_text() { return false; }

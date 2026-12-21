@@ -144,6 +144,9 @@ class OutputController : public KeySink, public TextOutput {
     // A longer composition is admitted as one bounded batch, then delivered
     // in paced commits. True transfers all retry ownership to this queue.
     bool commit_text(const std::string& text) override { return commit(text, Origin::Generated); }
+    bool commit_dictation_text(const std::string& text) override {
+        return commit(text, Origin::Dictation);
+    }
     bool commit_swipe_text(const std::string& text, bool automatic_prefix) override {
         return commit(text, Origin::Generated, automatic_prefix);
     }
@@ -216,7 +219,7 @@ class OutputController : public KeySink, public TextOutput {
     std::optional<bool> num_lock_state() override { return target_.num_lock_state(); }
 
   private:
-    enum class Origin { Generated, DirectKey, Replacement, Completion };
+    enum class Origin { Generated, Dictation, DirectKey, Replacement, Completion };
     struct Entry {
         std::string text;
         std::size_t delete_before{}; // Text entries only: deletions sent with the text.

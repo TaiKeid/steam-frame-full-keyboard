@@ -573,14 +573,14 @@ void desktop_entry() {
         std::optional<bool> desktop_result(std::uint64_t) const override {
             return elsewhere_only ? std::optional<bool>(false) : owned;
         }
-        std::uint64_t older{};
+        std::uint64_t older{}, failed{};
         bool writing{};
         std::uint64_t served() const override { return taken + older; }
         std::optional<Transfers> transfers(Write write) const override {
             if (write.number != written.size() || write.target != Target::Desktop) {
                 return {};
             }
-            return Transfers{taken, 0, writing};
+            return Transfers{taken, failed, writing};
         }
     } clipboard;
     sink->set_desktop_paste(&clipboard);
@@ -725,6 +725,44 @@ void desktop_entry() {
     sink->pump();
     require(!sink->output_blocked() && sink->commit_text("😀"), "taken: the terminal paste succeeded");
     sink->set_terminal_hint(false);
+    // A manager can complete before the intended application asks for the
+    // same dictated chunk. Do not retire that piece on the first read.
+    for (bool fail : {true, false}) {
+        server.keys.clear();
+        clipboard.taken = clipboard.failed = 0;
+        require(!sink->commit_dictation_text("日本語"), "a dictation paste starts");
+        for (int i = 0; i < 8; ++i) {
+            now += EiSink::entry_gap;
+            sink->pump();
+        }
+        server.until([&] { return server.keys.size() == 4; });
+        ++clipboard.taken;
+        sink->pump();
+        require(sink->text_pending() && sink->output_blocked(),
+                "the manager read alone does not finish a dictated chunk");
+        now += .01667;
+        if (fail) {
+            clipboard.failed = 2;
+            sink->pump();
+            require(!sink->commit_dictation_text("日本語") && !sink->text_pending() &&
+                        sink->delivered_characters() == 0,
+                    "a late failure retains the whole chunk");
+        } else {
+            clipboard.writing = true;
+            now += .2;
+            sink->pump();
+            require(sink->output_blocked(), "the next transfer can outlast the quiet interval");
+            clipboard.writing = false;
+            ++clipboard.taken;
+            sink->pump();
+            now += .05;
+            sink->pump();
+            require(sink->output_blocked(), "a second completion restarts the quiet interval");
+            now += .06;
+            sink->pump();
+            require(sink->commit_dictation_text("日本語"), "the settled chunk succeeds");
+        }
+    }
     // A terminal with no paste key: nothing is written or pressed.
     sink->set_edit_keys([] { return EditKeys::SelectionOnly; });
     server.keys.clear();

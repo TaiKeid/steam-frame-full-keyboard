@@ -157,13 +157,14 @@ bool EiSink::text_available() {
     service_text();
     return !disconnected_ && resumed_ && text_ && text_->ready();
 }
-bool EiSink::commit_text(const std::string& text) {
+bool EiSink::commit(const std::string& text, bool dictation) {
     follow_focus(); // Decided by the window that has the keys now.
     if (entry_ && entry_->unread && !entry_->stopped && entry_->text == text && !entry_->deletions) {
         if (entry_->no_fallback || private_text_) {
             entry_->unread = false;
             entry_->failed = true;
-            return enter(text, 0); // Collect the original refusal without a new Gamescope request.
+            return enter(text, 0,
+                         dictation); // Collect the original refusal without a new Gamescope request.
         }
         // No one read the paste, as Moonlight's own windows don't: they take
         // Gamescope's typing, and nothing of the paste arrived. Until
@@ -183,7 +184,7 @@ bool EiSink::commit_text(const std::string& text) {
         return ok;
     }
     if (entry_ || needs_entry(text)) {
-        return enter(text, 0);
+        return enter(text, 0, dictation);
     }
     last_entry_ = false;
     if (!text_ || !text_->pending()) {
@@ -349,7 +350,7 @@ bool EiSink::needs_entry(const std::string& text) {
                return stream_now_ ? static_cast<unsigned char>(c) > 0x7e : c < 0x20 || c > 0x7e;
            });
 }
-bool EiSink::enter(const std::string& text, std::size_t deletions) {
+bool EiSink::enter(const std::string& text, std::size_t deletions, bool dictation) {
     if (entry_) {
         // The first call starts entry; repeating it reports the result.
         if (entering() || text != entry_->text || deletions != entry_->deletions) {
@@ -402,6 +403,10 @@ bool EiSink::enter(const std::string& text, std::size_t deletions) {
                                    : clipboard->write_for_desktop(text, desktop_compositor());
         if (entry.stream) {
             entry.served = clipboard->served(); // Baseline for the streaming client's reader history.
+        } else if (dictation) {
+            // Only dictated chunks need the quiet interval. Do not add it to
+            // every key, IME choice or emoji delivered through Desktop Paste.
+            entry.dictation_paste.emplace();
         }
         entry.paste_at = entry.keys.size();
         for (const int modifier : paste.modifiers) {
@@ -498,6 +503,13 @@ void EiSink::advance_entry() {
             const auto readers = clipboard
                                      ? clipboard->transfers({*entry.write, Clipboard::Target::Desktop})
                                      : std::nullopt;
+            if (entry.dictation_paste) {
+                const auto result = entry.dictation_paste->check(readers, clock_(), entry.deadline);
+                entry.taken = result == Clipboard::PasteResult::Complete;
+                entry.failed = entry.uncertain = result == Clipboard::PasteResult::Uncertain ||
+                                                 result == Clipboard::PasteResult::NotTaken;
+                return;
+            }
             if (!readers || readers->failed_after(entry.served)) {
                 entry.failed = entry.uncertain = true;
                 return;
@@ -599,6 +611,9 @@ void EiSink::advance_entry() {
             return;
         }
         entry.served = *boundary;
+        if (entry.dictation_paste) {
+            entry.dictation_paste->after = *boundary;
+        }
     }
     // A streaming client's paste shortcut goes out whole once the clipboard
     // holds the text: its keys all differ, so none reads as a repeat, and

@@ -61,6 +61,9 @@ class ShellRouter : public KeySink {
     bool can_resume() const override { return !on_ && inner_.can_resume(); }
     bool text_available() override { return on_ || inner_.text_available(); }
     bool commit_text(const std::string& text) override;
+    bool commit_dictation_text(const std::string& text) override {
+        return on_ ? commit_text(text) : inner_.commit_dictation_text(text);
+    }
     bool replaces_text() override { return !on_ && inner_.replaces_text(); }
     bool replace_text(std::size_t count, const std::string& text) override {
         return !on_ && inner_.replace_text(count, text);

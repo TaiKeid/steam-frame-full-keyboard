@@ -24,7 +24,8 @@ class EiSink : public KeySink {
     bool take_input_reset() override;
     bool can_resume() const override { return true; }
     bool text_available() override;
-    bool commit_text(const std::string& text) override;
+    bool commit_text(const std::string& text) override { return commit(text, false); }
+    bool commit_dictation_text(const std::string& text) override { return commit(text, true); }
     // Local text always replaces in one ordered input-method request. While that
     // connection is briefly down, replacing fails instead of falling back to
     // separate libei Backspace keys, which would delete the word and type nothing.
@@ -106,6 +107,7 @@ class EiSink : public KeySink {
         std::size_t paste_at{};             // key index of Ctrl+V's first event
         std::size_t paste_trigger{};        // key index after the paste key's down
         std::uint64_t served{}; // Stream reader history, or the last Desktop request started before V.
+        std::optional<Clipboard::PasteWatch> dictation_paste;
         double deadline{};
         std::optional<double> clipboard_since; // When Ctrl+V first waited for the clipboard.
         bool taken{};
@@ -132,7 +134,8 @@ class EiSink : public KeySink {
         return entry.private_text ? nullptr : entry.stream ? stream_paste_ : desktop_paste_;
     }
     bool needs_entry(const std::string& text);
-    bool enter(const std::string& text, std::size_t deletions);
+    bool commit(const std::string& text, bool dictation);
+    bool enter(const std::string& text, std::size_t deletions, bool dictation = false);
     void advance_entry();
     void follow_stream_reads(Entry& entry, const Clipboard* clipboard);
     void release_entry_keys();

@@ -10504,7 +10504,7 @@ void App::flush_direct(double now) {
             direct_destination_ = output_.focus(); // the session's first text
         }
         const SwipedOutput destination(output_, *direct_destination_, false);
-        if (!output_.commit_text(commit)) {
+        if (!output_.commit_dictation_text(commit)) {
             std::cout << "Type as I speak: the target refused a phrase.\n" << std::flush;
             direct_blocked_ = true;
             pause_capture();
@@ -10659,18 +10659,19 @@ void App::tick_direct_paste(double now) {
         if (p.chord->invalid) {
             return give_up("Ctrl+V failed", "dictation.paste-uncertain");
         }
-        switch (check_paste(p.write, p.paste_watch, p.at, now, p.chord->pending != 0)) {
-        case PasteResult::Uncertain:
+        switch (
+            p.paste_watch.check(clipboard()->transfers(p.write), now, p.at + 2, p.chord->pending != 0)) {
+        case Clipboard::PasteResult::Uncertain:
             return give_up("clipboard transfer interrupted", "dictation.paste-uncertain");
-        case PasteResult::NotTaken:
+        case Clipboard::PasteResult::NotTaken:
             return give_up("the application did not take the pasted phrase",
                            "dictation.paste-not-taken");
-        case PasteResult::Complete:
+        case Clipboard::PasteResult::Complete:
             std::cout << "Type as I speak: phrase pasted.\n" << std::flush;
             direct_paste_.reset();
             dirty = true;
             return;
-        case PasteResult::Waiting:
+        case Clipboard::PasteResult::Waiting:
             return;
         }
     }
@@ -11438,7 +11439,7 @@ bool App::tick_send(double now) {
         case SendPiece::Kind::Space:
             // Only Send types at the chosen pace; it is reset when Send ends.
             output_.set_character_gap(settings_.dictation_send_gap / 1000.0);
-            accepted = output_.commit_text(piece.text);
+            accepted = output_.commit_dictation_text(piece.text);
             break;
         case SendPiece::Kind::Break:
             accepted = output_.tap({KEY_LEFTSHIFT, KEY_ENTER});
@@ -11557,29 +11558,6 @@ Clipboard* App::clipboard() {
     return clipboard_.get();
 }
 
-App::PasteResult App::check_paste(Clipboard::Write write, PasteWatch& watch, double since, double now,
-                                  bool chord_pending) {
-    // A clipboard manager can finish first. Watch the offer through the whole
-    // quiet interval and restart that interval on each later completion.
-    const auto readers = clipboard()->transfers(write);
-    if (!readers || (watch.after && readers->failed_after(*watch.after))) {
-        return PasteResult::Uncertain;
-    }
-    if (watch.after && readers->completed_after(*watch.after)) {
-        watch.after = readers->last_complete;
-        watch.last_read = now;
-    }
-    if (watch.last_read && !readers->writing && now - *watch.last_read >= .1 && !chord_pending) {
-        return PasteResult::Complete;
-    }
-    // One deadline for the chord, including readers that never finish.
-    if (now - since > 2) {
-        const bool active = watch.after && readers->writing_after(*watch.after);
-        return watch.last_read || active ? PasteResult::Uncertain : PasteResult::NotTaken;
-    }
-    return PasteResult::Waiting;
-}
-
 bool App::tick_paste(double now) {
     auto& s = *sending_;
     const auto& piece = s.pieces[s.next];
@@ -11658,17 +11636,18 @@ bool App::tick_paste(double now) {
         if (output_.failures() != s.failures) {
             return give_up("dictation.send-paste-failed");
         }
-        switch (check_paste(s.paste_write, s.paste_watch, s.paste_at, now, output_.text_pending())) {
-        case PasteResult::Uncertain:
+        switch (s.paste_watch.check(clipboard()->transfers(s.paste_write), now, s.paste_at + 2,
+                                    output_.text_pending())) {
+        case Clipboard::PasteResult::Uncertain:
             stop_send(true);
             return true;
-        case PasteResult::NotTaken:
+        case Clipboard::PasteResult::NotTaken:
             return give_up("dictation.send-paste-not-taken");
-        case PasteResult::Complete:
+        case Clipboard::PasteResult::Complete:
             s.since = now;
             finish_piece(now);
             return true;
-        case PasteResult::Waiting:
+        case Clipboard::PasteResult::Waiting:
             return false;
         }
         return false;

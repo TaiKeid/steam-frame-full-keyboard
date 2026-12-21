@@ -118,6 +118,9 @@ class NativeReplacement : public KeySink {
     bool can_resume() const override { return local_.can_resume(); }
     bool text_available() override { return local_.text_available(); }
     bool commit_text(const std::string& text) override;
+    bool commit_dictation_text(const std::string& text) override {
+        return remote_ || pending_id_ ? commit_text(text) : local_.commit_dictation_text(text);
+    }
     // Steam fields order Backspace through acknowledged helper keys instead.
     bool replaces_text() override { return !remote_ && local_.replaces_text(); }
     bool replace_text(std::size_t delete_before, const std::string& text) override {

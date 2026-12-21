@@ -666,7 +666,8 @@ void OutputController::cancel_caret_edits() {
         if (!entry->caret_edit) {
             return false;
         }
-        if (entry->origin == Origin::Generated && !entry->text.empty()) {
+        if ((entry->origin == Origin::Generated || entry->origin == Origin::Dictation) &&
+            !entry->text.empty()) {
             // Enter explicitly chooses a fresh destination for standalone
             // text already offered for retry. Its generated space is no
             // longer appropriate at the new caret.
@@ -945,9 +946,10 @@ void OutputController::drain(bool fresh_tick) {
                                              (entry->text.c_str() + entry->done_bytes)))
                     : entry->text;
             const bool in_flight = target_.character_in_flight();
-            const bool accepted = entry->delete_before
-                                      ? target_.replace_text(entry->delete_before, entry->text)
-                                      : target_.commit_text(piece);
+            const bool accepted =
+                entry->delete_before ? target_.replace_text(entry->delete_before, entry->text)
+                : entry->origin == Origin::Dictation ? target_.commit_dictation_text(piece)
+                                                     : target_.commit_text(piece);
             const bool pending = !accepted && target_.text_pending();
             if (entry->repeat && (accepted || pending)) {
                 last_repeat_sent_ = entry->repeat_order;

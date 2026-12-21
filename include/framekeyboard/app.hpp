@@ -1824,15 +1824,6 @@ class App {
     void run_editor_command(EditorCommand command, bool extend);
     // Keeps the cursor's line inside the editor after an edit or a move.
     void follow_cursor();
-    // The editor and live dictation share the same transfer and settling rules.
-    struct PasteWatch {
-        std::optional<std::uint64_t> after; // Set just before the paste key.
-        std::optional<double> last_read;
-    };
-    enum class PasteResult { Waiting, Complete, Uncertain, NotTaken };
-    PasteResult check_paste(Clipboard::Write write, PasteWatch& watch, double since, double now,
-                            bool chord_pending);
-
     // Send (docs/dictation.md, Send). Pieces go to the output queue one at a
     // time, each once the previous one is delivered, so a failure knows how
     // much arrived; delivered text leaves the editor as it goes.
@@ -1849,7 +1840,7 @@ class App {
         // fetch it, 3 awaiting delivery and the end of the settling interval.
         int paste_stage{};
         Clipboard::Write paste_write;
-        PasteWatch paste_watch;
+        Clipboard::PasteWatch paste_watch;
         double paste_at{};
         // The destination when Send was pressed: every piece is for it.
         OutputFocus destination;
@@ -1969,7 +1960,7 @@ class App {
         std::string text; // never logged
         int stage{1};
         Clipboard::Write write{};
-        PasteWatch paste_watch{};
+        Clipboard::PasteWatch paste_watch{};
         double at{};
         std::shared_ptr<OutputController::Receipt> chord{};
     };
