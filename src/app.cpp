@@ -11409,12 +11409,6 @@ bool App::tick_paste(double now) {
         stop_send(false, destination_moved(s.destination));
         return true;
     }
-    // Preserve the draft if a reader only got a prefix, even if another
-    // reader (such as a clipboard manager) completed its transfer too.
-    if (s.paste_stage >= 3 && clipboard()->partial_writes() != s.paste_partial) {
-        stop_send(true);
-        return true;
-    }
     switch (s.paste_stage) {
     case 0:
         // As for typing: nothing held, earlier output delivered.
@@ -11453,8 +11447,16 @@ bool App::tick_paste(double now) {
         if (paste.empty()) {
             return give_up("dictation.send-paste-failed");
         }
-        s.paste_served = clipboard()->served();
-        s.paste_partial = clipboard()->partial_writes();
+        const auto readers = clipboard()->transfers(s.paste_write);
+        if (!readers) {
+            return give_up("dictation.send-clipboard-unavailable");
+        }
+        // A clipboard manager that started before Ctrl+V cannot confirm
+        // delivery, even if its transfer outlasts the initial 150 ms.
+        if (readers->writing) {
+            return now - s.paste_at > 2 ? give_up("dictation.send-clipboard-unavailable") : false;
+        }
+        s.paste_readers = *readers;
         s.completed = output_.completed();
         s.failures = output_.failures();
         const SwipedOutput destination(output_, s.destination, false);
@@ -11466,26 +11468,37 @@ bool App::tick_paste(double now) {
         s.paste_at = now;
         return false;
     }
-    case 3:
+    default: {
+        // A clipboard manager may finish before the application. Wait for
+        // all observed transfers of this offer, with one deadline from Ctrl+V.
+        const auto readers = clipboard()->transfers(s.paste_write);
+        if (!readers || readers->partial != s.paste_readers.partial) {
+            stop_send(true);
+            return true;
+        }
         if (output_.failures() != s.failures) {
             return give_up("dictation.send-paste-failed");
         }
-        if (clipboard()->served() != s.paste_served) {
+        if (readers->complete != s.paste_readers.complete) {
+            s.paste_readers = *readers;
             s.paste_stage = 4;
-            s.paste_at = now;
-        } else if (now - s.paste_at > 2) {
+            s.paste_settled = now;
+        }
+        if (s.paste_stage == 4 && !readers->writing && now - s.paste_settled >= .1 &&
+            !output_.text_pending()) {
+            s.since = now;
+            finish_piece(now);
+            return true;
+        }
+        if (now - s.paste_at > 2) {
+            if (readers->writing || s.paste_stage == 4) {
+                stop_send(true);
+                return true;
+            }
             return give_up("dictation.send-paste-not-taken");
         }
         return false;
-    default:
-        // The application has the text; give it a moment to insert it
-        // before the mode closes and later keys can overtake it.
-        if (now - s.paste_at < .1 || output_.text_pending()) {
-            return false;
-        }
-        s.since = now;
-        finish_piece(now);
-        return true;
+    }
     }
 }
 

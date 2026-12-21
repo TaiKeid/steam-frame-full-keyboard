@@ -250,14 +250,31 @@ template <typename P> void nested_desktop() {
     const auto third = clipboard->write(draft);
     require(server.pump_until([&] { return clipboard->desktop_result(third).value_or(false); }),
             "the desktop owns the long draft");
+    require(!clipboard->transfers(second), "an earlier write cannot acknowledge this draft");
+    require(paste<P>(server) == draft, "a clipboard manager can read the entire draft first");
     const int stalled = request_paste<P>(server, O_NONBLOCK);
-    require(server.pump_until([&] { return clipboard->partial_writes() == 1; }),
+    require(server.pump_until([&] { return clipboard->transfers(third)->writing; }),
+            "a second reader still owns an active transfer");
+    const auto pending = clipboard->transfers(third);
+    require(pending->complete == 1 && pending->partial == 0 && pending->writing,
+            "a complete transfer does not hide a stalled reader");
+    require(server.pump_until([&] { return clipboard->transfers(third)->partial == 1; }),
             "a stalled reader times out after a partial write");
     close(stalled);
-    require(clipboard->served() == 2, "a prefix is never a complete paste");
-    require(paste<P>(server) == draft && clipboard->served() == 3,
+    require(clipboard->served() == 3 && !clipboard->transfers(third)->writing,
+            "a prefix is never a complete paste");
+    require(paste<P>(server) == draft && clipboard->served() == 4,
             "a reader that drains the pipe gets the complete multibyte draft after a timeout");
+    const auto finished = clipboard->transfers(third);
+    require(finished->complete == 2 && finished->partial == 1 && !finished->writing,
+            "a later success cannot mask an earlier partial transfer");
 
+    const auto fourth = clipboard->write(draft);
+    require(server.pump_until([&] { return clipboard->desktop_result(fourth).value_or(false); }),
+            "the same text can be offered again");
+    const auto fresh = clipboard->transfers(fourth);
+    require(fresh && !fresh->complete && !fresh->partial && !fresh->writing,
+            "each write has independent reader state");
     const int blocked = request_paste<P>(server);
     char first_byte;
     require(read(blocked, &first_byte, 1) == 1, "a blocking pipe has started to fill");

@@ -1836,8 +1836,9 @@ class App {
         // fetch it, 3 Ctrl+V sent, waiting for the application's request,
         // 4 a short wait for it to insert the text.
         int paste_stage{};
-        std::uint64_t paste_write{}, paste_served{}, paste_partial{};
-        double paste_at{};
+        std::uint64_t paste_write{};
+        Clipboard::Transfers paste_readers;
+        double paste_at{}, paste_settled{};
         // The destination when Send was pressed: every piece is for it.
         OutputFocus destination;
     };

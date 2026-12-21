@@ -2449,11 +2449,17 @@ void paste_tests() {
         require(app.dictation_open() && editor_text(app) == "kept",
                 "a paste nobody takes keeps the text");
     }
-    {
-        // One Wayland reader stalls after a prefix. A second reader can
-        // finish, but cannot establish that the target got the entire draft.
-        struct PartialClipboard : FakeClipboard {
-            std::uint64_t partial_writes() const override { return served(); }
+    enum class Readers { PartialFirst, PartialLast, BothComplete, Stalled, Superseded };
+    for (auto scenario : {Readers::PartialFirst, Readers::PartialLast, Readers::BothComplete,
+                          Readers::Stalled, Readers::Superseded}) {
+        struct TwoReaders : FakeClipboard {
+            Transfers progress;
+            std::optional<Transfers> transfers(std::uint64_t number) const override {
+                if (number != written.size()) {
+                    return {};
+                }
+                return progress;
+            }
         } clipboard;
         Sink sink;
         clipboard.sink = &sink;
@@ -2461,11 +2467,44 @@ void paste_tests() {
         App app(options, sink);
         open_editor(app);
         type_text(app, "review");
+        if (scenario == Readers::BothComplete) {
+            clipboard.progress.writing = true;
+        }
         press(app, "Dictation-send");
+        if (scenario == Readers::BothComplete) {
+            app.tick(clock += .05);
+            app.tick(clock += .2);
+            require(sink.keys.empty(), "a pre-existing clipboard read must finish before Ctrl+V");
+            clipboard.progress = {1, 0, false};
+        }
+        wait_until(app, [&] { return clipboard.served() == 1; }); // Ctrl+V reached the private sink.
+        if (scenario == Readers::PartialFirst) {
+            clipboard.progress.partial = 1;
+            app.tick(clock += .01);
+            ++clipboard.progress.complete;
+        } else {
+            ++clipboard.progress.complete;
+            app.tick(clock += .01);
+            clipboard.progress.writing = true;
+            app.tick(clock += .2); // Beyond the first reader's normal settling time.
+            require(app.dictation_open() && app.view().dictation->sending,
+                    "Send waits for a second reader even after the first transfer succeeded");
+            if (scenario == Readers::BothComplete) {
+                clipboard.progress = {3, 0, false};
+                settle(app);
+                require(!app.dictation_open(), "two complete transfers finish normally");
+                continue;
+            }
+            if (scenario == Readers::PartialLast) {
+                clipboard.progress = {1, 1, false};
+            } else if (scenario == Readers::Superseded) {
+                clipboard.write("new offer");
+            }
+        }
         settle(app);
         require(app.dictation_open() && editor_text(app) == "review" &&
                     app.view().dictation->uncertain == 6 && !app.view().dictation->sending,
-                "an incomplete paste preserves the entire draft and marks possible delivery");
+                "an uncertain paste keeps the draft marked for review");
     }
     {
         Sink sink;
