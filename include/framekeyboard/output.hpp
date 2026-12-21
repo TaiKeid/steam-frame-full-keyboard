@@ -107,6 +107,15 @@ class OutputController : public KeySink, public TextOutput {
     // in order. cancel() also abandons them, for a target that is gone.
     void release_holds();
     void cancel();
+    // Stop a live dictation run before changing targets. Return only the
+    // unacknowledged speech, never manual keys, shortcuts or private input.
+    struct InterruptedDictation {
+        std::string text;
+        std::shared_ptr<const bool> ack;
+        std::size_t awaiting_bytes{};
+        void collect();
+    };
+    InterruptedDictation interrupt_dictation();
     // Runs `stop`, which cancels output, keeping a rest kept for an explicit
     // retry and the status that asks for it: a gate that only pauses output
     // leaves the retry for once it opens. cancel() itself still drops both.

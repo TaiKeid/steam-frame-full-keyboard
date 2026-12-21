@@ -80,6 +80,9 @@ class KeySink {
     // Stop unsent generated delivery, retaining the submitted request's result and ordering
     // barrier for its owner to collect. Never edits text that already arrived.
     virtual void finish_delivery() {}
+    // Optional receipt for the last submitted unit when cancelling paced
+    // speech. The input thread observes the reply without retaining text.
+    virtual std::shared_ptr<const bool> pending_text_ack() { return {}; }
     // Omit a generated leading space only if the current request is still
     // unpublished. Keep its original identity for polling and acknowledgment.
     virtual void omit_automatic_space() {}

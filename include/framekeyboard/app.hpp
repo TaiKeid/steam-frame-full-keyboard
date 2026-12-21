@@ -352,8 +352,8 @@ class App {
         dirty |= native_session_ != open;
         native_session_ = open;
     }
-    // The Steam keyboard request the panel serves, 0 for none. Type as I
-    // speak stops when it changes: its phrases belong to the old field.
+    // The Steam keyboard request the panel serves, 0 for none. A change
+    // pauses live dictation until the user explicitly chooses a target.
     void set_native_request(std::uint64_t request);
     bool allows_movement(MoveSource source) const {
         // Corner resizers and curve bars work in either movement mode; only
@@ -1904,13 +1904,15 @@ class App {
     bool direct_{};
     // Capturing, or phrases not yet typed.
     // A session lasts until its last phrase is out of the output queue too,
-    // so Esc and a field change can still drop it.
+    // so Esc can discard it and a field change can pause it.
     // A failed phrase waiting for Enter's retry still belongs to the session,
     // so Esc can drop it.
     bool direct_active() const {
-        return direct_ &&
-               (capturing_ || phrases_pending() || !direct_waiting_.empty() ||
-                direct_paste_.has_value() || output_.text_pending() || output_.retry_available());
+        return direct_ && (capturing_ || phrases_pending() || direct_pending() ||
+                           output_.text_pending() || output_.retry_available());
+    }
+    bool direct_pending() const {
+        return !direct_waiting_.empty() || !direct_rest_.text.empty() || direct_paste_.has_value();
     }
     // Characters waiting before listening pauses.
     static constexpr long max_direct_waiting = 1000;
@@ -1976,14 +1978,18 @@ class App {
     // The target refused the front phrase outright, so the queue kept no
     // retry: it waits for Enter, which is not sent, or Esc.
     bool direct_blocked_{};
+    // A focus interruption must survive focus returning and late recognition.
+    bool direct_focus_pause_{};
+    OutputController::InterruptedDictation direct_rest_;
+    void pause_direct_for_target();
+    bool direct_retry_target() const;
     // Type as I speak types at the Send pace; set while its text is going out.
     bool direct_gap_{};
     // The last reason waiting phrases could not go out, logged once per change.
     std::string direct_wait_reason_;
     std::uint64_t direct_request_{}, native_request_{};
-    // The session destination, chosen before its first text or clipboard write,
-    // or by Enter after focus moved. Empty until then so a mic tap before
-    // the window is chosen stops nothing.
+    // A known target is bound when capture starts. A session deliberately
+    // started before choosing a window binds on its first output instead.
     std::optional<OutputFocus> direct_destination_;
     // Another window took focus before the front phrase went out: it waits
     // for Enter, as a refused phrase does.

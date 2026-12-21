@@ -737,6 +737,43 @@ void OutputController::drop_automatic_spaces() {
         window_ = 0;
     }
 }
+void OutputController::InterruptedDictation::collect() {
+    if (ack && *ack) {
+        text.erase(0, awaiting_bytes);
+        ack.reset();
+    }
+}
+OutputController::InterruptedDictation OutputController::interrupt_dictation() {
+    InterruptedDictation rest;
+    for (const auto& entry : queue_) {
+        if (entry->origin != Origin::Dictation || entry->private_text || entry->finish_only) {
+            continue;
+        }
+        std::size_t delivered = entry->done_characters;
+        if (entry == queue_.front() && entry->submitted) {
+            delivered += target_.delivered_characters();
+            rest.ack = target_.pending_text_ack();
+        }
+        const auto* start = entry->text.c_str();
+        const auto length = static_cast<std::size_t>(g_utf8_strlen(start, -1));
+        const auto* tail =
+            g_utf8_offset_to_pointer(start, static_cast<glong>(std::min(delivered, length)));
+        if (entry == queue_.front() && rest.ack && *tail) {
+            const auto* end = entry->per_character ? g_utf8_next_char(tail) : start + entry->text.size();
+            rest.awaiting_bytes = static_cast<std::size_t>(end - tail);
+        }
+        rest.text += tail;
+    }
+    // A previous failure already trimmed its acknowledged prefix.
+    for (const auto& entry : retry_) {
+        if (entry->origin == Origin::Dictation && !entry->private_text) {
+            rest.text += entry->text;
+        }
+    }
+    cancel();
+    return rest;
+}
+
 void OutputController::cancel() {
     ++cancels_;
     window_ = 0;

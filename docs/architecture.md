@@ -133,6 +133,13 @@ run: the unacknowledged rest waits for an explicit retry, which, like any new
 run, belongs to the window focused then. Send and Type as I speak keep their
 window across pieces and phrases. Steam fields and the shell's sink name no
 window and keep their request and context checks.
+
+When the dashboard takes the keys or a field closes, Type as I speak stops
+capture and retains undelivered dictation before cancelling the output queue.
+Only speech is retained for a new destination. A pending Gamescope sync can
+still confirm the last sent unit after cancellation, without keeping the
+transport’s copy of the text alive. Enter in a valid field queues the remaining
+speech ahead of any later recognition results. Esc discards it.
 Releases do not require queue space. A queued click sends a balanced down/up;
 already-delivered keys release immediately, including while another result waits.
 Repeats begin only after initial delivery completes and never catch up after a stall.

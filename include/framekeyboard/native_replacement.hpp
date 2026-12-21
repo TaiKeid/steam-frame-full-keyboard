@@ -137,6 +137,9 @@ class NativeReplacement : public KeySink {
     bool character_in_flight() const override {
         return remote_ ? text_pending() : local_.character_in_flight();
     }
+    std::shared_ptr<const bool> pending_text_ack() override {
+        return remote_ || pending_id_ ? nullptr : local_.pending_text_ack();
+    }
     bool text_failed_unsent() const override {
         return !remote_ && !pending_id_ && local_.text_failed_unsent();
     }

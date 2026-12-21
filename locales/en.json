@@ -68,6 +68,7 @@
         "dictation.paste-not-taken": "The app did not take a pasted phrase. Dictation paused.",
         "dictation.paste-uncertain":
             "A phrase may not have been pasted. Dictation paused; check the text.",
+        "dictation.paused-target": "Dictation paused. Check the text, select a field and press Enter to continue, or Esc to discard.",
         "dictation.phrase-refused":
             "A phrase did not reach the app. Press Enter to try again, or Esc to drop it.",
         "dictation.problem.backlog-full": "Too much speech is waiting for recognition.",
@@ -109,7 +110,6 @@
         "dictation.stayed-open": "The keyboard stayed open because dictation is active.",
         "dictation.stopped": "Dictation stopped.",
         "dictation.stopped-asleep": "Listening stopped: the headset was asleep.",
-        "dictation.stopped-field-changed": "Dictation stopped: the text field changed.",
         "dictation.stopped-taken-off": "Listening stopped: the headset was taken off.",
         "dictation.waiting": "Waiting for recognition…",
         "dictation.window-moved":

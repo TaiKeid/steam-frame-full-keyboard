@@ -43,6 +43,9 @@ class EiSink : public KeySink {
     bool output_blocked() const override { return (text_ && text_->busy()) || entering(); }
     void cancel_text() override;
     void finish_delivery() override;
+    std::shared_ptr<const bool> pending_text_ack() override {
+        return !entry_ && text_ ? text_->pending_ack() : nullptr;
+    }
     void set_text_guard(std::function<bool()> guard) override { text_guard_ = std::move(guard); }
     void set_private_text(bool value) override;
     int shortcut_code(xkb_keysym_t symbol, int fallback) override;

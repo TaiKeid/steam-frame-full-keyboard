@@ -675,8 +675,7 @@ std::vector<Control> App::controls() const {
     }
     // The language button waits while dictation listens and until every phrase
     // is recognized and typed: their joining and context follow the language.
-    const bool listening = capturing_ || send_wait_since_ || phrases_pending() ||
-                           !direct_waiting_.empty() || direct_paste_.has_value();
+    const bool listening = capturing_ || send_wait_since_ || phrases_pending() || direct_pending();
     add({ControlKind::Recenter},
         {"recenter", tr("tooltip.recenter"), button(1, 1, 0), false, Icon::Recenter});
     add({ControlKind::Pin}, {"pin", tr(settings_.pinned ? "tooltip.unpin" : "tooltip.pin"),
@@ -1458,6 +1457,10 @@ PanelView App::build_view(bool picker) const {
                : !debug_status_.empty() ? debug_status_
                                         : startup_status_;
     v.status_card = !v.status.empty() && v.status == send_status_;
+    if (direct_focus_pause_ && direct_active()) {
+        v.status = tr("dictation.paused-target");
+        v.status_card = true;
+    }
     // The context's Enter hint is a legend only; the key still sends Enter.
     if (host_.context && host_.hints.enter != "enter") {
         // In the interface language: App's words, not the layout's legends.
@@ -1719,6 +1722,9 @@ PanelView App::build_view(bool picker) const {
                            : tr("dictation.model-downloading",
                                 {{"percent", static_cast<long long>(*v.dictation_download * 100)}});
         }
+    }
+    if (direct_ && (direct_blocked_ || output_.retry_available())) {
+        v.disabled_keys.insert("Dictation");
     }
     v.dictation_levels = mic_levels_;
     v.dictation_level_since = mic_level_since_;
@@ -2371,8 +2377,8 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
     if (field_) {
         return field_down(pointer, *key, x, y, now, gap); // nothing reaches the app
     }
-    if (sink_on() && !host_.context) {
-        return false; // the sink types only into a field the shell named
+    if (sink_on() && !host_.context && !(direct_active() && key->action == "Escape")) {
+        return false; // Esc may still discard a paused phrase without a field.
     }
     // Taps and flicks type on release, so the other hand often presses
     // before this one lets go. A character it holds types first, in press
@@ -2402,7 +2408,7 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
         }
         // Enter stays local while Steam owns the keys. A disabled queue
         // admits local presses, but it cannot authorize a later retry.
-        if (!output_.enabled()) {
+        if (!direct_retry_target()) {
             return true;
         }
         // The click that stopped the phrases can also have stopped text
@@ -2416,7 +2422,14 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
         if (!output_.admit(true, now)) {
             return true;
         }
+        direct_rest_.collect();
+        if (!direct_rest_.text.empty()) {
+            direct_waiting_.push_front(std::move(direct_rest_.text));
+        }
+        direct_rest_ = {};
         direct_blocked_ = false;
+        direct_focus_pause_ = false;
+        direct_request_ = native_request_;
         direct_destination_ = output_.focus(); // The user chose where the rest goes.
         status_.clear();
         flush_direct(now);
@@ -5374,8 +5387,31 @@ void App::update_output_status() {
         }
     }
 }
+bool App::direct_retry_target() const {
+    if (!output_.enabled() || target_missing() || hint_private()) {
+        return false;
+    }
+    if (sink_on()) {
+        return host_.context.has_value();
+    }
+    if (native_request_) {
+        return true;
+    }
+    // When Steam loses its field, only explicit Keep open permits routing
+    // to a local window. A previously named window must have a successor.
+    if (direct_request_ && !keep_open()) {
+        return false;
+    }
+    return (!direct_request_ && (!direct_destination_ || !direct_destination_->window)) ||
+           output_.focused_window() != 0;
+}
+
 bool App::retry_output() {
     if (direct_) {
+        if (!direct_retry_target()) {
+            return false;
+        }
+        direct_request_ = native_request_;
         direct_destination_ = output_.focus(); // The user chose where the rest goes.
     }
     const bool accepted = output_.retry();
@@ -7342,8 +7378,8 @@ void App::reopen_phrase() {
     // Backspaces be counted for a phrase with a character such as 🐈‍⬛.
     if (!one_backspace_each(phrase.text) || output_.queued() != phrase.queued ||
         output_.failures() != phrase.failures || output_.cancels() != phrase.cancels ||
-        output_.text_pending() || output_.retry_available() || !direct_waiting_.empty() ||
-        direct_paste_ || count == 0 || !output_.can_queue(count)) {
+        output_.text_pending() || output_.retry_available() || direct_pending() || count == 0 ||
+        !output_.can_queue(count)) {
         return;
     }
     // Keys still held, by either hand, come up first: a repeat must not land
@@ -9014,6 +9050,9 @@ void App::close_panel() {
     }
 }
 void App::close_with_x() {
+    if (direct_) {
+        stop_direct({});
+    }
     if (dictation_open_) {
         discard_dictation(); // X discards everything, without asking.
     }
@@ -9038,11 +9077,15 @@ void App::set_passthrough(bool on) {
     dirty = true;
 }
 bool App::dictation_holds_panel() const {
-    return dictation_open_ &&
-           (capturing_ || phrases_pending() || sending_ || send_wait_since_ || !editor_.empty());
+    return (dictation_open_ &&
+            (capturing_ || phrases_pending() || sending_ || send_wait_since_ || !editor_.empty())) ||
+           (direct_focus_pause_ && direct_active() && direct_request_);
 }
 void App::set_field_needed(bool needed) {
     if (needed != field_needed_) {
+        if (needed) {
+            pause_direct_for_target();
+        }
         set_notice_flag(field_needed_, needed);
         dirty = true;
         // Gate output now, before this frame's pointer events, not at the next tick.
@@ -9062,6 +9105,9 @@ bool App::refuse_without_target(double now) {
 void App::set_dashboard_focus(bool focused, bool known) {
     dashboard_focus_known_ = known;
     if (focused != dashboard_focus_) {
+        if (focused && !direct_blocked_ && !output_.retry_available()) {
+            pause_direct_for_target();
+        }
         set_notice_flag(dashboard_focus_, focused);
         if (!focused && status_is(dashboard_keys_status)) {
             status_.clear(); // The click it asked for happened.
@@ -9072,8 +9118,10 @@ void App::set_dashboard_focus(bool focused, bool known) {
 }
 void App::panel_hidden() {
     if (direct_active()) {
-        // Type as I speak has no field to type into any more.
-        stop_direct({});
+        // A field handoff can hide the panel until a suitable target returns.
+        if (!direct_focus_pause_) {
+            stop_direct({});
+        }
         return;
     }
     // Phrases already spoken are still recognized and inserted.
@@ -10008,7 +10056,8 @@ void App::dictation_key_up(const Key& key, OutputFocus destination) {
 
 bool App::start_capture() {
     // Failure to open the editor never authorizes direct delivery.
-    if (!dictation_open_ && !direct_dictation()) {
+    if (!dictation_open_ &&
+        (!direct_dictation() || direct_blocked_ || (direct_ && output_.retry_available()))) {
         return false;
     }
     refresh_runners();
@@ -10071,7 +10120,13 @@ bool App::start_capture() {
         direct_context_.clear();
         direct_typed_ = false;
         direct_request_ = native_request_;
-        direct_destination_.reset(); // Chosen when its first text goes out (flush_direct).
+        direct_destination_.reset();
+        if (output_.enabled()) {
+            const auto focus = output_.focus();
+            if (focus != OutputFocus{}) {
+                direct_destination_ = focus;
+            }
+        }
         direct_failures_ = output_.failures();
         direct_wait_reason_.clear();
         direct_type_only_ = false;
@@ -10128,6 +10183,7 @@ void App::end_dictation_for_update() {
     }
     cancel_capture();
     direct_waiting_.clear();
+    direct_rest_ = {};
     direct_paste_.reset();
     if (dictation_) {
         dictation_->stop();
@@ -10253,10 +10309,8 @@ void App::set_native_request(std::uint64_t request) {
     if (direct_active()) {
         std::cout << "Type as I speak sees request " << request << ".\n" << std::flush;
     }
-    if (direct_active() && request != direct_request_) {
-        // Text still queued was meant for the old field.
-        output_.cancel();
-        stop_direct("dictation.stopped-field-changed");
+    if (request != direct_request_) {
+        pause_direct_for_target();
     }
     // So was the editor's Send, between pieces too, and a Send still waiting
     // for phrases; the rest stays in the editor for the user to send again.
@@ -10264,6 +10318,25 @@ void App::set_native_request(std::uint64_t request) {
         stop_send(sending_->in_flight);
     }
     send_wait_since_.reset();
+}
+
+void App::pause_direct_for_target() {
+    if (!direct_active() || direct_focus_pause_) {
+        return;
+    }
+    pause_capture(); // Finish recognizing the spoken tail, without recording more.
+    direct_blocked_ = true;
+    direct_focus_pause_ = true;
+    if (direct_paste_) {
+        // A shortcut that reached V may already have pasted the phrase.
+        // Recover only a paste that was definitely never triggered.
+        if (!direct_paste_->chord || !direct_paste_->chord->native_triggered) {
+            direct_waiting_.push_front(std::move(direct_paste_->text));
+        }
+        direct_paste_.reset();
+    }
+    direct_rest_ = output_.interrupt_dictation();
+    dirty = true;
 }
 
 void App::block_direct_for_window() {
@@ -10285,6 +10358,8 @@ void App::stop_direct(std::string_view key, bool cancel_output) {
     direct_waiting_.clear();
     direct_paste_.reset();
     direct_blocked_ = false;
+    direct_focus_pause_ = false;
+    direct_rest_ = {};
     direct_ = false;
     if (!key.empty()) {
         status_ = tr(key);
@@ -10467,9 +10542,8 @@ void App::flush_direct(double now) {
     const bool paste = settings_.dictation_send_paste && !direct_type_only_ &&
                        !output_.steam_field_target() && !sink_on() && pastes_clipboard(edit_keys()) &&
                        !output_.stream_focused();
-    // A queue retry already holds the session's text; Enter retries it.
-    // While output is off nothing goes out, so a focus change then is no
-    // stop: Steam's page has the keys, and the window picked next decides.
+    // A queue retry already holds the session's text. A temporary focus
+    // change cannot authorize retrying it, even if the old window returns.
     if (output_.enabled() && !direct_blocked_ && !direct_waiting_.empty() &&
         !output_.retry_available() && direct_destination_ && destination_moved(*direct_destination_)) {
         block_direct_for_window();
@@ -10590,13 +10664,6 @@ void App::tick_direct_paste(double now, bool reading) {
             dirty = true;
         }
     };
-    // Steam's page can temporarily own the keys and change the reported
-    // window. As for typed phrases, check the destination on return. A
-    // shortcut already submitted still needs its outcome collected.
-    if (p.stage < 3 && dashboard_focus_) {
-        p.queue_since.reset();
-        return;
-    }
     if (p.stage < 3 && direct_destination_ && destination_moved(*direct_destination_)) {
         return retain_unsent();
     }
@@ -10709,6 +10776,7 @@ void App::tick_direct(double now) {
         stop_direct("dictation.stopped"); // the profile or settings no longer allow it
     }
     if (direct_) {
+        direct_rest_.collect();
         if (output_.failures() != direct_failures_) {
             // Text may not have arrived. Listening pauses; the output's status
             // asks for Enter, which retries the rest, and waiting phrases follow.
@@ -10723,8 +10791,18 @@ void App::tick_direct(double now) {
                 dirty = true;
             }
         }
+        // A window can close between phrases, before anything else reaches
+        // the output queue. The queue guards its own in-flight destination.
+        if (!direct_blocked_ && output_.enabled() && !output_.text_pending() &&
+            !output_.retry_available() && !direct_paste_ && direct_destination_ &&
+            destination_moved(*direct_destination_) && direct_active()) {
+            block_direct_for_window();
+        }
         flush_direct(now);
         if (!direct_active()) {
+            dirty |= direct_focus_pause_;
+            direct_focus_pause_ = false;
+            direct_rest_ = {};
             direct_blocked_ = false; // No remaining phrase should intercept Enter.
             direct_ = false; // the session is over once its last phrase is queued
         }

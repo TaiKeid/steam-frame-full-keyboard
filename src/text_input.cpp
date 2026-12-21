@@ -24,6 +24,7 @@ struct GamescopeText::State {
     wl_callback* sync{};
     std::uint32_t serial{};
     bool available{}, completed{};
+    std::shared_ptr<bool> interrupted_ack;
     double deadline{};
     std::string submitted;
     std::size_t submitted_deletions{};
@@ -157,6 +158,12 @@ bool GamescopeText::ready() {
         wl_callback_destroy(s.sync);
         s.sync = nullptr;
         s.completed = false;
+        // This sync is still the ordering barrier after cancel() clears
+        // the submitted text. A subsequent commit cannot claim its reply.
+        if (s.interrupted_ack) {
+            *s.interrupted_ack = true;
+            s.interrupted_ack.reset();
+        }
         if (s.phase == State::Phase::Registry) {
             if (!s.manager || !s.seat) {
                 s.phase = State::Phase::Dead;
@@ -234,6 +241,15 @@ bool GamescopeText::in_flight() const {
     // A transport failure can leave a submitted character unacknowledged.
     // Startup syncs have no pending commit and never count as text.
     return state_->sync && (state_->phase == State::Phase::Ready || pending());
+}
+std::shared_ptr<const bool> GamescopeText::pending_ack() {
+    if (!state_->sync || state_->result != State::Result::Waiting) {
+        return {};
+    }
+    if (!state_->interrupted_ack) {
+        state_->interrupted_ack = std::make_shared<bool>(false);
+    }
+    return state_->interrupted_ack;
 }
 bool GamescopeText::busy() const {
     return state_->phase == State::Phase::Ready && (state_->sync || pending());

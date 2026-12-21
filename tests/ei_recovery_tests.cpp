@@ -393,6 +393,31 @@ void asynchronous_text() {
         return sink->text_available();
     });
     require(text.connections == connections + 1, "text reconnect restores readiness");
+    {
+        OutputController output(wrapper);
+        output.set_enabled(true);
+        for (const std::string phrase : {"abc", "日本語"}) {
+            const auto before = text.commits.size();
+            require(output.admit(true, now) && output.commit_dictation_text(phrase),
+                    "submit speech before interrupting");
+            require(output.commit_text("manual") && output.tap({KEY_ENTER}) &&
+                        output.commit_dictation_text(" next"),
+                    "mix manual actions and later speech behind the submitted text");
+            auto rest = output.interrupt_dictation();
+            require(rest.text == phrase + " next" && !output.text_pending(),
+                    "retain speech alone until the pending reply arrives");
+            server.until([&] {
+                text.pump();
+                now += .01;
+                return sink->text_available() && !sink->output_blocked();
+            });
+            rest.collect();
+            rest.collect();
+            require(rest.text == (phrase == "abc" ? "bc next" : " next") &&
+                        text.commits.size() == before + 1,
+                    "a late reply retires the confirmed unit exactly once without typing more");
+        }
+    }
     for (bool between : {true, false}) {
         wrapper.set_character_gap(.1);
         require(!wrapper.commit_dictation_text("abc") && wrapper.text_pending(),

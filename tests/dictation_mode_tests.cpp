@@ -1494,23 +1494,35 @@ void direct_tests() {
     }
     fs::remove(directory.path / "prompts");
     {
-        // A different Steam field: the phrases were meant for the old one.
+        // A closed Steam field can later be replaced. Speech must wait for
+        // explicit consent in that field, even when recognition finishes late.
         Sink sink;
         App app(options, sink);
         app.set_native_request(5);
         sink.busy = true;
         press(app, "Dictation");
         wait_until(app, [&] { return prompts_sent(directory.path).size() == 1; });
-        app.set_native_request(6);
-        require(!app.view().dictation_capturing &&
-                    app.view().status == "Dictation stopped: the text field changed.",
-                "a target change stops Type as I speak");
+        app.set_native_request(0);
+        app.set_field_needed(true);
+        require(!app.listening() && app.dictation_holds_panel() && app.view().status_card &&
+                    app.view().status.starts_with("Dictation paused."),
+                "the closed field pauses capture and retains the retry");
         sink.busy = false;
-        for (int i = 0; i < 30; ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            app.tick(clock += .01);
-        }
-        require(sink.text.empty(), "and nothing reaches the new field");
+        press(app, "Enter");
+        app.panel_hidden();
+        wait_until(app, [&] {
+            return prompts_sent(directory.path).size() == 2 && !app.view().dictation_recognizing;
+        });
+        app.set_native_request(6);
+        app.set_field_needed(false);
+        settle(app);
+        require(sink.text.empty() && sink.keys.empty() && app.view().status_card,
+                "neither Enter without a field nor a new request authorizes typing");
+        press(app, "Enter");
+        settle(app);
+        require(sink.text == std::vector<std::string>{"Hello there.", " Again."} && sink.keys.empty() &&
+                    !app.listening() && !app.dictation_holds_panel(),
+                "an explicit Enter delivers both pending phrases without restarting capture");
     }
     {
         // A full output queue: phrases wait, then follow the keys in order.
@@ -1571,10 +1583,8 @@ void direct_tests() {
                 "Enter types it into the window focused now");
     }
     {
-        // A mic tap before the window is chosen, as Steam's page asks while
-        // it has the keys: the session is for the window focused when its
-        // first phrase goes out. Focus that moves while the page has the
-        // keys stops nothing either; the window picked next decides.
+        // Starting capture before choosing a field is different from
+        // interrupting an active session that already has a destination.
         Sink sink;
         sink.window = 7;
         App app(options, sink);
@@ -1593,15 +1603,69 @@ void direct_tests() {
                     app.view().dictation_capturing && app.view().status.empty(),
                 "the first phrase goes to the window clicked after the mic tap");
         app.set_dashboard_focus(true);
-        sink.window = 7; // opening the dashboard moved the focus by itself
+        sink.window = 7;
+        require(!app.listening() && app.view().status_card, "dashboard focus pauses the microphone");
         press(app, "Dictation");
+        require(!app.listening(), "the microphone cannot bypass the pause");
         wait_until(app, [&] { return recognized(2); });
-        sink.window = 9; // back to the session's window
+        press(app, "Enter");
+        sink.window = 9;
         app.set_dashboard_focus(false);
         settle(app);
-        require(sink.text == std::vector<std::string>{"Hello there.", " Again."} &&
-                    app.view().status.empty(),
-                "a focus change while the page had the keys stops nothing");
+        require(sink.text.size() == 1 && app.view().status_card,
+                "the same window still needs explicit confirmation");
+        press(app, "Enter");
+        settle(app);
+        require(sink.text == std::vector<std::string>{"Hello there.", " Again."} && sink.keys.empty() &&
+                    !app.listening(),
+                "a fresh Enter delivers only the recognized tail");
+    }
+    for (int action : {0, 1, 2}) {
+        // The dashboard interrupts a submitted chunk with later speech
+        // already queued. Only dictated text can survive the cancellation.
+        options.dictation_arguments = {"--scenario", "long"};
+        Sink sink;
+        sink.window = 7;
+        sink.busy = true;
+        App app(options, sink);
+        press(app, "Dictation");
+        press(app, "Dictation");
+        wait_until(app, [&] { return sink.commit_attempts > 0; });
+        sink.acknowledged = 5;
+        press(app, "KeyZ");
+        press(app, "Enter");
+        app.set_dashboard_focus(true);
+        sink.busy = false;
+        sink.window = 0;
+        app.set_dashboard_focus(false);
+        press(app, "Enter");
+        settle(app);
+        require(app.view().status_card && sink.text.empty() && sink.keys.empty(),
+                "a closed window cannot receive or authorize a retry");
+        if (action == 1) {
+            press(app, "Escape");
+        } else if (action == 2) {
+            app.close_with_x();
+        }
+        sink.window = 8;
+        settle(app);
+        require(sink.text.empty() && sink.keys.empty(), "selecting a field alone sends nothing");
+        if (action == 0) {
+            press(app, "Enter");
+            settle(app);
+            std::string joined;
+            for (const auto& chunk : sink.text) {
+                joined += chunk;
+            }
+            require(
+                joined ==
+                        "phrase is much longer than thirty-two characters, so it goes out in pieces." &&
+                    sink.keys.empty() && !app.listening(),
+                "only the unacknowledged speech returns, with no manual key or Enter");
+        } else {
+            require(!app.view().status_card && !app.listening(), "Esc and X discard held speech");
+        }
+        options.dictation_arguments = {"--scenario", "direct"};
     }
     {
         // The dashboard opened to pick the window after a phrase was stopped
@@ -2204,24 +2268,24 @@ void direct_paste_tests() {
         clipboard.available = outcome != Dashboard::Replaced;
         app.tick(clock += .2);
         app.tick(clock += 3);
-        require(app.listening() && sink.keys.empty() && sink.text.empty(),
-                "dashboard focus neither consumes the paste timeout nor permits output");
+        require(!app.listening() && sink.keys.empty() && sink.text.empty() && app.view().status_card,
+                "dashboard focus pauses capture and keeps the untriggered paste");
         if (outcome == Dashboard::Temporary) {
             --sink.window;
         }
         app.set_dashboard_focus(false);
         settle(app);
-        if (outcome == Dashboard::Moved) {
-            require(!app.listening() && sink.keys.empty() && sink.text.empty(),
-                    "the phrase stays out of another window after dashboard focus");
-            check_dashboard_retry(app, sink, clipboard, true);
-        } else if (outcome == Dashboard::Replaced) {
-            require(app.listening() && sink.keys.empty() &&
-                        sink.text == std::vector<std::string>{"Hello there."},
-                    "check clipboard ownership again on return");
+        require(!app.listening() && sink.keys.empty() && sink.text.empty() &&
+                    clipboard.written.size() == 1 && app.view().status_card,
+                "returning to any field leaves the phrase paused");
+        if (outcome == Dashboard::Replaced) {
+            press(app, "Enter");
+            wait_until(app, [&] { return sink.text.size() == 2; });
+            require(sink.keys.empty() &&
+                        sink.text == std::vector<std::string>{"Hello there.", " Again."},
+                    "after Enter use typed fallback if the new offer is unavailable");
         } else {
-            require(app.listening() && sink.keys == paste && clipboard.written.size() == 1,
-                    "resume the original live paste once without requiring Enter");
+            check_dashboard_retry(app, sink, clipboard, true);
         }
     }
     enum class Hold { Released, Moved, Replaced };
@@ -5536,6 +5600,65 @@ void hosted_send_tests() {
     require(editor_text(app) == "hi", "the draft stays in the editor for a fresh Send");
 }
 
+// Changing fields inside the same shell pauses delivery. Changing the
+// sink itself still ends ownership of the session.
+void hosted_direct_target_tests() {
+    for (bool discard : {false, true}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        options.hosted_fd = 99;
+        use_fake_helper(options, directory.path, "slowdirect");
+        write_config(directory.path,
+                     R"(,"dictation":"server","dictation_server":"127.0.0.1","dictation_direct":true)");
+        Sink sink;
+        ShellRouter router(sink);
+        options.shell_router = &router;
+        App app(options, router);
+        app.set_interaction_active(true);
+        app.set_sink(true, "Test Shell");
+        app.set_context("first", {});
+        press(app, "Dictation");
+        std::vector<ShellRouter::Event> events;
+        wait_until(app, [&] {
+            if (events.empty()) {
+                events = router.take_events();
+            }
+            return !events.empty();
+        });
+        require(events.size() == 1 && events.front().context == "first", "first shell field");
+        router.acknowledge("first", events.front().seq);
+        app.tick(clock += .02);
+        app.set_context(std::nullopt);
+        require(!app.listening() && app.view().status_card, "a lost shell field pauses speech");
+        if (discard) {
+            press(app, "Escape");
+        } else {
+            press(app, "Enter");
+            wait_until(app, [&] {
+                return prompts_sent(directory.path).size() == 2 && !app.view().dictation_recognizing;
+            });
+        }
+        app.set_context("second", {});
+        settle(app);
+        require(router.take_events().empty() && sink.text.empty() && sink.keys.empty(),
+                "late speech cannot escape to another field");
+        if (!discard) {
+            require(!app.idle_for_update(), "held speech prevents an idle update");
+            press(app, "Enter");
+            auto sent = router.take_events();
+            require(sent.size() == 1 && sent.front().context == "second" &&
+                        sent.front().text == " Again.",
+                    "the new shell field receives only the waiting phrase after Enter");
+        } else {
+            require(!app.view().status_card, "Esc without a field drops the pending speech");
+        }
+    }
+}
+
 // Type as I speak into the sink ends when the sink does: a phrase still
 // being recognized never falls through to the focused application.
 void hosted_sink_direct_tests() {
@@ -7128,6 +7251,7 @@ int main(int argc, char** argv) {
         hosted_tests();
         numeric_hint_restoration_tests();
         hosted_send_tests();
+        hosted_direct_target_tests();
         hosted_sink_direct_tests();
         shell_server_tests();
         hosted_capture_changes();

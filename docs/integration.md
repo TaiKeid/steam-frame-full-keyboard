@@ -156,8 +156,8 @@ A shell can have several text fields. Without a way to tell them apart, switchin
 ```
 
 - `context` is an opaque string of up to 64 bytes chosen by the shell. It may also be passed with `show`.
-- Setting a different context, or `null`, first cancels everything addressed to the old one: held keys and modifiers, queued and retried output, open composition (discarded, not committed), pending swipe results and corrections, and Type as I speak phrases still being recognized. Then the new context and its hints take effect together, so a password hint never applies late.
-- With the sink on, typing requires a context; key presses without one are ignored. With normal output, a context is optional but still cancels queued output when the shell switches fields.
+- Changing or clearing a context releases held keys and modifiers and cancels queued actions, composition and swipe corrections. Type as I speak stops recording and holds undelivered speech for the user. Only Enter in a valid field can send it. Esc discards it. Entering a password or PIN field or changing the output sink discards pending speech.
+- With the sink on, typing requires a context. Esc can still discard paused speech without one. With normal output, a context is optional.
 - Every sink event carries its `context`. The shell discards events for a context it no longer has active.
 - Lease expiry and hiding with `"end_context":true` end the context too.
 

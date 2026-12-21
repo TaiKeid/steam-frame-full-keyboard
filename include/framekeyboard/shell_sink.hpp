@@ -80,6 +80,9 @@ class ShellRouter : public KeySink {
     bool character_in_flight() const override {
         return on_ ? text_pending() : inner_.character_in_flight();
     }
+    std::shared_ptr<const bool> pending_text_ack() override {
+        return on_ ? nullptr : inner_.pending_text_ack();
+    }
     bool text_failed_unsent() const override { return !on_ && inner_.text_failed_unsent(); }
     bool per_character_delivery() const override { return !on_ && inner_.per_character_delivery(); }
     bool output_blocked() const override { return !on_ && inner_.output_blocked(); }

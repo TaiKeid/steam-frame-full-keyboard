@@ -69,13 +69,9 @@ void App::set_context(std::optional<std::string> context, const HostHints& hints
     if (context != host_.context) {
         discard_japanese_learning();
         discard_chinese_learning();
-        // Nothing addressed to the old field may reach the new one: Type as
-        // I speak phrases, swipe results and corrections, held keys and
-        // modifiers, open composition (discarded, not committed), and queued
-        // or retried output.
-        if (direct_active()) {
-            stop_direct({});
-        }
+        // A new context must never receive the old field's speech implicitly.
+        // Keep it paused across the handoff. Private hints still discard it.
+        pause_direct_for_target();
         // A Send authorized for the old field never continues into the new
         // one: what was not delivered stays in the editor for a fresh Send.
         if (sending_) {
@@ -757,6 +753,9 @@ std::pair<std::string, JsonPtr> App::host_dictation_request(const std::string& o
                                                     languages_changed() || streaming_turned_on()))) {
             return {"busy", std::move(none)};
         }
+        if (direct_ && (direct_blocked_ || output_.retry_available())) {
+            return {"busy", std::move(none)};
+        }
         // The same way the mic key does: Type as I speak listens on the
         // keyboard; otherwise the editor opens and listens.
         if (!direct_dictation() && !dictation_open_) {
@@ -871,8 +870,8 @@ JsonPtr App::host_state() const {
 bool App::idle_for_update() const {
     return !keyboard_.active() && !composing_text() && editor_.empty() && !capturing_ &&
            !phrases_pending() && !recognizing() && !swipe_waiting_ && !swipe_track_ && !sending_ &&
-           !output_.text_pending() && !output_.retry_available() && direct_waiting_.empty() &&
-           !direct_paste_ && (!options_.shell_router || options_.shell_router->settled());
+           !output_.text_pending() && !output_.retry_available() && !direct_pending() &&
+           (!options_.shell_router || options_.shell_router->settled());
 }
 
 void App::activate_update() {
