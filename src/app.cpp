@@ -10665,8 +10665,7 @@ void App::tick_direct_paste(double now, bool reading) {
         if (p.chord->invalid) {
             return give_up("Ctrl+V failed", "dictation.paste-uncertain");
         }
-        switch (
-            p.paste_watch.check(clipboard()->transfers(p.write), now, p.at + 2, p.chord->pending != 0)) {
+        switch (p.paste_watch.check(clipboard(), p.write, now, p.at + 2, p.chord->pending != 0)) {
         case Clipboard::PasteResult::Uncertain:
             return give_up("clipboard transfer interrupted", "dictation.paste-uncertain");
         case Clipboard::PasteResult::NotTaken:
@@ -11642,7 +11641,7 @@ bool App::tick_paste(double now) {
         if (output_.failures() != s.failures) {
             return give_up("dictation.send-paste-failed");
         }
-        switch (s.paste_watch.check(clipboard()->transfers(s.paste_write), now, s.paste_at + 2,
+        switch (s.paste_watch.check(clipboard(), s.paste_write, now, s.paste_at + 2,
                                     output_.text_pending())) {
         case Clipboard::PasteResult::Uncertain:
             stop_send(true);

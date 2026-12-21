@@ -500,16 +500,16 @@ void EiSink::advance_entry() {
             follow_stream_reads(entry, clipboard);
         } else {
             // Other compositors can still be serving earlier clipboard writes.
-            const auto readers = clipboard
-                                     ? clipboard->transfers({*entry.write, Clipboard::Target::Desktop})
-                                     : std::nullopt;
+            const Clipboard::Write write{*entry.write, Clipboard::Target::Desktop};
             if (entry.dictation_paste) {
-                const auto result = entry.dictation_paste->check(readers, clock_(), entry.deadline);
+                const auto result =
+                    entry.dictation_paste->check(clipboard, write, clock_(), entry.deadline);
                 entry.taken = result == Clipboard::PasteResult::Complete;
                 entry.failed = entry.uncertain = result == Clipboard::PasteResult::Uncertain ||
                                                  result == Clipboard::PasteResult::NotTaken;
                 return;
             }
+            const auto readers = clipboard ? clipboard->transfers(write) : std::nullopt;
             if (!readers || readers->failed_after(entry.served)) {
                 entry.failed = entry.uncertain = true;
                 return;

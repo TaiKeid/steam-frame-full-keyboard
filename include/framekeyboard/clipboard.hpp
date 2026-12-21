@@ -77,10 +77,13 @@ class Clipboard {
     struct PasteWatch {
         std::optional<std::uint64_t> after; // Captured just before the trigger key.
         std::optional<double> last_read;
-        PasteResult check(std::optional<Transfers> readers, double now, double deadline,
+        PasteResult check(Clipboard* clipboard, Write write, double now, double deadline,
                           bool chord_pending = false);
     };
     virtual std::optional<Transfers> transfers(Write) const { return Transfers{served()}; }
+    // Called only when a completed request looks settled. Backends with
+    // event queues must also account for readers awaiting dispatch.
+    virtual bool paste_quiet(Write, std::uint64_t) { return true; }
     // Called just before the triggering key. Never wait for compositor I/O here.
     virtual std::optional<std::uint64_t> paste_boundary(Write write) {
         const auto readers = transfers(write);

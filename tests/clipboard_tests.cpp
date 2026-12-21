@@ -299,6 +299,43 @@ template <typename P> void multiple_desktops() {
     }
 }
 
+// A previous desktop can still be serving its own selection. Requests
+// waiting on the current desktop must count while that worker is busy.
+template <typename P> void settling_desktop_request() {
+    const auto runtime =
+        std::filesystem::temp_directory_path() / ("framekeyboard-settling-" + std::to_string(getpid()));
+    Compositor previous, current;
+    start_desktop<P>(previous, runtime / "first");
+    auto clipboard = make_clipboard(runtime / "x11", runtime);
+    const auto old =
+        clipboard->write_for_desktop(std::string(2 * std::max(getpagesize(), 8192), 'a'), getpid());
+    require(previous.pump_until([&] { return clipboard->desktop_result(old).value_or(false); }),
+            "own the previous desktop selection");
+    start_desktop<P>(current, runtime / "nested_plasma");
+    const Clipboard::Write write{clipboard->write("draft"), Clipboard::Target::Desktop};
+    require(current.pump_until([&] { return clipboard->desktop_result(write.number).value_or(false); }),
+            "own the current desktop selection");
+    Clipboard::PasteWatch watch;
+    watch.after = clipboard->paste_boundary(write);
+    using Result = Clipboard::PasteResult;
+    require(watch.after == 0 && paste<P>(current) == "draft" &&
+                watch.check(clipboard.get(), write, 0, 2) == Result::Waiting,
+            "the first reader starts the quiet interval");
+    const int blocked = request_paste<P>(previous);
+    char byte;
+    require(read(blocked, &byte, 1) == 1, "the worker is serving an earlier desktop");
+    close(request_paste<P>(current));
+    require(watch.check(clipboard.get(), write, .12, 2) == Result::Waiting,
+            "the current desktop has a request waiting for the worker");
+    close(blocked);
+    require(current.pump_until([&] { return clipboard->transfers(write)->last_failure == 2; }),
+            "the worker saw the closed pipe");
+    require(watch.check(clipboard.get(), write, .14, 2) == Result::Uncertain,
+            "a late Wayland reader failure prevents confirmation");
+    clipboard.reset();
+    std::filesystem::remove_all(runtime);
+}
+
 template <typename P> void nested_desktop() {
     const auto runtime =
         std::filesystem::temp_directory_path() / ("framekeyboard-clipboard-" + std::to_string(getpid()));
@@ -704,6 +741,53 @@ void early_x_request(const std::filesystem::path& runtime, const char* display, 
     std::filesystem::remove_all(nested);
 }
 
+// A manager reads after V. Before the field asks for the same offer, a
+// Wayland reader stalls the shared worker. The X request has reached the
+// server but cannot be answered until the pipe is released.
+template <typename P>
+void settling_x_request(const std::filesystem::path& runtime, const char* display, bool fail) {
+    Compositor desktop;
+    const auto nested = runtime / "nested_plasma";
+    start_desktop<P>(desktop, nested);
+    XReceiver manager(display), field(display);
+    auto clipboard = make_clipboard(runtime / "x11", runtime);
+    const auto number = clipboard->write(std::string(2 * std::max(getpagesize(), 8192), 'a'));
+    const Clipboard::Write x{number, Clipboard::Target::Gamescope};
+    require(desktop.pump_until([&] { return clipboard->gamescope_result(number).value_or(false); }),
+            "own the X and desktop selections");
+    using Result = Clipboard::PasteResult;
+    Clipboard::PasteWatch watch;
+    watch.after = clipboard->paste_boundary(x);
+    require(watch.after == 0, "no early requests before the trigger");
+    manager.request();
+    wait_for_x([&] { return manager.notified(); }, "manager notified after V");
+    wait_for_x([&] { return clipboard->transfers(x)->last_complete == 1; }, "manager read completed");
+    const auto check = [&](double now) { return watch.check(clipboard.get(), x, now, 2); };
+    require(check(0) == Result::Waiting, "the first reader starts the quiet interval");
+
+    const int pipe = request_paste<P>(desktop);
+    char byte;
+    require(read(pipe, &byte, 1) == 1, "the worker is writing the unrelated Wayland pipe");
+    require(clipboard->paste_quiet(x, 1), "an unrelated slow reader alone does not block X");
+    field.request(fail);
+    field.sync();
+    require(check(.12) == Result::Waiting && check(.14) == Result::Waiting,
+            "a field request pending on X prevents premature confirmation");
+    close(pipe);
+    if (fail) {
+        wait_for_x([&] { return clipboard->transfers(x)->last_failure == 2; }, "field reader failed");
+        require(check(.16) == Result::Uncertain, "a late failed request keeps the draft");
+    } else {
+        wait_for_x([&] { return field.notified(); }, "the reserved field request gets its reply");
+        wait_for_x([&] { return clipboard->transfers(x)->last_complete == 2; },
+                   "field reader completed");
+        require(check(.16) == Result::Waiting && check(.28) == Result::Complete,
+                "a late success restarts the quiet interval");
+    }
+    clipboard.reset();
+    std::filesystem::remove_all(nested);
+}
+
 void two_x_displays(const std::filesystem::path& runtime, const char* first, const char* second) {
     XReceiver other(first), target(second);
     target.focus();
@@ -754,6 +838,10 @@ int main(int argc, char** argv) {
             early_x_request<Ext>(argv[2], argv[3], false);
             early_x_request<Ext>(argv[2], argv[3], true);
             early_x_request<Wlr>(argv[2], argv[3], true);
+            for (bool fail : {false, true}) {
+                settling_x_request<Ext>(argv[2], argv[3], fail);
+                settling_x_request<Wlr>(argv[2], argv[3], fail);
+            }
             return 0;
         }
         if (argc == 2 && std::string(argv[1]) == "--inherited-desktop") {
@@ -774,6 +862,8 @@ int main(int argc, char** argv) {
         nested_desktop<Ext>();
         multiple_desktops<Wlr>();
         multiple_desktops<Ext>();
+        settling_desktop_request<Wlr>();
+        settling_desktop_request<Ext>();
         no_data_control();
         refused_display();
     } catch (const std::exception& error) {

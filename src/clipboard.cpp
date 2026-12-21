@@ -72,7 +72,10 @@ struct Offer {
     // can reserve events already waiting on this one connection for it.
     xcb_connection_t* x_connection{};
     std::uint32_t x_sequence{};
-    std::vector<XEvent> early_x;
+    // At most one batch is reserved at a time. Only requests collected
+    // before the trigger are excluded from delivery confirmation.
+    std::vector<XEvent> queued_x;
+    bool before_trigger{};
     // Borrowed while the desktop owns this offer. The clipboard mutex
     // serializes dispatch and disconnect once the worker publishes it.
     wl_display* display{};
@@ -477,7 +480,10 @@ class XClipboard final : public Clipboard {
         auto& offer = *offer_;
         if (write.target == Target::Gamescope) {
             std::lock_guard status(offer.mutex);
-            return x_boundary(offer);
+            if (!reserve_x(offer, true) || !offer.gamescope) {
+                return {};
+            }
+            return offer.gamescope_reads.started();
         }
         // The worker may still be serving an earlier request. Process the
         // ownership events before V, without a round trip or any pipe I/O.
@@ -491,6 +497,31 @@ class XClipboard final : public Clipboard {
             return {};
         }
         return offer.desktop_reads.started();
+    }
+    bool paste_quiet(Write write, std::uint64_t completed) override {
+        std::lock_guard lock(mutex_);
+        if (!offer_ || requested_ != write.number || done_ != write.number) {
+            return false;
+        }
+        auto& offer = *offer_;
+        // A pipe on another display can stall the worker beyond the quiet
+        // interval. Check the destination itself, including buffered events.
+        if (write.target == Target::Desktop) {
+            if (offer.display) {
+                const bool drained = dispatch_ready(offer.display);
+                signal(events_);
+                if (!drained) {
+                    return false;
+                }
+            }
+            std::lock_guard status(offer.mutex);
+            return !offer.overflow && offer.desktop_reads.started() == completed;
+        }
+        std::lock_guard status(offer.mutex);
+        // Any change since the snapshot (even a completed failure) needs
+        // another observation before the draft can be retired.
+        return offer.gamescope_reads.started() == completed && reserve_x(offer, false) &&
+               offer.queued_x.empty();
     }
     std::optional<std::vector<std::uint64_t>> readers_since(std::uint64_t since) const override {
         std::vector<std::uint64_t> found;
@@ -506,13 +537,14 @@ class XClipboard final : public Clipboard {
   private:
     // Snapshot the X event queue, including events XCB already buffered
     // while waiting for a reply. Never flush or wait for X on the UI thread.
-    // If it takes more than a bounded batch, withhold the shortcut.
-    std::optional<std::uint64_t> x_boundary(Offer& offer) {
-        if (!offer.gamescope || !offer.x_connection || events_ < 0 || !offer.early_x.empty()) {
-            return {};
+    // A full batch cannot establish a boundary. Leave it for the worker.
+    bool reserve_x(Offer& offer, bool before_trigger) {
+        if (!offer.x_connection || events_ < 0 || !offer.queued_x.empty()) {
+            return false;
         }
+        offer.before_trigger = before_trigger;
         constexpr std::size_t limit = 64;
-        while (offer.early_x.size() < limit) {
+        while (offer.queued_x.size() < limit) {
             XEvent event(xcb_poll_for_event(offer.x_connection), std::free);
             if (!event) {
                 break;
@@ -521,20 +553,16 @@ class XClipboard final : public Clipboard {
                 static_cast<std::int32_t>(event->full_sequence - offer.x_sequence) >= 0) {
                 offer.gamescope = false;
             }
-            offer.early_x.push_back(std::move(event));
+            offer.queued_x.push_back(std::move(event));
         }
-        std::reverse(offer.early_x.begin(), offer.early_x.end());
+        std::reverse(offer.queued_x.begin(), offer.queued_x.end());
         // Polling for events can also move a pending X reply from the socket
         // into XCB's buffer. Wake that waiter even if no event was returned.
         // A separate fd leaves stalled Wayland writes alone.
-        if (!offer.early_x.empty() || offer.gamescope_reads.writing) {
+        if (!offer.queued_x.empty() || offer.gamescope_reads.writing) {
             signal(events_);
         }
-        if (!offer.gamescope || offer.early_x.size() == limit ||
-            xcb_connection_has_error(offer.x_connection)) {
-            return {};
-        }
-        return offer.gamescope_reads.started();
+        return offer.queued_x.size() < limit && !xcb_connection_has_error(offer.x_connection);
     }
 
     enum class Destination { Any, Desktop, Gamescope };
@@ -931,11 +959,11 @@ class XClipboard final : public Clipboard {
                 // Dequeue and register each writer as one operation with respect
                 // to the trigger, without locking during the server round trips.
                 std::lock_guard lock(offer.mutex);
-                const bool early = display.destination && !offer.early_x.empty();
+                const bool reserved = display.destination && !offer.queued_x.empty();
                 XEvent event(nullptr, std::free);
-                if (early) {
-                    event = std::move(offer.early_x.back());
-                    offer.early_x.pop_back();
+                if (reserved) {
+                    event = std::move(offer.queued_x.back());
+                    offer.queued_x.pop_back();
                 } else {
                     event.reset(xcb_poll_for_event(display.connection));
                 }
@@ -962,7 +990,7 @@ class XClipboard final : public Clipboard {
                     (request.target == display.utf8 || request.target == display.text)) {
                     auto& reads = offer.gamescope_reads;
                     ++reads.writing;
-                    if (early) {
+                    if (reserved && offer.before_trigger) {
                         reads.excluded = reads.started();
                     }
                 }
@@ -1060,8 +1088,9 @@ class XClipboard final : public Clipboard {
 };
 } // namespace
 
-Clipboard::PasteResult Clipboard::PasteWatch::check(std::optional<Transfers> readers, double now,
+Clipboard::PasteResult Clipboard::PasteWatch::check(Clipboard* clipboard, Write write, double now,
                                                     double deadline, bool chord_pending) {
+    const auto readers = clipboard ? clipboard->transfers(write) : std::nullopt;
     // A clipboard manager can finish first. Watch the offer through the whole
     // quiet interval and restart that interval on each later completion.
     if (!readers || (after && readers->failed_after(*after))) {
@@ -1071,7 +1100,8 @@ Clipboard::PasteResult Clipboard::PasteWatch::check(std::optional<Transfers> rea
         after = readers->last_complete;
         last_read = now;
     }
-    if (last_read && !readers->writing && now - *last_read >= .1 && !chord_pending) {
+    if (last_read && !readers->writing && now - *last_read >= .1 && !chord_pending &&
+        clipboard->paste_quiet(write, readers->last_complete)) {
         return PasteResult::Complete;
     }
     // One deadline for the chord, including readers that never finish.
