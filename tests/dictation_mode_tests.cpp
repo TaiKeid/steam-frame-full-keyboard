@@ -5815,6 +5815,45 @@ void desktop_send_progress_tests() {
             "unchanged acknowledgements time out and preserve the exact remaining text");
 }
 
+void first_character_interruption_tests() {
+    for (bool moved : {false, true}) {
+        for (bool per_character : {false, true}) {
+            struct PendingSink : Sink {
+                bool split{};
+                bool per_character_delivery() const override { return split; }
+            } sink;
+            sink.window = 7;
+            sink.split = per_character;
+            TemporaryDirectory directory;
+            Options options;
+            options.config_dir = directory.path;
+            options.mode = Mode::Vr;
+            options.input = InputBackend::Ei;
+            options.start_enabled = true;
+            write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")",
+                         "ja-romaji");
+            use_fake_helper(options, directory.path, "ime-draft");
+            App app(options, sink);
+            open_editor(app);
+            wait_until(app, [&] { return app.view().dictation->counter == "500/4000"; });
+            app.tick(clock += 6);
+            const auto original = editor_text(app);
+            sink.busy = true;
+            press(app, "Dictation-send");
+            if (moved) {
+                ++sink.window;
+                settle(app);
+            } else {
+                press(app, "Escape");
+            }
+            const auto draft = *app.view().dictation;
+            require(!draft.sending && draft.text == original &&
+                        draft.uncertain == (per_character ? 3u : 96u),
+                    "before the first acknowledgement mark only the unit actually in flight");
+        }
+    }
+}
+
 void interrupted_send_progress_tests() {
     enum class Stop { Escape, Sleep, Hide, Timeout };
     for (auto stop : {Stop::Escape, Stop::Sleep, Stop::Hide, Stop::Timeout}) {
@@ -6421,6 +6460,7 @@ int main(int argc, char** argv) {
         send_tests();
         send_continuation_tests();
         desktop_send_progress_tests();
+        first_character_interruption_tests();
         interrupted_send_progress_tests();
         suspend_input_tests();
         reload_tests();

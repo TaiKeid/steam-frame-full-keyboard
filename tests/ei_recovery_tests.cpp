@@ -278,7 +278,8 @@ void asynchronous_text() {
     sink->take_input_reset();
     NativeReplacement wrapper(*sink);
     const auto start = std::chrono::steady_clock::now();
-    require(!wrapper.commit_text("slow") && wrapper.text_pending(), "commit starts asynchronously");
+    require(!wrapper.commit_text("slow") && wrapper.text_pending() && wrapper.per_character_delivery(),
+            "the wrapper reports paced Gamescope text before the first acknowledgement");
     require(std::chrono::steady_clock::now() - start < 16ms, "commit does not wait for compositor");
     sink->send(30, 1);
     now += 2;
@@ -430,7 +431,8 @@ void desktop_entry() {
     server.pump();
     require(server.keys.size() == 1, "one key event per gap");
     // A character is in flight from its first key to its last: あ's 16.
-    require(sink->character_in_flight(), "あ is partway");
+    require(sink->per_character_delivery() && sink->character_in_flight(),
+            "the Desktop is partway through its first Unicode character");
     for (int i = 0; i < 15; ++i) {
         now += EiSink::entry_gap;
         sink->pump();
@@ -591,7 +593,8 @@ void desktop_entry() {
     }
     server.until([&] { return server.keys.size() == 4; });
     require(server.keys == Keys{{29, true}, {47, true}, {47, false}, {29, false}}, "then Ctrl+V");
-    require(sink->output_blocked() && !sink->commit_text("😀") && sink->character_in_flight(),
+    require(sink->output_blocked() && !sink->commit_text("😀") && sink->character_in_flight() &&
+                !sink->per_character_delivery(),
             "waiting for an application, which may take the text any time");
     ++clipboard.taken;
     sink->pump();

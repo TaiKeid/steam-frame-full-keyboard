@@ -217,6 +217,10 @@ std::size_t EiSink::delivered_characters() const {
     }
     return last_entry_ ? entry_delivered_ : text_ ? text_->acknowledged() : 0;
 }
+bool EiSink::per_character_delivery() const {
+    // A desktop entry without a clipboard write sends one Unicode value at a time.
+    return entry_ ? !entry_->write : text_ && text_->per_character_delivery();
+}
 // An entry's character is in flight from its first key to its last, whose
 // press already types it; a paste may come any time after Ctrl+V. A
 // finished entry, or one between characters, has none.

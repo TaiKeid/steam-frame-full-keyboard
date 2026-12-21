@@ -223,6 +223,9 @@ void GamescopeText::set_continuation_guard(std::function<bool()> guard) {
 std::size_t GamescopeText::acknowledged() const {
     return state_->acknowledged;
 }
+bool GamescopeText::per_character_delivery() const {
+    return pending() && state_->per_character;
+}
 bool GamescopeText::in_flight() const {
     // Once ready, every sync follows text sent; ready() ends it on the acknowledgement.
     return state_->phase == State::Phase::Ready && state_->sync;

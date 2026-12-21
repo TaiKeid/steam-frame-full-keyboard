@@ -11633,7 +11633,7 @@ void App::stop_send(bool attempted, bool moved) {
         } else if (output_.completed() != s.completed && output_.failures() == s.failures) {
             keep = uncertain = piece.end;
         } else if (const auto rest = output_.retry_text(); !rest.empty() && piece.text.ends_with(rest)) {
-            mark_suffix(rest.size(), output_.retry_uncertain(), false);
+            mark_suffix(rest.size(), output_.retry_uncertain(), output_.retry_per_character());
         }
     }
     // The editor keeps what is left, so the queue must not retry it as well.
@@ -11657,8 +11657,15 @@ void App::stop_send(bool attempted, bool moved) {
             if (piece.kind != SendPiece::Kind::Text) {
                 return counted(piece); // only ever whole
             }
-            return static_cast<std::size_t>(g_utf8_strlen(piece.text.c_str() + (from - piece.begin),
-                                                          static_cast<gssize>(to - from)));
+            // The first piece also covers trimmed editor whitespace. Only
+            // offsets in its transmitted text count toward delivery progress.
+            const auto start = piece.end - piece.text.size();
+            from = std::max(from, start);
+            if (from >= to) {
+                return 0;
+            }
+            return static_cast<std::size_t>(
+                g_utf8_strlen(piece.text.c_str() + (from - start), static_cast<gssize>(to - from)));
         };
         std::cout << "Send stopped: another window took focus, "
                   << s.done + characters(piece.begin, keep) << " of " << s.total << " characters sent";

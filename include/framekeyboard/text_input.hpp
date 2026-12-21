@@ -31,6 +31,7 @@ class GamescopeText {
     // Text was sent and its acknowledgement has not arrived, so it may have
     // been typed; false between the characters of a per-character commit.
     bool in_flight() const;
+    bool per_character_delivery() const;
     // Cancellation/timeout cannot undo an already submitted Wayland request.
     // Keep its ordering barrier until the sync arrives, even if the caller stops waiting.
     bool busy() const;

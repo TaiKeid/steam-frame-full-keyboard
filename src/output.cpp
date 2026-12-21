@@ -385,7 +385,7 @@ OutputController::pending_text_progress(const std::string& text) const {
     }
     const auto& entry = *queue_.front();
     // While waiting for submission the sink may still report the previous commit.
-    TextProgress progress{entry.done_characters, false, entry.one_by_one};
+    TextProgress progress{entry.done_characters, false, entry.per_character};
     if (entry.submitted) {
         progress.delivered += target_.delivered_characters();
         progress.uncertain = target_.character_in_flight();
@@ -737,6 +737,7 @@ void OutputController::fail(std::size_t delivered, bool uncertain) {
     }
     retry_.clear();
     retry_uncertain_ = uncertain;
+    retry_per_character_ = !queue_.empty() && queue_.front()->per_character;
     bool boundary = false, discarded = false;
     for (auto& entry : queue_) {
         if (entry->origin == Origin::Completion && entry->swipe_target != focus()) {
@@ -931,6 +932,8 @@ void OutputController::drain(bool fresh_tick) {
             }
             if (!accepted) {
                 if (pending) {
+                    // Save the unit before cancellation can retire the sink's request.
+                    entry->per_character = entry->one_by_one || target_.per_character_delivery();
                     if (moved) {
                         // Still going out: its acknowledged characters arrived,
                         // and one in flight may have; between characters, none

@@ -95,6 +95,9 @@ class KeySink {
     // acknowledged, so it may have arrived; none is between the characters
     // of a commit sent one at a time. Asked before a cancel ends the commit.
     virtual bool character_in_flight() const { return text_pending(); }
+    // True if the pending request can have at most one unacknowledged code point.
+    // A whole-string commit or a paste can deliver the entire piece at once.
+    virtual bool per_character_delivery() const { return false; }
     // An outstanding text request can still order native downs after the caller
     // cancels or consumes a timeout. Releases remain allowed through this barrier.
     virtual bool output_blocked() const { return false; }

@@ -84,6 +84,7 @@ class OutputController : public KeySink, public TextOutput {
     // sent when delivery stopped. Not when another window took focus between
     // the characters of a commit, or before the text went out.
     bool retry_uncertain() const { return retry_uncertain_; }
+    bool retry_per_character() const { return retry_per_character_; }
     struct TextProgress {
         std::size_t delivered{}; // Acknowledged code points in the entire queue entry.
         bool uncertain{}, one_by_one{};
@@ -227,6 +228,7 @@ class OutputController : public KeySink, public TextOutput {
         // The target took this text and is delivering it. Only then is its
         // delivered-character count about this entry rather than an earlier one.
         bool submitted{};
+        bool per_character{}; // Delivery unit of the request, even before its first acknowledgement.
         // For a streaming client, mixed text goes one character at a time
         // (one_by_one): the bytes and characters already delivered.
         bool one_by_one{};
@@ -306,6 +308,7 @@ class OutputController : public KeySink, public TextOutput {
     std::weak_ptr<char> caret_edits_;
     std::shared_ptr<Receipt> receipt_capture_;
     std::uint64_t repeats_queued_{}, last_repeat_sent_{};
+    bool retry_per_character_{};
     bool retry_uncertain_{true}; // Set by every fail(), which also fills the retry.
     bool automatic_spaces_allowed_{true};
     bool private_text_{};
