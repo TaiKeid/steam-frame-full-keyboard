@@ -1458,7 +1458,7 @@ PanelView App::build_view(bool picker) const {
                                         : startup_status_;
     v.status_card = !v.status.empty() && v.status == send_status_;
     if (direct_focus_pause_ && direct_active()) {
-        v.status = tr(direct_focus_pause_);
+        v.status = direct_pause_error_ + tr(direct_focus_pause_);
         v.status_card = true;
     }
     // The context's Enter hint is a legend only; the key still sends Enter.
@@ -10292,6 +10292,11 @@ void App::dictation_message(std::string text, bool error) {
         notice_error_ = error;
         notice_changed(was_visible);
     } else {
+        if (error && direct_focus_pause_) {
+            // The remaining recognized speech can still be retried. Do not
+            // let its prompt conceal a failed final recognition.
+            direct_pause_error_ = text + " ";
+        }
         status_ = std::move(text);
     }
     dirty = true;
@@ -10337,6 +10342,7 @@ void App::pause_direct_for_target(const char* prompt) {
     pause_capture(); // Finish recognizing the spoken tail, without recording more.
     direct_blocked_ = true;
     direct_focus_pause_ = prompt;
+    direct_pause_error_.clear();
     if (direct_paste_) {
         // A shortcut that reached V may already have pasted the phrase.
         // Recover only a paste that was definitely never triggered.

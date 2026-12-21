@@ -1980,6 +1980,7 @@ class App {
     bool direct_blocked_{};
     // A focus interruption must survive focus returning and late recognition.
     const char* direct_focus_pause_{}; // Localized prompt key while confirmation is pending.
+    std::string direct_pause_error_;   // Failure to recognize the tail, shown with the prompt.
     OutputController::InterruptedDictation direct_rest_;
     void pause_direct_for_target(const char* prompt = "dictation.paused-target");
     void observe_direct_target();

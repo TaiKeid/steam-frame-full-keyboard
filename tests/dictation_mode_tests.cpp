@@ -492,7 +492,7 @@ while True:
             for guess in ["Hello th", "Hello there how", "Hello there how are",
                           "Hello there how are you"]:
                 send(op="partial", id=phrase, text=guess)
-        if scenario in ("direct", "slowdirect"):
+        if scenario in ("direct", "slowdirect", "tail-error"):
             # The first phrase ends at a pause while capture goes on.
             send(op="ready", id=phrase, **metadata)
             phrase += 1
@@ -516,6 +516,9 @@ while True:
             if scenario == "dropwait":
                 send(op="dropped", id=message["id"], reason="empty")
                 continue
+        if scenario == "tail-error" and message["id"] == 2:
+            send(op="error", reason="unreachable")
+            continue
         if scenario == "slowdirect" and message["id"] == 2:
             import time
             time.sleep(0.3)  # still being recognized when listening resumes
@@ -1619,6 +1622,30 @@ void direct_tests() {
         require(sink.text == std::vector<std::string>{"Hello there.", " Again."} && sink.keys.empty() &&
                     !app.listening(),
                 "a fresh Enter delivers only the recognized tail");
+    }
+    {
+        options.dictation_arguments = {"--scenario", "tail-error"};
+        Sink sink;
+        sink.busy = true;
+        App app(options, sink);
+        press(app, "Dictation");
+        wait_until(app, [&] { return sink.commit_attempts > 0; });
+        app.set_dashboard_focus(true);
+        sink.busy = false;
+        wait_until(app, [&] {
+            return app.view().status.find("server cannot be reached") != std::string::npos;
+        });
+        app.set_dashboard_focus(false);
+        settle(app);
+        const auto card = app.view().status;
+        require(sink.text.empty() && card.find("server cannot be reached") != std::string::npos &&
+                    card.find("Enter") != std::string::npos && card.find("Esc") != std::string::npos,
+                "a failed tail remains visible together with the retry choices");
+        press(app, "Enter");
+        settle(app);
+        require(sink.text == std::vector<std::string>{"Hello there."} && sink.keys.empty(),
+                "the successful part is still available on explicit retry");
+        options.dictation_arguments = {"--scenario", "direct"};
     }
     for (int action : {0, 1, 2}) {
         // The dashboard interrupts a submitted chunk with later speech
