@@ -10472,8 +10472,7 @@ void App::flush_direct(double now) {
         direct_paste_ = DirectPaste{std::move(direct_waiting_.front())};
         direct_waiting_.pop_front();
         after_digit_ = !direct_paste_->text.empty() && g_ascii_isdigit(direct_paste_->text.back());
-        direct_paste_->write =
-            clipboard()->write_for_desktop(direct_paste_->text, output_.desktop_compositor());
+        direct_paste_->write = begin_paste(direct_paste_->text);
         direct_paste_->at = now;
     }
     // Typing: at most 32 code points per commit, the most the local text
@@ -10605,7 +10604,7 @@ void App::tick_direct_paste(double now) {
         const WordOutput chord(output_, p.chord);
         const SwipedOutput destination(output_, *direct_destination_, false);
         if (!output_.tap(paste,
-                         [this, number = p.write] { return paste_ready(number).value_or(false); })) {
+                         [this, write = p.write] { return paste_ready(write).value_or(false); })) {
             if (now - p.at > 2) {
                 type_instead("the paste key could not be pressed");
             }
@@ -11489,10 +11488,20 @@ void App::finish_piece(double now) {
 void App::route_desktop_text() {
     output_.set_desktop_paste(settings_.desktop_unicode_paste ? clipboard() : nullptr);
 }
-std::optional<bool> App::paste_ready(std::uint64_t number) {
-    return output_.desktop_focused()
-               ? clipboard()->desktop_result_for(number, output_.desktop_compositor())
-               : clipboard()->gamescope_result(number);
+Clipboard::Write App::begin_paste(const std::string& text) {
+    // Both clipboards may publish the draft. Only the intended one can
+    // acknowledge it, even if focus changes after the shortcut.
+    const auto target =
+        output_.desktop_focused() ? Clipboard::Target::Desktop : Clipboard::Target::Gamescope;
+    return {clipboard()->write_for_desktop(text, output_.desktop_compositor()), target};
+}
+std::optional<bool> App::paste_ready(Clipboard::Write write) {
+    const bool desktop = write.target == Clipboard::Target::Desktop;
+    if (desktop != output_.desktop_focused()) {
+        return false;
+    }
+    return desktop ? clipboard()->desktop_result_for(write.number, output_.desktop_compositor())
+                   : clipboard()->gamescope_result(write.number);
 }
 Clipboard* App::clipboard() {
     if (options_.clipboard) {
@@ -11527,7 +11536,7 @@ bool App::tick_paste(double now) {
             output_.cancel();
         }
         // Written, never read: the keyboard owns the clipboard with this text.
-        s.paste_write = clipboard()->write_for_desktop(piece.text, output_.desktop_compositor());
+        s.paste_write = begin_paste(piece.text);
         s.paste_stage = 1;
         s.paste_at = now;
         return false;
@@ -11571,8 +11580,8 @@ bool App::tick_paste(double now) {
         s.completed = output_.completed();
         s.failures = output_.failures();
         const SwipedOutput destination(output_, s.destination, false);
-        if (!output_.tap(
-                paste, [this, number = s.paste_write] { return paste_ready(number).value_or(false); })) {
+        if (!output_.tap(paste,
+                         [this, write = s.paste_write] { return paste_ready(write).value_or(false); })) {
             return now - s.paste_at > 2 ? give_up("dictation.send-paste-failed") : false;
         }
         s.paste_stage = 3;

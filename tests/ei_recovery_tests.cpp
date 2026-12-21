@@ -575,8 +575,8 @@ void desktop_entry() {
         }
         std::uint64_t older{};
         std::uint64_t served() const override { return taken + older; }
-        std::optional<Transfers> transfers(std::uint64_t number) const override {
-            if (number != written.size()) {
+        std::optional<Transfers> transfers(Write write) const override {
+            if (write.number != written.size() || write.target != Target::Desktop) {
                 return {};
             }
             return Transfers{taken};

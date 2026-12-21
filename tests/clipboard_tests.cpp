@@ -304,6 +304,9 @@ template <typename P> void nested_desktop() {
     start_desktop<P>(server, runtime / "nested_plasma");
     std::filesystem::create_directories(runtime / "x11");
     auto clipboard = make_clipboard(runtime / "x11", runtime);
+    const auto desktop = [&](std::uint64_t number) {
+        return clipboard->transfers({number, Clipboard::Target::Desktop});
+    };
     const auto first = clipboard->write_for_desktop("あいう", static_cast<std::uint32_t>(getpid()));
     require(server.pump_until([&] { return clipboard->result(first).has_value(); }), "write finishes");
     require(*clipboard->result(first) && *clipboard->desktop_result(first),
@@ -316,13 +319,14 @@ template <typename P> void nested_desktop() {
     require(server.selection, "the selection is set");
     require(server.types.size() == 4 && server.types[0] == "text/plain;charset=utf-8",
             "text types offered");
-    require(paste<P>(server) == "あいう" && clipboard->served() == 1, "a paste gets the text");
+    require(paste<P>(server) == "あいう" && desktop(first)->complete == 1, "a paste gets the text");
 
     const auto second = clipboard->write("かきく");
     require(server.pump_until([&] { return clipboard->result(second).has_value(); }), "second write");
     require(server.pump_until([&] { return server.offers_destroyed == 2; }),
             "offers are destroyed, our own included");
-    require(paste<P>(server) == "かきく" && clipboard->served() == 2, "the new text replaces the old");
+    require(paste<P>(server) == "かきく" && desktop(second)->complete == 1,
+            "the new text replaces the old");
     require(server.received == 0, "the clipboard is never read");
 
     // A long UTF-8 draft crosses the pipe boundary. Linux rounds the pipe
@@ -337,29 +341,32 @@ template <typename P> void nested_desktop() {
     const auto third = clipboard->write(draft);
     require(server.pump_until([&] { return clipboard->desktop_result(third).value_or(false); }),
             "the desktop owns the long draft");
-    require(!clipboard->transfers(second), "an earlier write cannot acknowledge this draft");
+    require(!desktop(second), "an earlier write cannot acknowledge this draft");
     require(paste<P>(server) == draft, "a clipboard manager can read the entire draft first");
     const int stalled = request_paste<P>(server, O_NONBLOCK);
-    require(server.pump_until([&] { return clipboard->transfers(third)->writing; }),
+    require(server.pump_until([&] { return desktop(third)->writing; }),
             "a second reader still owns an active transfer");
-    const auto pending = clipboard->transfers(third);
+    const auto gamescope = clipboard->transfers({third, Clipboard::Target::Gamescope});
+    require(gamescope && !gamescope->complete && !gamescope->writing,
+            "a successful and a pending Desktop read do not reach Gamescope");
+    const auto pending = desktop(third);
     require(pending->complete == 1 && pending->failed == 0 && pending->writing,
             "a complete transfer does not hide a stalled reader");
-    require(server.pump_until([&] { return clipboard->transfers(third)->failed == 1; }),
+    require(server.pump_until([&] { return desktop(third)->failed == 1; }),
             "a stalled reader times out after a partial write");
     close(stalled);
-    require(clipboard->served() == 3 && !clipboard->transfers(third)->writing,
+    require(desktop(third)->complete == 1 && !desktop(third)->writing,
             "a prefix is never a complete paste");
-    require(paste<P>(server) == draft && clipboard->served() == 4,
+    require(paste<P>(server) == draft && desktop(third)->complete == 2,
             "a reader that drains the pipe gets the complete multibyte draft after a timeout");
-    const auto finished = clipboard->transfers(third);
+    const auto finished = desktop(third);
     require(finished->complete == 2 && finished->failed == 1 && !finished->writing,
             "a later success cannot mask an earlier partial transfer");
 
     const auto fourth = clipboard->write(draft);
     require(server.pump_until([&] { return clipboard->desktop_result(fourth).value_or(false); }),
             "the same text can be offered again");
-    const auto fresh = clipboard->transfers(fourth);
+    const auto fresh = desktop(fourth);
     require(fresh && !fresh->complete && !fresh->failed && !fresh->writing,
             "each write has independent reader state");
     const auto closed_reader = [&](std::uint64_t failures) {
@@ -368,15 +375,17 @@ template <typename P> void nested_desktop() {
         close(fds[0]);
         P::send_send(server.selection, "text/plain;charset=utf-8", fds[1]);
         close(fds[1]);
-        require(server.pump_until([&] { return clipboard->transfers(fourth)->failed == failures; }),
+        require(server.pump_until([&] { return desktop(fourth)->failed == failures; }),
                 "losing the reader before the first byte is a failed transfer");
     };
     closed_reader(1);
     require(paste<P>(server) == draft, "a separate manager can take the whole offer");
     closed_reader(2);
-    const auto mixed = clipboard->transfers(fourth);
-    require(mixed->complete == 1 && mixed->failed == 2 && !mixed->writing && clipboard->served() == 5,
+    const auto mixed = desktop(fourth);
+    require(mixed->complete == 1 && mixed->failed == 2 && !mixed->writing && clipboard->served() == 0,
             "zero-byte failures remain visible on either side of a complete transfer");
+    require(!clipboard->transfers({fourth, Clipboard::Target::Gamescope})->failed,
+            "failed Desktop readers belong only to the Desktop");
     P::cancel(server.selection);
     require(server.pump_until([&] { return !server.selection; }), "the old source was retired");
     require(clipboard->desktop_result(fourth) == false && clipboard->result(fourth) == false,

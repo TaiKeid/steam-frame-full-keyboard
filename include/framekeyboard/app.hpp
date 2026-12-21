@@ -1839,7 +1839,7 @@ class App {
         // fetch it, 3 Ctrl+V sent, waiting for the application's request,
         // 4 a short wait for it to insert the text.
         int paste_stage{};
-        std::uint64_t paste_write{};
+        Clipboard::Write paste_write;
         Clipboard::Transfers paste_readers;
         double paste_at{}, paste_settled{};
         // The destination when Send was pressed: every piece is for it.
@@ -1852,7 +1852,8 @@ class App {
     Clipboard* clipboard();
     // Whether a paste of clipboard write `number` will get our text: in a
     // nested desktop, only its own clipboard counts. Empty while being set.
-    std::optional<bool> paste_ready(std::uint64_t number);
+    Clipboard::Write begin_paste(const std::string& text);
+    std::optional<bool> paste_ready(Clipboard::Write write);
     std::unique_ptr<Clipboard> clipboard_;
     bool can_send() const;
     void start_send();
@@ -1958,7 +1959,8 @@ class App {
     struct DirectPaste {
         std::string text; // never logged
         int stage{1};
-        std::uint64_t write{}, completed_reads{}, failures{};
+        Clipboard::Write write{};
+        std::uint64_t completed_reads{}, failures{};
         double at{};
         std::shared_ptr<OutputController::Receipt> chord{};
     };

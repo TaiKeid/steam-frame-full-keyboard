@@ -62,7 +62,7 @@ struct Offer {
     const std::string text; // never logged
     const std::uint32_t desktop_pid;
     std::mutex mutex;
-    Clipboard::Transfers transfers;
+    Clipboard::Transfers desktop_reads, gamescope_reads;
     // Only the worker changes ownership. The UI checks it before the paste key.
     std::atomic<bool> desktop{}, gamescope{};
 };
@@ -106,7 +106,6 @@ struct Nested {
     zwlr_data_control_device_v1* device{};
     zwlr_data_control_source_v1* source{}; // the current selection, ours
     std::shared_ptr<Offer> offer;
-    std::atomic<std::uint64_t>* served{};
     int wake{-1}; // borrowed from XClipboard until its worker joins
     bool finished{};
     Nested() = default;
@@ -250,7 +249,7 @@ void serve_text(Nested& nested, int fd) {
     auto& offer = *nested.offer;
     {
         std::lock_guard lock(offer.mutex);
-        offer.transfers.writing = true;
+        offer.desktop_reads.writing = true;
     }
     // Never hold the status lock across pipe I/O. Publish the outcome and
     // clearing of the busy flag together so Send cannot miss a late failure.
@@ -258,14 +257,13 @@ void serve_text(Nested& nested, int fd) {
     {
         std::lock_guard lock(offer.mutex);
         if (written == offer.text.size()) {
-            ++offer.transfers.complete;
-            ++*nested.served;
+            ++offer.desktop_reads.complete;
         } else {
             // A closed reader may be the target even if another client
             // already accepted the entire offer.
-            ++offer.transfers.failed;
+            ++offer.desktop_reads.failed;
         }
-        offer.transfers.writing = false;
+        offer.desktop_reads.writing = false;
     }
     close(fd);
 }
@@ -384,13 +382,13 @@ class XClipboard final : public Clipboard {
         return owns(number, Destination::Gamescope);
     }
     std::uint64_t served() const override { return served_.load(); }
-    std::optional<Transfers> transfers(std::uint64_t number) const override {
+    std::optional<Transfers> transfers(Write write) const override {
         std::lock_guard lock(mutex_);
-        if (!offer_ || requested_ != number) {
+        if (!offer_ || requested_ != write.number) {
             return {};
         }
         std::lock_guard status(offer_->mutex);
-        return offer_->transfers;
+        return write.target == Target::Desktop ? offer_->desktop_reads : offer_->gamescope_reads;
     }
     std::optional<std::vector<std::uint64_t>> readers_since(std::uint64_t since) const override {
         std::vector<std::uint64_t> found;
@@ -510,7 +508,6 @@ class XClipboard final : public Clipboard {
                 }
                 auto nested = std::make_unique<Nested>();
                 nested->path = path;
-                nested->served = &served_;
                 nested->wake = wake_;
                 nested->display = wl_display_connect(path.c_str()); // absolute: used as is
                 if (!nested->display) {
@@ -630,7 +627,7 @@ class XClipboard final : public Clipboard {
                                 display.utf8, 8, static_cast<std::uint32_t>(text.size()), text.data());
             {
                 std::lock_guard lock(offer.mutex);
-                ++offer.transfers.complete;
+                ++offer.gamescope_reads.complete;
             }
             // Who asked: a display and its window, never what was asked for.
             const auto reader = std::hash<std::string>{}(display.name) * 31 + request.requestor;

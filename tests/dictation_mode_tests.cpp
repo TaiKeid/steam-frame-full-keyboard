@@ -1923,8 +1923,9 @@ void direct_paste_tests() {
     {
         // A previous desktop may still be serving its copy of an earlier phrase.
         struct OlderReader : FakeClipboard {
-            std::optional<Transfers> transfers(std::uint64_t number) const override {
-                require(number == written.size(), "live paste tracks its own write");
+            std::optional<Transfers> transfers(Write write) const override {
+                require(write.number == written.size() && write.target == Target::Desktop,
+                        "live paste tracks its own desktop write");
                 return Transfers{};
             }
         } clipboard;
@@ -2497,13 +2498,44 @@ void paste_tests() {
                     !app.view().dictation->sending && !app.view().dictation->uncertain,
                 "losing only the desktop selection releases modifiers without triggering Paste");
     }
+    for (bool desktop : {false, true}) {
+        struct Separate : FakeClipboard {
+            Transfers wayland, gamescope;
+            std::optional<Transfers> transfers(Write write) const override {
+                return write.target == Target::Desktop ? wayland : gamescope;
+            }
+        } clipboard;
+        Sink sink;
+        sink.desktop = desktop;
+        clipboard.sink = &sink;
+        options.clipboard = &clipboard;
+        App app(options, sink);
+        open_editor(app);
+        type_text(app, "kept");
+        press(app, "Dictation-send");
+        wait_until(app, [&] { return clipboard.served() == 1; });
+        auto& other = desktop ? clipboard.gamescope : clipboard.wayland;
+        ++other.complete;
+        for (int i = 0; i < 120; ++i) {
+            app.tick(clock += .02);
+        }
+        require(editor_text(app) == "kept" && !app.view().dictation->sending,
+                "a read on the other clipboard cannot clear the draft");
+        press(app, "Dictation-send");
+        wait_until(app, [&] { return clipboard.served() == 2; });
+        ++other.failed;
+        other.writing = true;
+        ++(desktop ? clipboard.wayland : clipboard.gamescope).complete;
+        settle(app);
+        require(!app.dictation_open(), "only the destination's transfers affect Send");
+    }
     enum class Readers { FailedFirst, FailedLast, BothComplete, Stalled, Superseded };
     for (auto scenario : {Readers::FailedFirst, Readers::FailedLast, Readers::BothComplete,
                           Readers::Stalled, Readers::Superseded}) {
         struct TwoReaders : FakeClipboard {
             Transfers progress;
-            std::optional<Transfers> transfers(std::uint64_t number) const override {
-                if (number != written.size()) {
+            std::optional<Transfers> transfers(Write write) const override {
+                if (write.number != written.size()) {
                     return {};
                 }
                 return progress;

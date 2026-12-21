@@ -495,7 +495,9 @@ void EiSink::advance_entry() {
             follow_stream_reads(entry, clipboard);
         } else {
             // Other compositors can still be serving earlier clipboard writes.
-            const auto readers = clipboard ? clipboard->transfers(*entry.write) : std::nullopt;
+            const auto readers = clipboard
+                                     ? clipboard->transfers({*entry.write, Clipboard::Target::Desktop})
+                                     : std::nullopt;
             if (!readers) {
                 entry.failed = entry.uncertain = true;
                 return;
@@ -585,7 +587,8 @@ void EiSink::advance_entry() {
                 return;
             }
             entry.served = served;
-        } else if (const auto readers = clipboard->transfers(*entry.write)) {
+        } else if (const auto readers =
+                       clipboard->transfers({*entry.write, Clipboard::Target::Desktop})) {
             entry.served = readers->complete;
         } else {
             entry.failed = true;

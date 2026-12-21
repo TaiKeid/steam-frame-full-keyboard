@@ -34,15 +34,21 @@ class Clipboard {
     }
     // A nested desktop cannot supply the clipboard of Gamescope's own apps either.
     virtual std::optional<bool> gamescope_result(std::uint64_t number) const { return result(number); }
-    // Completed transfers since startup. Send checks for one after Ctrl+V.
+    // Gamescope X reads since startup, for the streaming client's reader history.
+    // The simulator and other single-clipboard sinks can also use this as their count.
     virtual std::uint64_t served() const = 0;
-    // Snapshot for a single clipboard write, empty if superseded. A second
+    enum class Target { Gamescope, Desktop };
+    struct Write {
+        std::uint64_t number{};
+        Target target{};
+    };
+    // Snapshot for one write and destination, empty if superseded. A second
     // reader can still be receiving data after the first has finished.
     struct Transfers {
         std::uint64_t complete{}, failed{}; // failures include short and zero-byte writes
         bool writing{};
     };
-    virtual std::optional<Transfers> transfers(std::uint64_t) const { return Transfers{served()}; }
+    virtual std::optional<Transfers> transfers(Write) const { return Transfers{served()}; }
     // Like write(), but on Gamescope's own X displays only, where a streaming
     // client such as Moonlight reads it: a nested desktop keeps its own
     // clipboard, and its clipboard history doesn't record each character.
