@@ -1458,7 +1458,7 @@ PanelView App::build_view(bool picker) const {
                                         : startup_status_;
     v.status_card = !v.status.empty() && v.status == send_status_;
     if (direct_focus_pause_ && direct_active()) {
-        v.status = tr("dictation.paused-target");
+        v.status = tr(direct_focus_pause_);
         v.status_card = true;
     }
     // The context's Enter hint is a legend only; the key still sends Enter.
@@ -2428,7 +2428,7 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
         }
         direct_rest_ = {};
         direct_blocked_ = false;
-        direct_focus_pause_ = false;
+        direct_focus_pause_ = nullptr;
         direct_request_ = native_request_;
         direct_destination_ = output_.focus(); // The user chose where the rest goes.
         status_.clear();
@@ -4860,6 +4860,7 @@ void App::refresh_typing() {
     // A panel held open for dictation without a Steam field sends nothing:
     // the focused application did not ask for this text.
     output_.set_enabled(interaction_active_ && typing_ready_ && !target_missing());
+    observe_direct_target();
 }
 void App::convert_japanese() {
     japanese_step([](JapaneseComposer& composer) {
@@ -10121,12 +10122,7 @@ bool App::start_capture() {
         direct_typed_ = false;
         direct_request_ = native_request_;
         direct_destination_.reset();
-        if (output_.enabled()) {
-            const auto focus = output_.focus();
-            if (focus != OutputFocus{}) {
-                direct_destination_ = focus;
-            }
-        }
+        observe_direct_target();
         direct_failures_ = output_.failures();
         direct_wait_reason_.clear();
         direct_type_only_ = false;
@@ -10320,13 +10316,27 @@ void App::set_native_request(std::uint64_t request) {
     send_wait_since_.reset();
 }
 
-void App::pause_direct_for_target() {
+void App::observe_direct_target() {
+    if (!direct_active() || direct_blocked_ || !output_.enabled() || output_.retry_available()) {
+        return;
+    }
+    // Bind the first selected window even if recognition is still running.
+    // Pause before the generic output queue can retry unrelated manual input.
+    const auto focus = output_.focus();
+    if (!direct_destination_ || *direct_destination_ == OutputFocus{}) {
+        direct_destination_ = focus;
+    } else if (focus != *direct_destination_) {
+        pause_direct_for_target(window_status);
+    }
+}
+
+void App::pause_direct_for_target(const char* prompt) {
     if (!direct_active() || direct_focus_pause_) {
         return;
     }
     pause_capture(); // Finish recognizing the spoken tail, without recording more.
     direct_blocked_ = true;
-    direct_focus_pause_ = true;
+    direct_focus_pause_ = prompt;
     if (direct_paste_) {
         // A shortcut that reached V may already have pasted the phrase.
         // Recover only a paste that was definitely never triggered.
@@ -10336,14 +10346,6 @@ void App::pause_direct_for_target() {
         direct_paste_.reset();
     }
     direct_rest_ = output_.interrupt_dictation();
-    dirty = true;
-}
-
-void App::block_direct_for_window() {
-    std::cout << "Type as I speak: another window took focus; listening paused.\n" << std::flush;
-    direct_blocked_ = true;
-    pause_capture();
-    status_ = tr(window_status);
     dirty = true;
 }
 
@@ -10358,7 +10360,7 @@ void App::stop_direct(std::string_view key, bool cancel_output) {
     direct_waiting_.clear();
     direct_paste_.reset();
     direct_blocked_ = false;
-    direct_focus_pause_ = false;
+    direct_focus_pause_ = nullptr;
     direct_rest_ = {};
     direct_ = false;
     if (!key.empty()) {
@@ -10542,12 +10544,7 @@ void App::flush_direct(double now) {
     const bool paste = settings_.dictation_send_paste && !direct_type_only_ &&
                        !output_.steam_field_target() && !sink_on() && pastes_clipboard(edit_keys()) &&
                        !output_.stream_focused();
-    // A queue retry already holds the session's text. A temporary focus
-    // change cannot authorize retrying it, even if the old window returns.
-    if (output_.enabled() && !direct_blocked_ && !direct_waiting_.empty() &&
-        !output_.retry_available() && direct_destination_ && destination_moved(*direct_destination_)) {
-        block_direct_for_window();
-    }
+    observe_direct_target();
     if (direct_paste_) {
         tick_direct_paste(now, reading);
     } else if (paste && !direct_waiting_.empty() && !direct_blocked_ && !reading && output_.enabled() &&
@@ -10569,7 +10566,7 @@ void App::flush_direct(double now) {
            output_.can_queue(1) && output_.admit(true, now)) {
         // Admission can drain older output and observe a changed focus.
         if (direct_destination_ && destination_moved(*direct_destination_)) {
-            block_direct_for_window();
+            pause_direct_for_target(window_status);
             break;
         }
         auto& front = direct_waiting_.front();
@@ -10656,7 +10653,7 @@ void App::tick_direct_paste(double now, bool reading) {
         direct_waiting_.push_front(std::move(p.text));
         direct_paste_.reset();
         if (direct_destination_ && destination_moved(*direct_destination_)) {
-            block_direct_for_window();
+            pause_direct_for_target(window_status);
         } else {
             direct_blocked_ = true;
             pause_capture();
@@ -10791,17 +10788,10 @@ void App::tick_direct(double now) {
                 dirty = true;
             }
         }
-        // A window can close between phrases, before anything else reaches
-        // the output queue. The queue guards its own in-flight destination.
-        if (!direct_blocked_ && output_.enabled() && !output_.text_pending() &&
-            !output_.retry_available() && !direct_paste_ && direct_destination_ &&
-            destination_moved(*direct_destination_) && direct_active()) {
-            block_direct_for_window();
-        }
         flush_direct(now);
         if (!direct_active()) {
-            dirty |= direct_focus_pause_;
-            direct_focus_pause_ = false;
+            dirty |= direct_focus_pause_ != nullptr;
+            direct_focus_pause_ = nullptr;
             direct_rest_ = {};
             direct_blocked_ = false; // No remaining phrase should intercept Enter.
             direct_ = false; // the session is over once its last phrase is queued

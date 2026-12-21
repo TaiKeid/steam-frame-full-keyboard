@@ -1979,9 +1979,10 @@ class App {
     // retry: it waits for Enter, which is not sent, or Esc.
     bool direct_blocked_{};
     // A focus interruption must survive focus returning and late recognition.
-    bool direct_focus_pause_{};
+    const char* direct_focus_pause_{}; // Localized prompt key while confirmation is pending.
     OutputController::InterruptedDictation direct_rest_;
-    void pause_direct_for_target();
+    void pause_direct_for_target(const char* prompt = "dictation.paused-target");
+    void observe_direct_target();
     bool direct_retry_target() const;
     // Type as I speak types at the Send pace; set while its text is going out.
     bool direct_gap_{};
@@ -1989,11 +1990,8 @@ class App {
     std::string direct_wait_reason_;
     std::uint64_t direct_request_{}, native_request_{};
     // A known target is bound when capture starts. A session deliberately
-    // started before choosing a window binds on its first output instead.
+    // started before choosing a window binds when the first one gains focus.
     std::optional<OutputFocus> direct_destination_;
-    // Another window took focus before the front phrase went out: it waits
-    // for Enter, as a refused phrase does.
-    void block_direct_for_window();
     std::uint64_t direct_failures_{}; // output failures seen when the session started
     std::unique_ptr<Dictation> dictation_;
     // Starts the helper object on first use; the process starts on demand.

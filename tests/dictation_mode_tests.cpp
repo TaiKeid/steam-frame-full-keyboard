@@ -1668,6 +1668,26 @@ void direct_tests() {
         options.dictation_arguments = {"--scenario", "direct"};
     }
     {
+        // The first field selected while recognition is still running owns
+        // the session. Do not bind to whichever window gets the final reply.
+        options.dictation_arguments = {"--scenario", "long"};
+        Sink sink;
+        sink.window = 7;
+        App app(options, sink);
+        app.set_dashboard_focus(true);
+        press(app, "Dictation");
+        app.set_dashboard_focus(false);
+        require(app.listening(), "the first field is ready for speech");
+        sink.window = 9;
+        app.tick(clock += .01);
+        require(!app.listening() && app.view().status_card && sink.text.empty(),
+                "switching fields before the first result pauses delivery");
+        press(app, "Escape");
+        settle(app);
+        require(sink.text.empty() && sink.keys.empty(), "discard the late result locally");
+        options.dictation_arguments = {"--scenario", "direct"};
+    }
+    {
         // The dashboard opened to pick the window after a phrase was stopped
         // midway: Steam's page has the keys meanwhile, so nothing goes out
         // and Enter stays local; the rest waits for Enter once a window has them.
@@ -1706,8 +1726,8 @@ void direct_tests() {
         options.dictation_arguments = {"--scenario", "direct"};
     }
     {
-        // An Enter to send the message, and the next phrase, queued behind
-        // the phrase being typed: the click drops both, and the card says so.
+        // An Enter between phrases belongs to the old window. Both speech
+        // fragments survive the interruption, but the key must not replay.
         Sink sink;
         sink.window = 7;
         App app(options, sink);
@@ -1725,21 +1745,19 @@ void direct_tests() {
         wait_until(app, [&] { return app.view().status.starts_with("Another window took focus."); });
         sink.busy = false;
         const auto card = app.view().status;
-        require(card.ends_with("Queued actions and later text were discarded."),
-                "the card says the queued Enter and the next phrase were dropped");
+        require(card.find("Enter") != std::string::npos && app.view().status_card,
+                "the card asks for confirmation before delivering the remaining speech");
         // Measured larger than the card draws it: it fits with room to spare.
         require(candidate_text_width(card, app.view().language->font) + 40 <= panel_width - 16,
                 "and it fits on the card");
         press(app, "Enter");
         settle(app);
-        require(sink.text == std::vector<std::string>{"there."} && sink.keys.empty(),
-                "Enter types the rest alone");
+        require(sink.text == std::vector<std::string>{"there. Again."} && sink.keys.empty(),
+                "Enter delivers both speech fragments without the intervening key");
     }
     {
-        // A phrase waiting behind text still being typed, here a full queue
-        // of keys: one click stops both. One Enter types the text's rest,
-        // then the phrase, into the window focused then; while Steam's page
-        // has the keys, it types neither.
+        // A full queue of manual keys precedes the waiting phrase. Only
+        // the speech follows the user's confirmation in the next field.
         Sink sink;
         sink.window = 7;
         App app(options, sink);
@@ -1769,10 +1787,8 @@ void direct_tests() {
         app.set_dashboard_focus(false);
         press(app, "Enter");
         settle(app);
-        require(sink.text.size() == OutputController::capacity + 2 &&
-                    std::count(sink.text.begin(), sink.text.end(), "a") == OutputController::capacity &&
-                    sink.text.back() == " Again." && sink.keys.empty(),
-                "one Enter types the rest, then the phrase");
+        require(sink.text == std::vector<std::string>{"Hello there.", " Again."} && sink.keys.empty(),
+                "one Enter types the waiting speech without any queued manual keys");
     }
     {
         // Live words: typed once two guesses agree, the rest with the final text.
@@ -2287,6 +2303,29 @@ void direct_paste_tests() {
         } else {
             check_dashboard_retry(app, sink, clipboard, true);
         }
+    }
+    {
+        Sink sink;
+        sink.window = 7;
+        FakeClipboard clipboard;
+        clipboard.sink = &sink;
+        clipboard.taken = false;
+        options.clipboard = &clipboard;
+        App app(options, sink);
+        press(app, "Dictation");
+        wait_until(app, [&] { return sink.keys == paste; });
+        ++sink.window;
+        app.tick(clock += .02);
+        require(!app.listening() && app.view().status_card,
+                "a window switch pauses even while a triggered paste waits for the reader");
+        --sink.window;
+        clipboard.taken = true;
+        settle(app);
+        require(clipboard.written.size() == 1, "returning does not deliver the next phrase");
+        press(app, "Enter");
+        wait_until(app, [&] { return clipboard.served() == 2; });
+        require(clipboard.written.size() == 2 && clipboard.written.back() == " Again.",
+                "the triggered phrase is never replayed");
     }
     enum class Hold { Released, Moved, Replaced };
     for (auto outcome : {Hold::Released, Hold::Moved, Hold::Replaced}) {
