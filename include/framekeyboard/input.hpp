@@ -89,9 +89,9 @@ class KeySink {
     // Private text must use direct delivery and never an implicit clipboard
     // write. A transport snapshots this policy when it accepts a request.
     virtual void set_private_text(bool) {}
-    // Characters at the start of the last text commit that the target
-    // acknowledged before it failed, so a retry can skip them. Zero when the
-    // commit went out as one request, whose delivery is unknown as a whole.
+    // Acknowledged prefix of the current text, in code points. Include a
+    // success waiting for collection. A single request counts as zero until
+    // confirmed and then as the whole commit, so a retry can skip it.
     virtual std::size_t delivered_characters() const { return 0; }
     // Whether part of the text commit going out was sent and not yet
     // acknowledged, so it may have arrived; none is between the characters

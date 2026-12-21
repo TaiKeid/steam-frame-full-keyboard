@@ -353,12 +353,16 @@ void asynchronous_text() {
     wrapper.set_character_gap(GamescopeText::default_character_gap);
     // Characters missing from the keymap still need Gamescope's temporary
     // keymap; splitting them would only add keymap switches.
-    require(!wrapper.commit_text("日本") && wrapper.text_pending(), "CJK commit is asynchronous");
+    require(!wrapper.commit_text("日本") && wrapper.text_pending() &&
+                wrapper.delivered_characters() == 0 && wrapper.character_in_flight(),
+            "a whole CJK commit is uncertain until acknowledged");
     server.until([&] {
         text.pump();
-        sink->pump();
-        return wrapper.commit_text("日本");
+        return sink->text_available() && !wrapper.character_in_flight();
     });
+    require(wrapper.text_pending() && wrapper.delivered_characters() == 2,
+            "a whole commit counts before the queue consumes its result");
+    require(wrapper.commit_text("日本"), "the owner can still collect the acknowledged commit");
     require(text.commits.back() == "日本", "text outside the keymap stays one commit");
     text.commits.resize(2);
     sink->send(32, 1);
@@ -468,7 +472,8 @@ void desktop_entry() {
     require(sink->character_in_flight(), "the space's key is down");
     sink->send(30, 1);
     finish();
-    require(!sink->character_in_flight(), "a finished entry has none in flight");
+    require(!sink->character_in_flight() && sink->delivered_characters() == 3,
+            "a finished Unicode entry counts all characters even before collection");
     require(sink->commit_text("あ 😀") && !sink->text_pending(), "the same call reports success");
     using Keys = std::vector<std::pair<unsigned, bool>>;
     const auto tap = [](unsigned code) { return Keys{{code, true}, {code, false}}; };
@@ -778,7 +783,7 @@ void desktop_entry() {
         server.until([&] { return server.keys.size() == 4; });
         ++clipboard.taken;
         sink->pump();
-        require(sink->text_pending() && sink->output_blocked(),
+        require(sink->text_pending() && sink->output_blocked() && sink->delivered_characters() == 0,
                 "the manager read alone does not finish a dictated chunk");
         now += .01667;
         if (fail) {
@@ -800,6 +805,9 @@ void desktop_entry() {
             require(sink->output_blocked(), "a second completion restarts the quiet interval");
             now += .06;
             sink->pump();
+            require(sink->text_pending() && !sink->character_in_flight() &&
+                        sink->delivered_characters() == 3,
+                    "all settled characters count before collecting the desktop paste");
             require(sink->commit_dictation_text("日本語"), "the settled chunk succeeds");
         }
     }

@@ -1849,6 +1849,7 @@ class App {
     // Erases a delivered piece from the editor and moves on; after the last,
     // the mode closes.
     void finish_piece(double now);
+    void finish_sent_draft();
     Clipboard* clipboard();
     Clipboard::Write begin_paste(const std::string& text);
     // Only ownership at the intended destination counts. Empty while being set.

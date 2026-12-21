@@ -9494,11 +9494,11 @@ void App::open_dictation() {
 }
 
 void App::close_dictation() {
+    if (sending_) {
+        stop_send(sending_->in_flight); // A final acknowledgement can already close the editor.
+    }
     if (!dictation_open_) {
         return;
-    }
-    if (sending_) {
-        stop_send(sending_->in_flight);
     }
     if (capturing_ || phrases_pending()) {
         cancel_capture();
@@ -11514,21 +11514,24 @@ bool App::tick_send(double now) {
 void App::finish_piece(double now) {
     auto& s = *sending_;
     const auto& piece = s.pieces[s.next];
-    {
-        editor_.erase_front(piece.end - s.sent);
-        s.sent = piece.end;
-        s.done += counted(piece);
-        s.in_flight = false;
-        s.since = now;
+    editor_.erase_front(piece.end - s.sent);
+    s.sent = piece.end;
+    s.done += counted(piece);
+    s.in_flight = false;
+    s.since = now;
+    if (++s.next == s.pieces.size()) {
+        sending_.reset();
+        output_.set_character_gap(GamescopeText::default_character_gap);
+        finish_sent_draft();
+    } else {
         follow_cursor();
-        if (++s.next == s.pieces.size()) {
-            sending_.reset();
-            output_.set_character_gap(GamescopeText::default_character_gap);
-            editor_.clear();
-            editor_scroll_ = 0;
-            close_dictation();
-        }
     }
+}
+
+void App::finish_sent_draft() {
+    editor_.clear();
+    editor_scroll_ = 0;
+    close_dictation();
 }
 
 // General → KDE Desktop Unicode: text SteamOS's Desktop cannot take from
@@ -11721,6 +11724,12 @@ void App::stop_send(bool attempted, bool moved) {
     output_.cancel();
     output_.set_character_gap(GamescopeText::default_character_gap);
     output_.take_status();
+    // The transport can acknowledge the final piece during a focus change,
+    // before the queue would normally collect success on the next tick.
+    if (keep == piece.end && s.next + 1 == s.pieces.size()) {
+        finish_sent_draft();
+        return;
+    }
     editor_.erase_front(keep - s.sent);
     editor_.mark_uncertain(uncertain - keep);
     // Another window taking focus is said first, in the same message as the rest.

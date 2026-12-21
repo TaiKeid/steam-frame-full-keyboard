@@ -6215,6 +6215,36 @@ void send_tests() {
                               : "a click between pieces stops Send; the rest stays in the editor");
         }
     }
+    for (bool last : {false, true}) {
+        Sink sink;
+        sink.busy = true;
+        App app(options, sink);
+        open_editor(app);
+        const std::string chunk(last ? 26 : 32, 'a');
+        const std::string tail = last ? "" : "bc";
+        type_text(app, chunk + tail);
+        press(app, "Dictation-send");
+        require(app.view().dictation->sending && sink.commit_attempts == 1,
+                "the transport owns the first piece");
+        // Simulate an acknowledgement that precedes the queue's next poll.
+        sink.text.push_back(chunk);
+        sink.acknowledged = chunk.size();
+        sink.between_characters = true;
+        app.set_dashboard_focus(true);
+        require(app.dictation_open() != last, "a fully delivered draft has no retry");
+        sink.busy = false;
+        sink.acknowledged = 0;
+        app.set_dashboard_focus(false);
+        if (!last) {
+            require(editor_text(app) == tail && app.view().dictation->uncertain == 0,
+                    "only unsubmitted text survives the dashboard interruption");
+            press(app, "Dictation-send");
+        }
+        settle(app);
+        require(!app.dictation_open() && sink.text == (last ? std::vector<std::string>{chunk}
+                                                            : std::vector<std::string>{chunk, tail}),
+                "a confirmed whole piece arrives once");
+    }
     {
         // The piece going out finishes in the frame another window takes
         // focus: it arrived, so it leaves the editor instead of being sent again.

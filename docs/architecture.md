@@ -247,7 +247,7 @@ Gamescope types a single character on its ordinary keymap when one key level pro
 - **With a target keymap:** every character must be on its current group under that same rule.
 - **Without one:** Gamescope's libei device on the Frame sends no keymap, and its ordinary keymap is the layout Steam pushes (US by default), so every character must be printable ASCII.
 
-`GamescopeText` then sends one character per commit, each after the previous acknowledgement and at least 20 ms after the previous send. The deletions of a replacement still travel as one batch before the first character. Other text, such as CJK or characters missing from the layout, stays one commit, because splitting it would only add keymap switches. A timeout or cancellation drops the unsent characters instead of typing them late. The app reads acknowledgements once per frame, so a word takes about one frame per character, and at least 20 ms.
+`GamescopeText` then sends one character per commit, each after the previous acknowledgement and at least 20 ms after the previous send. The deletions of a replacement still travel as one batch before the first character. Other text, such as CJK or characters missing from the layout, stays one commit, because splitting it would only add keymap switches. A timeout or cancellation drops the unsent characters instead of typing them late. If focus changes after a whole commit is acknowledged but before the output queue collects its result, Send counts all its code points as delivered. The same rule applies once a desktop paste has settled. The app reads acknowledgements once per frame, so a word takes about one frame per character, and at least 20 ms.
 
 ### Japanese conversion
 

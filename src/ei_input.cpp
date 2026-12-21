@@ -222,8 +222,9 @@ bool EiSink::replace_text(std::size_t delete_before, const std::string& text) {
            text_->commit(text, delete_before, on_keymap(text));
 }
 std::size_t EiSink::delivered_characters() const {
-    if (last_entry_ && entering()) {
-        return entered(*entry_); // Asked before a cancel cuts the entry short.
+    // A completed entry still owns its result until the queue collects it.
+    if (last_entry_ && entry_) {
+        return entered(*entry_);
     }
     return last_entry_ ? entry_delivered_ : text_ ? text_->acknowledged() : disconnected_acknowledged_;
 }
@@ -255,6 +256,11 @@ bool EiSink::character_in_flight() const {
 }
 // Whole characters count as delivered.
 std::size_t EiSink::entered(const Entry& entry) {
+    if (entry.write) {
+        // Pressing V alone confirms nothing. A settled paste covers the
+        // entire text, including a final piece shorter than the chunk limit.
+        return entry.taken ? static_cast<std::size_t>(g_utf8_strlen(entry.text.c_str(), -1)) : 0;
+    }
     return static_cast<std::size_t>(std::count_if(entry.character_ends.begin(),
                                                   entry.character_ends.end(),
                                                   [&](auto end) { return end <= entry.next; }));
@@ -428,8 +434,6 @@ bool EiSink::enter(const std::string& text, std::size_t deletions, bool dictatio
         for (auto modifier = paste.modifiers.rbegin(); modifier != paste.modifiers.rend(); ++modifier) {
             entry.keys.emplace_back(*modifier, 0);
         }
-        entry.character_ends.assign(static_cast<std::size_t>(g_utf8_strlen(text.c_str(), -1)),
-                                    entry.keys.size() + 1);
     }
     for (const char* p = clipboard ? "" : text.c_str(); *p; p = g_utf8_next_char(p)) {
         const auto character = g_utf8_get_char(p);

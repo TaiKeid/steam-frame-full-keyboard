@@ -171,8 +171,12 @@ bool GamescopeText::ready() {
         } else if (s.phase == State::Phase::Input) {
             s.phase = s.available ? State::Phase::Ready : State::Phase::Dead;
         } else if (s.result == State::Result::Waiting) {
+            // A focus change can cancel the queue after this sync but
+            // before commit() collects the result. Report the entire batch.
             if (s.per_character) {
                 ++s.acknowledged;
+            } else {
+                s.acknowledged = static_cast<std::size_t>(g_utf8_strlen(s.submitted.c_str(), -1));
             }
             if (!s.remaining.empty()) {
                 s.between_characters = true;
