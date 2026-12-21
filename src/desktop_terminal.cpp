@@ -213,7 +213,7 @@ DesktopTerminal::DesktopTerminal() = default;
 DesktopTerminal::~DesktopTerminal() {
     detach();
 }
-std::string DesktopTerminal::bus_address(std::uint32_t compositor) {
+std::uint32_t DesktopTerminal::compositor_parent(std::uint32_t compositor) {
     if (compositor == 0) {
         return {};
     }
@@ -228,7 +228,11 @@ std::string DesktopTerminal::bus_address(std::uint32_t compositor) {
     char state{};
     std::uint32_t parent = 0;
     fields >> state >> parent;
-    if (parent <= 1) {
+    return parent > 1 ? parent : 0;
+}
+std::string DesktopTerminal::bus_address(std::uint32_t compositor) {
+    const auto parent = compositor_parent(compositor);
+    if (!parent) {
         return {};
     }
     std::ifstream environment("/proc/" + std::to_string(parent) + "/environ", std::ios::binary);

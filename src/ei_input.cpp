@@ -398,7 +398,8 @@ bool EiSink::enter(const std::string& text, std::size_t deletions) {
             return false; // Nothing written: the clipboard keeps what it held.
         }
         // The text may arrive any time after the paste keys, so none counts as delivered.
-        entry.write = entry.stream ? clipboard->write_gamescope(text) : clipboard->write(text);
+        entry.write = entry.stream ? clipboard->write_gamescope(text)
+                                   : clipboard->write_for_desktop(text, desktop_compositor());
         entry.served = clipboard->served(); // Reads from here on are of this text.
         entry.paste_at = entry.keys.size();
         for (const int modifier : paste.modifiers) {
@@ -516,7 +517,8 @@ void EiSink::advance_entry() {
     }
     // Desktop chord keys are paced. Ownership may be revoked while Ctrl is down.
     if (entry.write && entry.next > entry.paste_at && entry.next < entry.paste_trigger &&
-        (!clipboard || !clipboard->desktop_result(*entry.write).value_or(false))) {
+        (!clipboard ||
+         !clipboard->desktop_result_for(*entry.write, desktop_compositor()).value_or(false))) {
         release_entry_keys();
         entry.failed = true;
         return;
@@ -525,9 +527,10 @@ void EiSink::advance_entry() {
         // Only the Desktop's own clipboard will do: owning Gamescope's X
         // displays alone, Ctrl+V would paste what the Desktop held before. A
         // streaming client reads Gamescope's.
-        const auto owned = !clipboard     ? std::optional<bool>(false)
-                           : entry.stream ? clipboard->gamescope_result(*entry.write)
-                                          : clipboard->desktop_result(*entry.write);
+        const auto owned = !clipboard ? std::optional<bool>(false)
+                           : entry.stream
+                               ? clipboard->gamescope_result(*entry.write)
+                               : clipboard->desktop_result_for(*entry.write, desktop_compositor());
         if (!owned) {
             // The clipboard is still being set. An X display that accepts the
             // connection but never answers must not hold every key back.

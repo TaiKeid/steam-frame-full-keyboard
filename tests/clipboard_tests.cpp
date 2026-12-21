@@ -19,6 +19,7 @@
 #include <string>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -32,22 +33,16 @@ void require(bool value, const char* message) {
     }
 }
 
-struct Compositor;
-Compositor* compositor{};
 struct Compositor {
     wl_display* display = wl_display_create();
     wl_resource* device{};
     wl_resource* selection{}; // the client's current source
     std::vector<std::string> types;
-    int offers_destroyed{}, received{};
+    int offers_destroyed{}, received{}, writes{};
+    bool refuse{};
     ~Compositor() {
-        // Resource destruction calls back into this fixture. Keep its pointer
-        // valid until both the remaining clients and the display are gone.
         wl_display_destroy_clients(display);
         wl_display_destroy(display);
-        if (compositor == this) {
-            compositor = nullptr;
-        }
     }
     void pump() {
         wl_event_loop_dispatch(wl_display_get_event_loop(display), 5);
@@ -119,24 +114,33 @@ struct Ext {
     static void cancel(wl_resource* source) { ext_data_control_source_v1_send_cancelled(source); }
 };
 
-void offer_type(wl_client*, wl_resource*, const char* type) {
-    compositor->types.push_back(type);
+Compositor& owner(wl_resource* resource) {
+    return *static_cast<Compositor*>(wl_resource_get_user_data(resource));
+}
+void offer_type(wl_client*, wl_resource* source, const char* type) {
+    owner(source).types.push_back(type);
 }
 template <typename P> const typename P::Source source_implementation{offer_type, destroy};
 
-void receive(wl_client*, wl_resource*, const char*, std::int32_t fd) {
-    ++compositor->received;
+void receive(wl_client*, wl_resource* offer, const char*, std::int32_t fd) {
+    ++owner(offer).received;
     close(fd);
 }
 template <typename P> const typename P::Offer offer_implementation{receive, destroy};
 
 template <typename P> void set_selection(wl_client* client, wl_resource* device, wl_resource* source) {
-    compositor->selection = source;
+    auto& server = owner(device);
+    ++server.writes;
+    if (server.refuse) {
+        P::cancel(source);
+        return;
+    }
+    server.selection = source;
     // Like a compositor, announce the new selection to every data device,
     // the one that set it included.
     auto* offer = wl_resource_create(client, P::offer, 1, 0);
-    wl_resource_set_implementation(offer, &offer_implementation<P>, nullptr,
-                                   [](wl_resource*) { ++compositor->offers_destroyed; });
+    wl_resource_set_implementation(offer, &offer_implementation<P>, &server,
+                                   [](wl_resource* gone) { ++owner(gone).offers_destroyed; });
     P::send_data_offer(device, offer);
     P::send_offer(offer, "text/plain;charset=utf-8");
     P::send_selection(device, offer);
@@ -146,17 +150,20 @@ void unused_primary(wl_client*, wl_resource*, wl_resource*) {
 template <typename P>
 const typename P::Device device_implementation{set_selection<P>, destroy, unused_primary};
 
-template <typename P> void create_source(wl_client* client, wl_resource*, std::uint32_t id) {
+template <typename P> void create_source(wl_client* client, wl_resource* manager, std::uint32_t id) {
     auto* source = wl_resource_create(client, P::source, 1, id);
-    wl_resource_set_implementation(source, &source_implementation<P>, nullptr, [](wl_resource* gone) {
-        if (compositor->selection == gone) {
-            compositor->selection = nullptr;
-        }
-    });
+    wl_resource_set_implementation(source, &source_implementation<P>, &owner(manager),
+                                   [](wl_resource* gone) {
+                                       if (owner(gone).selection == gone) {
+                                           owner(gone).selection = nullptr;
+                                       }
+                                   });
 }
-template <typename P> void get_device(wl_client* client, wl_resource*, std::uint32_t id, wl_resource*) {
-    compositor->device = wl_resource_create(client, P::device, 1, id);
-    wl_resource_set_implementation(compositor->device, &device_implementation<P>, nullptr, nullptr);
+template <typename P>
+void get_device(wl_client* client, wl_resource* manager, std::uint32_t id, wl_resource*) {
+    auto& server = owner(manager);
+    server.device = wl_resource_create(client, P::device, 1, id);
+    wl_resource_set_implementation(server.device, &device_implementation<P>, &server, nullptr);
 }
 template <typename P>
 const typename P::Manager manager_implementation{create_source<P>, get_device<P>, destroy};
@@ -199,12 +206,8 @@ template <typename P> std::string paste(Compositor& server) {
     return text;
 }
 
-template <typename P> void nested_desktop() {
-    const auto runtime =
-        std::filesystem::temp_directory_path() / ("framekeyboard-clipboard-" + std::to_string(getpid()));
-    std::filesystem::create_directories(runtime / "nested");
-    Compositor server;
-    compositor = &server;
+template <typename P> void start_desktop(Compositor& server, const std::filesystem::path& directory) {
+    std::filesystem::create_directories(directory);
     wl_global_create(server.display, &wl_seat_interface, 1, nullptr,
                      [](wl_client* client, void*, std::uint32_t version, std::uint32_t id) {
                          auto* seat = wl_resource_create(client, &wl_seat_interface,
@@ -212,22 +215,104 @@ template <typename P> void nested_desktop() {
                          wl_resource_set_implementation(seat, &seat_implementation, nullptr, nullptr);
                      });
     wl_global_create(
-        server.display, P::manager, 1, nullptr,
-        [](wl_client* client, void*, std::uint32_t version, std::uint32_t id) {
+        server.display, P::manager, 1, &server,
+        [](wl_client* client, void* data, std::uint32_t version, std::uint32_t id) {
             auto* manager = wl_resource_create(client, P::manager, static_cast<int>(version), id);
-            wl_resource_set_implementation(manager, &manager_implementation<P>, nullptr, nullptr);
+            wl_resource_set_implementation(manager, &manager_implementation<P>, data, nullptr);
         });
     // The compositor's socket sits one directory below the runtime directory
     // the keyboard sees, as SteamOS's Desktop does. No X sockets: the test
     // must not take a real session's clipboard.
-    require(wl_display_add_socket_fd(server.display, listen_at(runtime / "nested" / "wayland-0")) == 0,
-            "socket");
+    require(wl_display_add_socket_fd(server.display, listen_at(directory / "wayland-0")) == 0, "socket");
+}
+
+// Plasma's launcher owns the listening socket. Gamescope reports the
+// compositor child which inherits it and actually dispatches the requests.
+void inherited_desktop() {
+    const auto runtime =
+        std::filesystem::temp_directory_path() / ("framekeyboard-wrapper-" + std::to_string(getpid()));
+    Compositor server;
+    start_desktop<Ext>(server, runtime / "nested_plasma");
+    int done[2];
+    require(pipe2(done, O_NONBLOCK) == 0, "wrapper test pipe");
+    const auto child = fork();
+    require(child >= 0, "start the compositor");
+    if (!child) {
+        close(done[1]);
+        char byte;
+        const bool closed = server.pump_until([&] { return read(done[0], &byte, 1) == 0; });
+        _exit(closed && server.writes == 1 ? 0 : 1);
+    }
+    close(done[0]);
+    auto clipboard = make_clipboard(runtime / "x11", runtime);
+    const auto number = clipboard->write_for_desktop("draft", static_cast<std::uint32_t>(child));
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!clipboard->desktop_result(number) && std::chrono::steady_clock::now() < limit) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const bool owned = clipboard->desktop_result(number).value_or(false);
+    close(done[1]);
+    int status{};
+    const auto waited = waitpid(child, &status, 0);
+    clipboard.reset();
+    std::filesystem::remove_all(runtime);
+    require(owned && waited == child && status == 0, "the focused compositor inherited its socket");
+}
+
+template <typename P> void multiple_desktops() {
+    const auto runtime =
+        std::filesystem::temp_directory_path() / ("framekeyboard-multiple-" + std::to_string(getpid()));
+    for (bool target_first : {true, false}) {
+        Compositor target, unrelated;
+        const auto start = [&](bool primary) {
+            start_desktop<P>(primary ? target : unrelated,
+                             runtime / (primary ? "nested_plasma" : "other"));
+        };
+        start(target_first);
+        start(!target_first);
+        auto clipboard = make_clipboard(runtime / "x11", runtime);
+        const auto write = [&](std::uint32_t pid) {
+            const auto number = clipboard->write_for_desktop("draft", pid);
+            require(target.pump_until([&] {
+                unrelated.pump();
+                return clipboard->desktop_result(number).has_value();
+            }),
+                    "the desktop selection resolved");
+            return *clipboard->desktop_result(number);
+        };
+        target.refuse = true;
+        require(!write(0) && target.writes == 1 && unrelated.writes == 0,
+                "another desktop cannot accept a refused Plasma selection");
+        target.refuse = false;
+        require(write(0) && target.writes == 2 && unrelated.writes == 0 && paste<P>(target) == "draft",
+                "only Plasma receives the offer in either discovery order");
+        require(!write(static_cast<std::uint32_t>(getpid()) + 1) && target.writes == 2,
+                "a known different compositor never falls back to the named socket");
+        // Both synthetic desktops run here. PID alone cannot distinguish them.
+        require(!write(static_cast<std::uint32_t>(getpid())) && target.writes == 2 &&
+                    unrelated.writes == 0,
+                "two matching peers cannot authorize the shortcut");
+        clipboard.reset();
+        std::filesystem::remove_all(runtime);
+    }
+}
+
+template <typename P> void nested_desktop() {
+    const auto runtime =
+        std::filesystem::temp_directory_path() / ("framekeyboard-clipboard-" + std::to_string(getpid()));
+    Compositor server;
+    start_desktop<P>(server, runtime / "nested_plasma");
     std::filesystem::create_directories(runtime / "x11");
     auto clipboard = make_clipboard(runtime / "x11", runtime);
-    const auto first = clipboard->write("あいう");
+    const auto first = clipboard->write_for_desktop("あいう", static_cast<std::uint32_t>(getpid()));
     require(server.pump_until([&] { return clipboard->result(first).has_value(); }), "write finishes");
     require(*clipboard->result(first) && *clipboard->desktop_result(first),
             "the nested desktop takes the clipboard");
+    require(clipboard->desktop_result_for(first, static_cast<std::uint32_t>(getpid())) == true &&
+                clipboard->desktop_result_for(first, static_cast<std::uint32_t>(getpid()) + 1) ==
+                    false &&
+                clipboard->desktop_result_for(first, 0) == false,
+            "another desktop cannot use an earlier compositor's paste authorization");
     require(server.selection, "the selection is set");
     require(server.types.size() == 4 && server.types[0] == "text/plain;charset=utf-8",
             "text types offered");
@@ -329,16 +414,16 @@ template <typename P> void nested_desktop() {
 void no_data_control() {
     const auto runtime = std::filesystem::temp_directory_path() /
                          ("framekeyboard-clipboard-none-" + std::to_string(getpid()));
-    std::filesystem::create_directories(runtime / "nested");
+    std::filesystem::create_directories(runtime / "nested_plasma");
     Compositor server;
-    compositor = &server;
     wl_global_create(server.display, &wl_seat_interface, 1, nullptr,
                      [](wl_client* client, void*, std::uint32_t version, std::uint32_t id) {
                          auto* seat = wl_resource_create(client, &wl_seat_interface,
                                                          static_cast<int>(version), id);
                          wl_resource_set_implementation(seat, &seat_implementation, nullptr, nullptr);
                      });
-    require(wl_display_add_socket_fd(server.display, listen_at(runtime / "nested" / "wayland-0")) == 0,
+    require(wl_display_add_socket_fd(server.display,
+                                     listen_at(runtime / "nested_plasma" / "wayland-0")) == 0,
             "socket");
     std::filesystem::create_directories(runtime / "x11");
     auto clipboard = make_clipboard(runtime / "x11", runtime);
@@ -408,10 +493,26 @@ void refused_display() {
     std::filesystem::remove_all(runtime);
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::string(argv[1]) == "--inherited-desktop") {
+            inherited_desktop();
+            return 0;
+        }
+        // Run the isolated fixture with the same launcher name as in Plasma.
+        const auto wrapper = fork();
+        require(wrapper >= 0, "start the wrapper fixture");
+        if (!wrapper) {
+            execl("/proc/self/exe", "kwin_wayland_wrapper", "--inherited-desktop", nullptr);
+            _exit(1);
+        }
+        int status{};
+        require(waitpid(wrapper, &status, 0) == wrapper && status == 0,
+                "an inherited Wayland socket belongs to the focused desktop");
         nested_desktop<Wlr>();
         nested_desktop<Ext>();
+        multiple_desktops<Wlr>();
+        multiple_desktops<Ext>();
         no_data_control();
         refused_display();
     } catch (const std::exception& error) {

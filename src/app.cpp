@@ -10472,7 +10472,8 @@ void App::flush_direct(double now) {
         direct_paste_ = DirectPaste{std::move(direct_waiting_.front())};
         direct_waiting_.pop_front();
         after_digit_ = !direct_paste_->text.empty() && g_ascii_isdigit(direct_paste_->text.back());
-        direct_paste_->write = clipboard()->write(direct_paste_->text);
+        direct_paste_->write =
+            clipboard()->write_for_desktop(direct_paste_->text, output_.desktop_compositor());
         direct_paste_->at = now;
     }
     // Typing: at most 32 code points per commit, the most the local text
@@ -11483,8 +11484,9 @@ void App::route_desktop_text() {
     output_.set_desktop_paste(settings_.desktop_unicode_paste ? clipboard() : nullptr);
 }
 std::optional<bool> App::paste_ready(std::uint64_t number) {
-    return output_.desktop_focused() ? clipboard()->desktop_result(number)
-                                     : clipboard()->gamescope_result(number);
+    return output_.desktop_focused()
+               ? clipboard()->desktop_result_for(number, output_.desktop_compositor())
+               : clipboard()->gamescope_result(number);
 }
 Clipboard* App::clipboard() {
     if (options_.clipboard) {
@@ -11519,7 +11521,7 @@ bool App::tick_paste(double now) {
             output_.cancel();
         }
         // Written, never read: the keyboard owns the clipboard with this text.
-        s.paste_write = clipboard()->write(piece.text);
+        s.paste_write = clipboard()->write_for_desktop(piece.text, output_.desktop_compositor());
         s.paste_stage = 1;
         s.paste_at = now;
         return false;

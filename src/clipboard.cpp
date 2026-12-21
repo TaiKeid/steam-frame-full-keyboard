@@ -2,6 +2,8 @@
 // submission (Send set to Paste). It never reads the clipboard: it takes
 // ownership and answers other applications' requests for its own text.
 #include "framekeyboard/clipboard.hpp"
+#include "framekeyboard/desktop_focus.hpp"
+#include "framekeyboard/desktop_terminal.hpp"
 
 #include "ext-data-control-client.h"
 #include "wlr-data-control-client.h"
@@ -21,6 +23,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <sys/eventfd.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -55,12 +58,26 @@ xcb_atom_t intern(xcb_connection_t* connection, const char* name) {
 // The worker serves requests serially. Each selection retains the exact
 // offer it published, including when only the X clipboard is replaced.
 struct Offer {
-    explicit Offer(const std::string& value) : text(value) {}
+    Offer(const std::string& value, std::uint32_t pid) : text(value), desktop_pid(pid) {}
     const std::string text; // never logged
+    const std::uint32_t desktop_pid;
     std::mutex mutex;
     Clipboard::Transfers transfers;
     // Only the worker changes ownership. The UI checks it before the paste key.
     std::atomic<bool> desktop{}, gamescope{};
+};
+
+// The Wayland socket can be opened by KWin itself or inherited from
+// kwin_wayland_wrapper. Resolve the focused process's own launcher on the
+// clipboard thread. A wrapper from another session never qualifies.
+struct DesktopTarget {
+    explicit DesktopTarget(std::uint32_t pid) : compositor(pid) {
+        const auto parent = DesktopTerminal::compositor_parent(pid);
+        if (parent && DesktopFocus::program(parent) == "kwin_wayland_wrapper") {
+            wrapper = parent;
+        }
+    }
+    std::uint32_t compositor{}, wrapper{};
 };
 
 // One nested Wayland desktop: its connection and the selection set there.
@@ -71,6 +88,14 @@ struct Offer {
 // older one; ext_* is used when the compositor offers it.
 struct Nested {
     std::string path;
+    std::uint32_t pid{};
+    bool plasma_socket{};
+    bool matches(DesktopTarget target) const {
+        if (!target.compositor) {
+            return plasma_socket;
+        }
+        return pid && (pid == target.compositor || pid == target.wrapper);
+    }
     wl_display* display{};
     wl_registry* registry{};
     wl_seat* seat{};
@@ -323,10 +348,13 @@ class XClipboard final : public Clipboard {
             close(wake_);
         }
     }
-    std::uint64_t write(const std::string& text) override { return write(text, false); }
-    std::uint64_t write_gamescope(const std::string& text) override { return write(text, true); }
-    std::uint64_t write(const std::string& text, bool gamescope_only) {
-        auto offer = std::make_shared<Offer>(text);
+    std::uint64_t write(const std::string& text) override { return write(text, false, 0); }
+    std::uint64_t write_gamescope(const std::string& text) override { return write(text, true, 0); }
+    std::uint64_t write_for_desktop(const std::string& text, std::uint32_t pid) override {
+        return write(text, false, pid);
+    }
+    std::uint64_t write(const std::string& text, bool gamescope_only, std::uint32_t pid) {
+        auto offer = std::make_shared<Offer>(text, pid);
         std::uint64_t number;
         {
             std::lock_guard lock(mutex_);
@@ -348,6 +376,9 @@ class XClipboard final : public Clipboard {
     }
     std::optional<bool> desktop_result(std::uint64_t number) const override {
         return owns(number, Destination::Desktop);
+    }
+    std::optional<bool> desktop_result_for(std::uint64_t number, std::uint32_t pid) const override {
+        return owns(number, Destination::Desktop, pid);
     }
     std::optional<bool> gamescope_result(std::uint64_t number) const override {
         return owns(number, Destination::Gamescope);
@@ -374,9 +405,13 @@ class XClipboard final : public Clipboard {
 
   private:
     enum class Destination { Any, Desktop, Gamescope };
-    std::optional<bool> owns(std::uint64_t number, Destination destination) const {
+    std::optional<bool> owns(std::uint64_t number, Destination destination,
+                             std::optional<std::uint32_t> pid = {}) const {
         std::lock_guard lock(mutex_);
         if (!offer_ || requested_ != number) {
+            return false;
+        }
+        if (pid && offer_->desktop_pid != *pid) {
             return false;
         }
         if (done_ != number) {
@@ -445,7 +480,7 @@ class XClipboard final : public Clipboard {
     // Nested desktops put their Wayland socket in a subdirectory of the
     // runtime directory (SteamOS: nested_plasma/wayland-0). Only compositors
     // offering data-control are kept; others are tried again on a later write.
-    void connect_nested() {
+    void connect_nested(DesktopTarget target) {
         auto runtime = runtime_;
         if (runtime.empty()) {
             const char* variable = std::getenv("XDG_RUNTIME_DIR");
@@ -459,10 +494,16 @@ class XClipboard final : public Clipboard {
             if (!directory.is_directory(error) || directory.is_symlink(error)) {
                 continue;
             }
+            const bool plasma = directory.path().filename() == "nested_plasma";
+            if (!target.compositor && !plasma) {
+                continue;
+            }
             for (const auto& entry : std::filesystem::directory_iterator(directory.path(), error)) {
                 const auto file = entry.path().filename().string();
                 const auto path = entry.path().string();
-                if (!file.starts_with("wayland-") || !entry.is_socket(error) ||
+                const bool standard = plasma && file == "wayland-0";
+                if ((!target.compositor && !standard) || !file.starts_with("wayland-") ||
+                    !entry.is_socket(error) ||
                     std::any_of(nested_.begin(), nested_.end(),
                                 [&](const auto& nested) { return nested->path == path; })) {
                     continue;
@@ -473,6 +514,19 @@ class XClipboard final : public Clipboard {
                 nested->wake = wake_;
                 nested->display = wl_display_connect(path.c_str()); // absolute: used as is
                 if (!nested->display) {
+                    continue;
+                }
+                // Match the peer before offering any data. A different compositor
+                // may accept the selection even when the focused one refuses it.
+                nested->plasma_socket = standard;
+                ucred peer{};
+                socklen_t size = sizeof(peer);
+                if (getsockopt(wl_display_get_fd(nested->display), SOL_SOCKET, SO_PEERCRED, &peer,
+                               &size) == 0 &&
+                    peer.pid > 0) {
+                    nested->pid = static_cast<std::uint32_t>(peer.pid);
+                }
+                if (!nested->matches(target)) {
                     continue;
                 }
                 nested->registry = wl_display_get_registry(nested->display);
@@ -534,10 +588,21 @@ class XClipboard final : public Clipboard {
     // A Gamescope-only write leaves nested desktops' selections alone.
     void own(const std::shared_ptr<Offer>& offer, bool gamescope_only) {
         if (!gamescope_only) {
-            for (auto& nested : nested_) {
-                if (own(*nested, offer)) {
-                    offer->desktop = true;
+            const DesktopTarget desktop(offer->desktop_pid);
+            connect_nested(desktop);
+            Nested* target = nullptr;
+            for (const auto& nested : nested_) {
+                if (!nested->matches(desktop)) {
+                    continue;
                 }
+                if (target) {
+                    target = nullptr; // Ambiguous. Never let discovery order decide.
+                    break;
+                }
+                target = nested.get();
+            }
+            if (target) {
+                offer->desktop = own(*target, offer);
             }
         }
         for (auto& display : displays_) {
@@ -623,7 +688,6 @@ class XClipboard final : public Clipboard {
             }
             if (requested != handled && running_) {
                 connect();
-                connect_nested();
                 own(offer, gamescope_only);
                 done_ = requested;
                 handled = requested;

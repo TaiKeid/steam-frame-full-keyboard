@@ -20,6 +20,8 @@ class DesktopTerminal {
     ~DesktopTerminal();
     DesktopTerminal(const DesktopTerminal&) = delete;
     DesktopTerminal& operator=(const DesktopTerminal&) = delete;
+    // Process that launched KWin, or zero if it cannot be identified.
+    static std::uint32_t compositor_parent(std::uint32_t compositor);
     // The Desktop's bus address, read from the environment of the process
     // that started its compositor (`compositor` is kwin_wayland's PID, whose
     // own environment is unreadable); empty when unknown. Only that one

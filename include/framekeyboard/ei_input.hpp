@@ -58,6 +58,9 @@ class EiSink : public KeySink {
     void set_desktop_focus(std::function<bool()> focused) { desktop_focused_ = std::move(focused); }
     void set_desktop_paste(Clipboard* clipboard) override { desktop_paste_ = clipboard; }
     bool desktop_focused() const override { return desktop_now_; }
+    std::uint32_t desktop_compositor() const override {
+        return desktop_ && !desktop_focused_ ? desktop_->desktop_compositor() : 0;
+    }
     // Tests replace the streaming client's focus with their own answer.
     void set_stream_focus(std::function<bool()> focused) { stream_focused_ = std::move(focused); }
     void set_stream_paste(Clipboard* clipboard) override { stream_paste_ = clipboard; }

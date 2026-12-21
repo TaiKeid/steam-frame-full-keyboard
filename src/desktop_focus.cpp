@@ -21,7 +21,8 @@ namespace framekeyboard {
 struct DesktopFocus::State {
     std::string display;
     bool desktop_apps{}; // Follows the Desktop's active app (DesktopTerminal).
-    std::atomic<bool> focused{}, streaming{}, stop{};
+    std::atomic<std::uint32_t> desktop_compositor{};
+    std::atomic<bool> streaming{}, stop{};
     // The focused program's Cut/Copy/Paste keys; only the kind is kept.
     std::atomic<EditKeys> edit_keys{EditKeys::Standard};
     // The Desktop has the focus and its KWin hasn't said which app is active
@@ -204,7 +205,7 @@ void watch_connection(DesktopFocus::State& state, xcb_connection_t* connection, 
                     break;
                 }
             }
-            state.focused = focused;
+            state.desktop_compositor = focused ? pid : 0;
             state.streaming = streaming;
             state.window = packed;
             current = packed;
@@ -303,7 +304,7 @@ void watch(const std::shared_ptr<DesktopFocus::State>& state) {
             watch_connection(*state, connection, screen_number);
         }
         xcb_disconnect(connection);
-        state->focused = false;
+        state->desktop_compositor = 0;
         state->streaming = false;
         state->edit_keys = EditKeys::Standard;
         state->window = 0;
@@ -346,7 +347,10 @@ std::uint64_t DesktopFocus::windows_changed() const {
     return state_->windows_changed.load();
 }
 bool DesktopFocus::focused() const {
-    return state_->focused.load();
+    return desktop_compositor() != 0;
+}
+std::uint32_t DesktopFocus::desktop_compositor() const {
+    return state_->desktop_compositor.load();
 }
 bool DesktopFocus::streaming() const {
     return state_->streaming.load();

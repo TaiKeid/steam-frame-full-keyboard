@@ -199,6 +199,7 @@ class OutputController : public KeySink, public TextOutput {
     void set_character_gap(double seconds) override { target_.set_character_gap(seconds); }
     void set_desktop_paste(Clipboard* clipboard) override { target_.set_desktop_paste(clipboard); }
     bool desktop_focused() const override { return target_.desktop_focused(); }
+    std::uint32_t desktop_compositor() const override { return target_.desktop_compositor(); }
     void set_stream_paste(Clipboard* clipboard) override { target_.set_stream_paste(clipboard); }
     bool stream_focused() const override { return target_.stream_focused(); }
     EditKeys edit_keys() const override { return target_.edit_keys(); }

@@ -73,6 +73,8 @@ class DesktopFocus {
     DesktopFocus& operator=(const DesktopFocus&) = delete;
     // Never blocks: the focus Gamescope last reported, false until known.
     bool focused() const;
+    // The KWin process behind Gamescope's focused window, or zero outside the Desktop.
+    std::uint32_t desktop_compositor() const;
     // Never blocks: whether the focused program is a game-streaming client,
     // such as Moonlight (stream_client); false until known.
     bool streaming() const;

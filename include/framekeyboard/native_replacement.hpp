@@ -67,6 +67,7 @@ class NativeReplacement : public KeySink {
     void set_character_gap(double seconds) override { local_.set_character_gap(seconds); }
     void set_desktop_paste(Clipboard* clipboard) override { local_.set_desktop_paste(clipboard); }
     bool desktop_focused() const override { return local_.desktop_focused(); }
+    std::uint32_t desktop_compositor() const override { return local_.desktop_compositor(); }
     void set_stream_paste(Clipboard* clipboard) override { local_.set_stream_paste(clipboard); }
     bool stream_focused() const override { return !remote_ && local_.stream_focused(); }
     // When the stream keys sent are estimated through to the PC (R369), in the clock poll() was given.

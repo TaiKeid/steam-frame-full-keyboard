@@ -16,6 +16,11 @@ class Clipboard {
     virtual ~Clipboard() = default;
     // Starts owning the clipboard with `text`. Returns a number for result().
     virtual std::uint64_t write(const std::string& text) = 0;
+    // A known compositor must match the Wayland peer. With no PID use only
+    // SteamOS's designated nested Plasma socket.
+    virtual std::uint64_t write_for_desktop(const std::string& text, std::uint32_t) {
+        return write(text);
+    }
     // Whether write `number` still owns the clipboard on some display; empty while
     // it is still being set.
     virtual std::optional<bool> result(std::uint64_t number) const = 0;
@@ -23,6 +28,10 @@ class Clipboard {
     // paste from its own clipboard, so owning Gamescope's X displays alone
     // would let Ctrl+V paste whatever the desktop held before.
     virtual std::optional<bool> desktop_result(std::uint64_t number) const { return result(number); }
+    // Recheck the current compositor before each paste key, even while a chord waits.
+    virtual std::optional<bool> desktop_result_for(std::uint64_t number, std::uint32_t) const {
+        return desktop_result(number);
+    }
     // A nested desktop cannot supply the clipboard of Gamescope's own apps either.
     virtual std::optional<bool> gamescope_result(std::uint64_t number) const { return result(number); }
     // Completed transfers since startup. Send checks for one after Ctrl+V.
@@ -47,9 +56,8 @@ class Clipboard {
 
 // Owns CLIPBOARD on every X display Gamescope runs, as Steam uses :0 and
 // the applications it starts use :1, and Gamescope does not copy one to the
-// other. Also sets the clipboard of every nested Wayland desktop session
-// (a socket in a subdirectory of XDG_RUNTIME_DIR, such as SteamOS's Desktop),
-// whose compositor keeps its own and copies nothing from Gamescope, through
+// other. Also sets the clipboard of the intended nested Wayland desktop.
+// Its compositor keeps its own and copies nothing from Gamescope. Use
 // the standard ext data-control protocol or wlroots' older one. XCB and
 // Wayland on a thread of its own: unlike Xlib, XCB never ends the process
 // when a display goes away. The text stays until another application copies

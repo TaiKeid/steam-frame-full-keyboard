@@ -139,6 +139,8 @@ class KeySink {
     // A nested desktop has the keys: its applications paste from its own
     // clipboard (Clipboard::desktop_result), not Gamescope's.
     virtual bool desktop_focused() const { return false; }
+    // The focused nested compositor's PID when the backend knows it.
+    virtual std::uint32_t desktop_compositor() const { return 0; }
     // A game-streaming client, such as Moonlight, has the keys: it sends them
     // to the streamed computer as physical keys, so text beyond them goes
     // through this clipboard and the client's own paste shortcut, which types
