@@ -25,10 +25,6 @@ class HangulEngine final : public CjkEngine {
         }
     }
     void type(char key) override {
-        // Finished text builds up only while the app cannot deliver it.
-        if (static_cast<std::size_t>(g_utf8_strlen(finished_.c_str(), -1)) >= 30) {
-            throw CjkMessage("ime.commit-first");
-        }
         // A jamo starting the next syllable finishes the open one, as on a PC.
         hangul_ic_process(hangul_.get(), key);
         finished_ += utf8(hangul_ic_get_commit_string(hangul_.get()));

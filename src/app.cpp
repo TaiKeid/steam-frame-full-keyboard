@@ -6150,7 +6150,13 @@ bool App::cjk_key_for_context(const Key& key, bool execute, const std::set<int>&
             ch = g_ascii_toupper(ch);
         }
         if (execute) {
-            cjk_->type(ch);
+            if (!cjk_->chinese() && replacing_dictation_selection()) {
+                // The editor checks the selection's exact capacity at commit. Leave
+                // an oversized correction intact so Backspace and Escape still work.
+                cjk_->type(ch, DictationEditor::hard_limit);
+            } else {
+                cjk_->type(ch);
+            }
             send_finished_syllables();
         }
         return true;

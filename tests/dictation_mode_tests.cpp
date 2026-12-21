@@ -4056,7 +4056,8 @@ void hangul_selection_tests() {
     if (!CjkComposer::supported("korean-2set")) {
         return;
     }
-    for (int length : {4000, 4500, 5000}) {
+    for (const auto& [length, long_correction] :
+         {std::pair{4000, false}, {4500, false}, {5000, false}, {4500, true}, {5000, true}}) {
         TemporaryDirectory directory;
         Options options;
         options.config_dir = directory.path;
@@ -4075,6 +4076,44 @@ void hangul_selection_tests() {
             app.tick(clock += 6);
         }
         const auto original = editor_text(app);
+        if (long_correction) {
+            for (int i = 0; i < 32; ++i) {
+                press(app, "ShiftLeft");
+                press(app, "ArrowLeft");
+            }
+            const auto selected = *app.view().dictation;
+            std::string input, replacement;
+            for (int i = 0; i < 32; ++i) {
+                input += "rk";
+                replacement += "가";
+            }
+            const auto corrected = original.substr(0, original.size() - 32) + replacement;
+            type_text(app, input);
+            require(editor_text(app) == corrected, "all 32 syllables preview over the selection");
+            press(app, "Escape");
+            const auto restored = *app.view().dictation;
+            require(restored.text == original && restored.selection_begin == selected.selection_begin &&
+                        restored.selection_end == selected.selection_end,
+                    "Escape restores the selection after a long Hangul correction");
+            type_text(app, input + "sk");
+            press(app, "Dictation-send");
+            require(app.view().dictation->notice_error && !app.view().dictation->sending &&
+                        editor_text(app) == corrected + "나",
+                    "an oversized Hangul replacement stays editable");
+            press(app, "Backspace");
+            press(app, "Backspace");
+            press(app, "Dictation-send");
+            for (int i = 0; i < 200 && app.dictation_open(); ++i) {
+                app.tick(clock += .02);
+            }
+            std::string delivered;
+            for (const auto& piece : sink.text) {
+                delivered += piece;
+            }
+            require(!app.dictation_open() && delivered == corrected,
+                    "Send delivers all 32 syllables after the extra syllable is removed");
+            continue;
+        }
         for (int i = 0; i < 2; ++i) {
             press(app, "ShiftLeft");
             press(app, "ArrowLeft");

@@ -71,7 +71,9 @@ class CjkComposer {
     bool zhuyin_table_pending() const;
     bool reading_full() const;
     void settle_ranking();
-    void type(char key);
+    // Waiting output stays short. A local Hangul replacement can keep its
+    // finished syllables in the reading until the whole edit is committed.
+    void type(char key, std::size_t hangul_limit = 30);
     // False defers at an overflow boundary. Resume with an empty string
     // after polling the worker or roll the unfinished word back with nullptr.
     bool type_pinyin_swipe(const char* word);

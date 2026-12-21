@@ -915,6 +915,18 @@ void engines(const std::string& group = "") {
             korean.cancel();
             type(korean, "Rk");
             require(korean.text() == "까", "Korean Shift doubles consonant");
+            korean.cancel();
+            for (int i = 0; i < 31; ++i) {
+                type(korean, "rk");
+            }
+            bool refused = false;
+            try {
+                korean.type('r');
+            } catch (const UiError&) {
+                refused = true;
+            }
+            require(refused && g_utf8_strlen(korean.finished().c_str(), -1) == 30,
+                    "ordinary Hangul output still bounds the undelivered prefix");
         } else {
             require(!std::getenv("FRAMEKEYBOARD_TEST_CJK_REQUIRED"), "Korean engine required");
             std::cout << "Korean integration skipped: build lacks libhangul\n";

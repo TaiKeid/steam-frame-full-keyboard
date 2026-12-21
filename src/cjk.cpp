@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <dlfcn.h>
 #include <filesystem>
+#include <glib.h>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -468,9 +469,16 @@ void CjkComposer::settle_ranking() {
         engine_call([&] { state_->engine->settle_ranking(); });
     }
 }
-void CjkComposer::type(char key) {
+void CjkComposer::type(char key, std::size_t hangul_limit) {
     std::lock_guard lock(engine_mutex());
     if (state_->engine) {
+        if (state_->name == "hangul") {
+            const auto finished = state_->engine->finished();
+            if (finished.size() >= hangul_limit &&
+                static_cast<std::size_t>(g_utf8_strlen(finished.c_str(), -1)) >= hangul_limit) {
+                throw UiError(ui("ime.commit-first"));
+            }
+        }
         engine_call([&] { state_->engine->type(key); });
     }
 }
