@@ -134,6 +134,9 @@ class NativeReplacement : public KeySink {
     bool character_in_flight() const override {
         return remote_ ? text_pending() : local_.character_in_flight();
     }
+    bool text_failed_unsent() const override {
+        return !remote_ && !pending_id_ && local_.text_failed_unsent();
+    }
     bool per_character_delivery() const override { return !remote_ && local_.per_character_delivery(); }
     void cancel_text() override;
     void finish_delivery() override {

@@ -946,6 +946,8 @@ void OutputController::drain(bool fresh_tick) {
                                              (entry->text.c_str() + entry->done_bytes)))
                     : entry->text;
             const bool in_flight = target_.character_in_flight();
+            // Polling the commit consumes the transport's failure evidence.
+            const bool unsent = entry->submitted && target_.text_failed_unsent();
             const bool accepted =
                 entry->delete_before ? target_.replace_text(entry->delete_before, entry->text)
                 : entry->origin == Origin::Dictation ? target_.commit_dictation_text(piece)
@@ -999,7 +1001,7 @@ void OutputController::drain(bool fresh_tick) {
                     // still report the count of an earlier, finished commit.
                     fail(entry->done_characters +
                              (entry->submitted ? target_.delivered_characters() : 0),
-                         entry->submitted && (!moved || in_flight));
+                         entry->submitted && !unsent && (!moved || in_flight));
                     return;
                 }
             }

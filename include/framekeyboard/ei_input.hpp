@@ -36,6 +36,9 @@ class EiSink : public KeySink {
     bool text_pending() const override { return (text_ && text_->pending()) || entry_; }
     std::size_t delivered_characters() const override;
     bool character_in_flight() const override;
+    bool text_failed_unsent() const override {
+        return entry_ && entry_->failed && entry_->dictation_paste && !entry_->dictation_paste->after;
+    }
     bool per_character_delivery() const override;
     bool output_blocked() const override { return (text_ && text_->busy()) || entering(); }
     void cancel_text() override;

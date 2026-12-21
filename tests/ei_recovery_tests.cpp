@@ -803,6 +803,32 @@ void desktop_entry() {
             require(sink->commit_dictation_text("日本語"), "the settled chunk succeeds");
         }
     }
+    // The output queue must distinguish losing the offer before V from
+    // losing a reader after V, even when the same desktop keeps focus.
+    for (bool revoked : {true, false}) {
+        server.keys.clear();
+        clipboard.taken = clipboard.failed = 0;
+        clipboard.revoked_at_trigger = revoked;
+        NativeReplacement wrapper(*sink);
+        OutputController output(wrapper);
+        output.set_enabled(true);
+        output.set_desktop_paste(&clipboard);
+        require(output.admit(true, now) && output.commit_dictation_text("日本語"),
+                "queue a dictated desktop paste");
+        server.until([&] {
+            now += EiSink::entry_gap;
+            if (!revoked && server.keys.size() == 4) {
+                clipboard.failed = 1;
+            }
+            output.pump();
+            output.tick(now);
+            return output.retry_available();
+        });
+        server.until([&] { return server.keys.size() == (revoked ? 2u : 4u); });
+        require(output.retry_text() == "日本語" && output.retry_uncertain() == !revoked,
+                "only a triggered paste can have reached the field");
+    }
+    clipboard.revoked_at_trigger = false;
     // A terminal with no paste key: nothing is written or pressed.
     sink->set_edit_keys([] { return EditKeys::SelectionOnly; });
     server.keys.clear();

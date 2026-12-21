@@ -97,6 +97,9 @@ class KeySink {
     // acknowledged, so it may have arrived; none is between the characters
     // of a commit sent one at a time. Asked before a cancel ends the commit.
     virtual bool character_in_flight() const { return text_pending(); }
+    // Before collecting a failed asynchronous result, a transport can prove
+    // that it never sent the text. Unknown results still require a warning.
+    virtual bool text_failed_unsent() const { return false; }
     // True if the pending request can have at most one unacknowledged code point.
     // A whole-string commit or a paste can deliver the entire piece at once.
     virtual bool per_character_delivery() const { return false; }
