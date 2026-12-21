@@ -5955,8 +5955,7 @@ void App::commit_failed() {
         return;
     }
     if (dictation_open_) {
-        notice_ = tr(editor_full_notice);
-        notice_error_ = true;
+        dictation_message(tr(editor_full_notice), true);
         status_ = notice_; // A reading's candidates cover the notice.
     } else {
         status_ = tr("status.text-not-sent");
@@ -8443,8 +8442,7 @@ void App::text_refused() {
         return; // a full label or name takes no more
     }
     if (dictation_open_) {
-        notice_ = tr(editor_full_notice);
-        notice_error_ = true;
+        dictation_message(tr(editor_full_notice), true);
     } else if (!refuse_without_target(monotonic_seconds())) {
         status_ = tr("status.text-not-sent");
     }
@@ -9960,9 +9958,7 @@ bool App::start_capture() {
         return false;
     }
     if (dictation_open_ && !editor_.can_dictate()) {
-        notice_ = tr("dictation.editor-full");
-        notice_error_ = true;
-        dirty = true;
+        dictation_message(tr("dictation.editor-full"), true);
         return false;
     }
     const auto& language = profiles_.languages.at(settings_.active.language);
@@ -10131,8 +10127,14 @@ bool App::recognizing() const {
 
 void App::dictation_message(std::string text, bool error) {
     if (dictation_open_) {
+        const bool showing_band = notice_.empty() && !text.empty();
         notice_ = std::move(text);
         notice_error_ = error;
+        // Even a refused edit shrinks the viewport. Follow once on appearance
+        // so the user can still scroll freely while the notice stays up.
+        if (showing_band && !reveal_) {
+            follow_cursor();
+        }
     } else {
         status_ = std::move(text);
     }
@@ -10720,11 +10722,6 @@ void App::dictation_event(const Dictation::Event& event, double now) {
                     cancel_send(input.dictation);
                 }
                 dictation_message(tr("dictation.speech-cut-off"), true);
-                if (!reveal_) {
-                    // A queued phrase may have had no space at all. No reveal
-                    // tick will move the caret above the new notice in that case.
-                    follow_cursor();
-                }
             }
         }
         break;
@@ -11215,8 +11212,7 @@ bool App::tick_dictation(double now) {
             start_send();
         } else if (now - *send_wait_since_ > recognition_limit()) {
             send_wait_since_.reset();
-            notice_ = tr("dictation.send-timeout");
-            notice_error_ = true;
+            dictation_message(tr("dictation.send-timeout"), true);
         }
         dirty = true;
     }

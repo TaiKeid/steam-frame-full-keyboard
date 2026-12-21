@@ -3913,6 +3913,55 @@ void long_draft_conversion_tests() {
     }
 }
 
+void limit_notice_scroll_tests() {
+    TemporaryDirectory directory;
+    Options options;
+    options.config_dir = directory.path;
+    options.mode = Mode::Vr;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")");
+    use_fake_helper(options, directory.path, "full-draft");
+    Sink sink;
+    App app(options, sink);
+    const auto refused = [&](const char* key) {
+        const auto before = *app.view().dictation;
+        require(before.notice.empty() && before.cursor == before.text.size(),
+                "start a refused input with the caret at the end");
+        press(app, key);
+        const auto view = app.view();
+        const auto& draft = *view.dictation;
+        const auto area = editor_text_area(view);
+        const auto caret = editor_caret(view, draft.cursor);
+        require(!draft.notice.empty() && draft.text == before.text && !app.listening() &&
+                    caret.y + caret.height - draft.scroll <= area.height + .01,
+                "the full-editor warning leaves the last line visible without changing the draft");
+        app.move(0, area.x + 5, area.y + 5);
+        require(app.scroll(0, 0, -1000), "scroll up with the warning in view");
+        settle(app);
+        require(app.view().dictation->scroll == 0, "the warning does not pin scrolling to the end");
+        press(app, "ArrowLeft");
+        press(app, "ArrowRight");
+    };
+    for (int count = 500; count <= 5000; count += 500) {
+        press(app, "Dictation");
+        press(app, "Dictation");
+        wait_until(app, [&] { return editor_text(app).size() == static_cast<std::size_t>(count); });
+        if (count == 4000) {
+            refused("Space");
+            refused("KeyD");
+            refused("Enter");
+            press(app, "ShiftLeft");
+            press(app, "ArrowLeft");
+            press(app, "Dictation-copy");
+            press(app, "ArrowRight");
+            refused("Dictation-paste");
+        }
+    }
+    refused("Dictation");
+    require(sink.text.empty(), "all refused edits stay local");
+}
+
 void long_draft_tests() {
     for (auto [clipped, held] : {std::pair{false, false}, {true, false}, {false, true}, {true, true}}) {
         TemporaryDirectory directory;
@@ -5918,6 +5967,7 @@ int main(int argc, char** argv) {
         test_race_tests();
         held_editor_key_during_reading();
         long_draft_conversion_tests();
+        limit_notice_scroll_tests();
         long_draft_tests();
         send_during_reveal_tests();
         direct_esc_tests();
