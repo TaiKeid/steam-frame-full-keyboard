@@ -3791,8 +3791,6 @@ void mixed_send_limit_test() {
             "one Send delivers both phrases once in order");
 }
 
-// Send pressed while listening waits for the last phrase, then starts in
-// the tick that phrase arrives, while it is still appearing word by word.
 void long_draft_tests() {
     for (const bool clipped : {false, true}) {
         TemporaryDirectory directory;
@@ -3833,6 +3831,9 @@ void long_draft_tests() {
             require(!app.listening(), "no further recording at the speech limit");
             press(app, "Dictation-send");
         }
+        // The helper runs in another process. Only fast-forward the delivery
+        // clock after its last reply has actually reached the editor.
+        wait_until(app, [&] { return !sink.text.empty(); });
         for (int i = 0; i < 1000 && app.dictation_open(); ++i) {
             app.tick(clock += .02);
         }
@@ -3844,7 +3845,8 @@ void long_draft_tests() {
     }
 }
 
-// Sending erases delivered text, so the reveal must end first.
+// Send pressed while listening waits for the last phrase. Sending erases
+// delivered text, so the reveal must end first.
 void send_during_reveal_tests() {
     for (const bool paste : {true, false}) {
         TemporaryDirectory directory;
