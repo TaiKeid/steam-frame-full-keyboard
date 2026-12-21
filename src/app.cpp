@@ -5642,6 +5642,14 @@ std::optional<Rect> App::candidate_area(const PanelView& v) const {
     return ime_band(v).candidates;
 }
 void App::sync_candidates() {
+    const bool had_choices = candidates_.shown();
+    update_candidates();
+    // Live conversion can finish a frame after the last cursor move.
+    if (dictation_open_ && had_choices != candidates_.shown() && !editor_has_notice()) {
+        resize_editor_band(had_choices);
+    }
+}
+void App::update_candidates() {
     // Committing a Japanese reading for Send or the mic can also produce
     // punctuation choices. Retire those choices and any held chip when the
     // editor locks, so unlocking cannot revive an offer for the old draft.
@@ -5692,7 +5700,7 @@ void App::sync_candidates() {
         // until the next one replaces it, as on a phone.
         source = 3;
         texts = &composition_.live();
-    } else if (shown && japanese_typing() && follow_up_) {
+    } else if (shown && japanese_typing() && follow_up_ && !(dictation_open_ && editor_has_notice())) {
         source = 4;
         texts = &follow_ups();
     }
@@ -9606,9 +9614,9 @@ void App::set_dictation_view(PanelView& view) const {
         editor.active_begin = at + active.first;
         editor.active_end = at + active.second;
         editor.cursor = caret ? at + *caret : editor.preedit_end;
-        // The band shows once there is something to choose.
-        editor.candidates = candidates_.shown() || (cjk_ && !cjk_->candidates().empty());
     }
+    // A follow-up strip still occupies the band after the reading commits.
+    editor.candidates = candidates_.shown();
     editor.capturing = capturing_;
     if (confirm_discard_) {
         editor.notice = tr("dictation.discard-question");
@@ -10153,17 +10161,26 @@ bool App::editor_has_notice() const {
 void App::set_notice_flag(bool& flag, bool value) {
     const bool was_visible = editor_has_notice();
     flag = value;
-    resize_for_notice(was_visible);
+    notice_changed(was_visible);
 }
 
-void App::resize_for_notice(bool was_visible) {
-    if (!dictation_open_ || was_visible == editor_has_notice()) {
+void App::notice_changed(bool had_notice) {
+    if (!dictation_open_ || had_notice == editor_has_notice()) {
         return;
     }
-    const auto view = geometry();
-    if (view.dictation->candidates) {
-        return; // The candidates already occupy the same band.
+    if (candidates_.shown()) {
+        // A notice replaces optional punctuation without changing the height.
+        // Live candidates keep priority until the reading is committed.
+        if (follow_up_ && composition_.empty()) {
+            sync_candidates();
+        }
+        return;
     }
+    resize_editor_band(had_notice);
+}
+
+void App::resize_editor_band(bool was_visible) {
+    const auto view = geometry();
     const double height = editor_text_area(view).height;
     if (was_visible) {
         // The editor grew. Remove any blank space left below the last line.
@@ -10184,7 +10201,7 @@ void App::dictation_message(std::string text, bool error) {
         const bool was_visible = editor_has_notice();
         notice_ = std::move(text);
         notice_error_ = error;
-        resize_for_notice(was_visible);
+        notice_changed(was_visible);
     } else {
         status_ = std::move(text);
     }

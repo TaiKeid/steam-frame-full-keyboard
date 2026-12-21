@@ -1044,6 +1044,7 @@ class App {
     // tick with the same candidates and no frame since the last build, which
     // a change to the layout, panel or toolbar would need, does nothing.
     void sync_candidates();
+    void update_candidates();
     // Places `texts` in the band, with ∨ and the open list.
     void place_candidates(std::vector<std::string> texts, int selected, bool more_available);
     struct CandidateSync {
@@ -1942,7 +1943,8 @@ class App {
     void dictation_message(std::string text, bool error);
     bool editor_has_notice() const;
     void set_notice_flag(bool& flag, bool value);
-    void resize_for_notice(bool was_visible);
+    void notice_changed(bool had_notice);
+    void resize_editor_band(bool was_visible);
     void tick_passthrough_message(double now);
     void end_passthrough_message();
     // Recognized phrases waiting for room in the output queue, in order. The

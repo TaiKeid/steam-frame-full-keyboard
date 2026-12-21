@@ -1103,8 +1103,8 @@ void language_tests() {
         view = app.view();
         require(view.dictation->text == "Hello there.Again.かな" &&
                     view.dictation->preedit_end == view.dictation->preedit_begin &&
-                    !view.dictation->candidates,
-                "Enter commits the reading into the editor");
+                    view.dictation->candidates == view.candidates.has_value(),
+                "Enter commits the reading and reserves space for any follow-ups");
         type_text(app, "ne");
         press(app, "Dictation");
         require(app.view().dictation->capturing && editor_text(app) == "Hello there.Again.かなね",
@@ -3851,6 +3851,66 @@ void mixed_send_limit_test() {
             "one Send delivers both phrases once in order");
 }
 
+void japanese_editor_band_tests() {
+    struct Converter : JapaneseConverter {
+        std::vector<Segment> convert(const std::string& reading) override {
+            return {{reading, {reading, "蚊"}}};
+        }
+        std::vector<Segment> resize(int, int) override { return {}; }
+    };
+    for (bool reading_back : {false, true}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        options.japanese_converter = [] { return std::make_unique<Converter>(); };
+        options.live_candidate_pause = .4;
+        options.wait_for_japanese = true;
+        write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")",
+                     "ja-romaji");
+        use_fake_helper(options, directory.path, "full-draft");
+        Sink sink;
+        App app(options, sink);
+        open_editor(app);
+        wait_until(app, [&] { return app.view().dictation->counter == "500/4000"; });
+        app.tick(clock += 6);
+        press(app, "Enter");
+        type_text(app, "ka");
+        const auto before = app.view();
+        require(!before.candidates, "the reading starts before suggestions arrive");
+        if (reading_back) {
+            const auto area = editor_text_area(before);
+            app.move(0, area.x + 20, area.y + 20);
+            require(app.scroll(0, 0, -1000), "scroll back before the choices arrive");
+        }
+        settle(app);
+        const auto check_band = [&] {
+            const auto view = app.view();
+            const auto& draft = *view.dictation;
+            require(view.candidates && !view.candidates->chips.empty() && draft.candidates &&
+                        draft.notice.empty(),
+                    "the visible choices own the editor band");
+            const auto caret = editor_caret(view, draft.cursor);
+            require(reading_back
+                        ? draft.scroll == 0
+                        : caret.y + caret.height - draft.scroll <= editor_text_area(view).height + .01,
+                    "late choices preserve an intentional scroll or keep the bottom caret visible");
+        };
+        check_band();
+        if (!reading_back) {
+            press(app, "Enter");
+            require(!app.view().dictation->preedit_end, "the reading was committed");
+            check_band();
+            app.set_field_needed(true);
+            const auto view = app.view();
+            require(!view.candidates && !view.dictation->candidates && !view.dictation->notice.empty(),
+                    "a field notice takes the place of optional punctuation");
+        }
+    }
+}
+
 void japanese_editor_lock_tests() {
     enum class Action { Commit, Listen, Send };
     Rect chip{};
@@ -6136,6 +6196,7 @@ int main(int argc, char** argv) {
         hosted_start_during_download_tests();
         hosted_start_modal_tests();
         test_race_tests();
+        japanese_editor_band_tests();
         japanese_editor_lock_tests();
         held_editor_key_during_reading();
         long_draft_conversion_tests();
