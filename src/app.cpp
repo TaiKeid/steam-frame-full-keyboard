@@ -11766,11 +11766,18 @@ void App::stop_send(bool attempted, bool moved) {
         attempted = false; // Only modifiers went down.
     }
     std::size_t keep = piece.begin, uncertain = attempted ? piece.end : piece.begin;
-    if (attempted && piece.kind == SendPiece::Kind::Text) {
+    if (attempted && (piece.kind == SendPiece::Kind::Text || piece.kind == SendPiece::Kind::Space)) {
         // A text sent one character at a time reports which characters were
         // acknowledged: only one in flight, such as one that timed out, may
         // have arrived. None is between characters, or before the piece went out.
         const auto mark_suffix = [&](std::size_t remaining, bool in_flight, bool split) {
+            // One space in a single-line target represents the entire run
+            // of line breaks and spaces in the editor, never just its last byte.
+            if (piece.kind == SendPiece::Kind::Space) {
+                keep = remaining ? piece.begin : piece.end;
+                uncertain = in_flight ? piece.end : keep;
+                return;
+            }
             keep = piece.end - remaining;
             if (!in_flight || !remaining) {
                 uncertain = keep;

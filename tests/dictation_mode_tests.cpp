@@ -6293,6 +6293,27 @@ void send_tests() {
         require(sink.text == std::vector<std::string>{"a", " ", "b"} && sink.keys.empty(),
                 "a single-line field gets one space for the breaks");
     }
+    for (bool accepted : {true, false}) {
+        Sink sink;
+        sink.single_line = true;
+        App app(options, sink);
+        open_editor(app);
+        type_text(app, "hi \n\n there");
+        press(app, "Dictation-send");
+        require(sink.text == std::vector<std::string>{"hi"}, "the first word arrived");
+        sink.busy = true;
+        app.tick(clock += .02);
+        require(sink.commit_attempts == 2, "the collapsed separator is pending");
+        if (accepted) {
+            sink.acknowledged = 1;
+            sink.between_characters = true;
+        }
+        press(app, "Escape");
+        const auto draft = *app.view().dictation;
+        require(draft.text == (accepted ? "there" : " \n\n there") &&
+                    draft.uncertain == (accepted ? 0u : 4u),
+                "a single-line separator is acknowledged or marked as one whole run");
+    }
     {
         Sink sink;
         App app(options, sink);
