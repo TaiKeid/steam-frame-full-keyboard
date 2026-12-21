@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <fcntl.h>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -68,6 +69,8 @@ struct Nested {
     zwlr_data_control_source_v1* source{}; // the current selection, ours
     std::string text;                      // what source offers; never logged
     std::atomic<std::uint64_t>* served{};
+    std::atomic<std::uint64_t>* partial_writes{};
+    int wake{-1}; // borrowed from XClipboard until its worker joins
     bool finished{};
     Nested() = default;
     Nested(const Nested&) = delete;
@@ -150,35 +153,63 @@ void ext_device_finished(void* data, ext_data_control_device_v1*) {
 const ext_data_control_device_v1_listener ext_device_listener{ext_data_offer, ext_selection,
                                                               ext_device_finished, ext_selection};
 
-// Writes to an application's pipe. SIGPIPE is blocked on the clipboard
-// thread; one raised by a reader that went away is taken here.
-void write_all(int fd, const std::string& text) {
+// A reader supplies the pipe, which may be blocking and smaller than the
+// draft. Bound the entire transfer, including repeated short writes.
+std::size_t write_text(int fd, const std::string& text, int wake) {
+    const int flags = fcntl(fd, F_GETFL);
+    if (flags < 0 || (!(flags & O_NONBLOCK) && fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)) {
+        return 0;
+    }
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::seconds(1);
     std::size_t done = 0;
-    while (done < text.size()) {
+    while (done < text.size() && Clock::now() < deadline) {
         const auto written = ::write(fd, text.data() + done, text.size() - done);
         if (written > 0) {
             done += static_cast<std::size_t>(written);
             continue;
         }
-        pollfd wait{fd, POLLOUT, 0};
-        if (written < 0 && (errno == EINTR || (errno == EAGAIN && poll(&wait, 1, 1000) > 0))) {
+        if (written < 0 && errno == EINTR) {
             continue;
         }
+        if (written < 0 && errno == EAGAIN) {
+            // Leave the wake event for the main loop. Shutdown or a newer
+            // clipboard write must not wait for a stalled reader.
+            pollfd wait[]{{fd, POLLOUT, 0}, {wake, POLLIN, 0}};
+            const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+            if (left.count() <= 0) {
+                break;
+            }
+            const int ready = poll(wait, 2, static_cast<int>(left.count()));
+            if ((ready < 0 && errno == EINTR) ||
+                (ready > 0 && !wait[1].revents && (wait[0].revents & POLLOUT))) {
+                continue;
+            }
+            break;
+        }
         if (written < 0 && errno == EPIPE) {
+            // Consume SIGPIPE while it is blocked on this worker.
             sigset_t pipe;
             sigemptyset(&pipe);
             sigaddset(&pipe, SIGPIPE);
             const timespec now{};
             sigtimedwait(&pipe, nullptr, &now);
         }
-        return;
+        break;
     }
+    return done;
+}
+void serve_text(Nested& nested, int fd) {
+    const auto written = write_text(fd, nested.text, nested.wake);
+    if (written == nested.text.size()) {
+        ++*nested.served;
+    } else if (written) {
+        ++*nested.partial_writes;
+    }
+    close(fd);
 }
 void send_text(void* data, zwlr_data_control_source_v1*, const char*, std::int32_t fd) {
-    auto& nested = *static_cast<Nested*>(data);
-    write_all(fd, nested.text);
-    close(fd);
-    ++*nested.served;
+    serve_text(*static_cast<Nested*>(data), fd);
 }
 void cancelled(void* data, zwlr_data_control_source_v1* source) {
     auto& nested = *static_cast<Nested*>(data);
@@ -189,10 +220,7 @@ void cancelled(void* data, zwlr_data_control_source_v1* source) {
 }
 const zwlr_data_control_source_v1_listener source_listener{send_text, cancelled};
 void ext_send_text(void* data, ext_data_control_source_v1*, const char*, std::int32_t fd) {
-    auto& nested = *static_cast<Nested*>(data);
-    write_all(fd, nested.text);
-    close(fd);
-    ++*nested.served;
+    serve_text(*static_cast<Nested*>(data), fd);
 }
 void ext_cancelled(void* data, ext_data_control_source_v1* source) {
     auto& nested = *static_cast<Nested*>(data);
@@ -289,6 +317,7 @@ class XClipboard final : public Clipboard {
         return desktop_owned_.load() >= number;
     }
     std::uint64_t served() const override { return served_.load(); }
+    std::uint64_t partial_writes() const override { return partial_writes_.load(); }
     std::optional<std::vector<std::uint64_t>> readers_since(std::uint64_t since) const override {
         std::vector<std::uint64_t> found;
         std::lock_guard lock(readers_mutex_);
@@ -386,6 +415,8 @@ class XClipboard final : public Clipboard {
                 auto nested = std::make_unique<Nested>();
                 nested->path = path;
                 nested->served = &served_;
+                nested->partial_writes = &partial_writes_;
+                nested->wake = wake_;
                 nested->display = wl_display_connect(path.c_str()); // absolute: used as is
                 if (!nested->display) {
                     continue;
@@ -502,7 +533,7 @@ class XClipboard final : public Clipboard {
         sigset_t pipe;
         sigemptyset(&pipe);
         sigaddset(&pipe, SIGPIPE);
-        pthread_sigmask(SIG_BLOCK, &pipe, nullptr); // write_all() takes it instead
+        pthread_sigmask(SIG_BLOCK, &pipe, nullptr); // write_text() consumes it
         std::uint64_t handled = 0;
         while (running_) {
             std::vector<pollfd> fds{{wake_, POLLIN, 0}};
@@ -573,7 +604,7 @@ class XClipboard final : public Clipboard {
     // The latest X reads: served()'s count after each, and its reader.
     mutable std::mutex readers_mutex_;
     std::deque<std::pair<std::uint64_t, std::uint64_t>> readers_;
-    std::atomic<std::uint64_t> done_{}, owned_{}, desktop_owned_{}, served_{};
+    std::atomic<std::uint64_t> done_{}, owned_{}, desktop_owned_{}, served_{}, partial_writes_{};
     std::atomic<bool> running_{true};
     std::vector<Display> displays_;               // the thread's own
     std::vector<std::unique_ptr<Nested>> nested_; // the thread's own

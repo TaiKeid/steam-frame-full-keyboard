@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -169,24 +170,30 @@ int listen_at(const std::filesystem::path& path) {
     return fd;
 }
 
-// The text a paste request gets, read as an application would.
-template <typename P> std::string paste(Compositor& server) {
+template <typename P> int request_paste(Compositor& server, int flags = 0) {
     int pipe_fds[2];
-    require(pipe(pipe_fds) == 0, "pipe");
+    require(pipe2(pipe_fds, flags) == 0, "pipe");
+    require(fcntl(pipe_fds[1], F_SETPIPE_SZ, 8192) > 0, "set paste pipe capacity");
     P::send_send(server.selection, "text/plain;charset=utf-8", pipe_fds[1]);
     close(pipe_fds[1]);
     server.pump();
+    return pipe_fds[0];
+}
+
+// The text a paste request gets, read as an application would.
+template <typename P> std::string paste(Compositor& server) {
+    const int reader = request_paste<P>(server);
     std::string text;
-    char buffer[256];
+    char buffer[4096];
     for (;;) {
         server.pump();
-        const auto count = read(pipe_fds[0], buffer, sizeof buffer);
+        const auto count = read(reader, buffer, sizeof buffer);
         if (count <= 0) {
             break;
         }
         text.append(buffer, static_cast<std::size_t>(count));
     }
-    close(pipe_fds[0]);
+    close(reader);
     return text;
 }
 
@@ -231,7 +238,34 @@ template <typename P> void nested_desktop() {
     require(paste<P>(server) == "かきく" && clipboard->served() == 2, "the new text replaces the old");
     require(server.received == 0, "the clipboard is never read");
 
-    clipboard.reset();
+    // A long UTF-8 draft crosses the pipe boundary. Linux rounds the pipe
+    // size up to a page, so allow for larger pages on other test hosts.
+    std::string draft;
+    for (int i = 0; i < 4000; ++i) {
+        draft += "日";
+    }
+    while (draft.size() <= static_cast<std::size_t>(getpagesize())) {
+        draft += draft;
+    }
+    const auto third = clipboard->write(draft);
+    require(server.pump_until([&] { return clipboard->desktop_result(third).value_or(false); }),
+            "the desktop owns the long draft");
+    const int stalled = request_paste<P>(server, O_NONBLOCK);
+    require(server.pump_until([&] { return clipboard->partial_writes() == 1; }),
+            "a stalled reader times out after a partial write");
+    close(stalled);
+    require(clipboard->served() == 2, "a prefix is never a complete paste");
+    require(paste<P>(server) == draft && clipboard->served() == 3,
+            "a reader that drains the pipe gets the complete multibyte draft after a timeout");
+
+    const int blocked = request_paste<P>(server);
+    char first_byte;
+    require(read(blocked, &first_byte, 1) == 1, "a blocking pipe has started to fill");
+    auto shutdown = std::async(std::launch::async, [&] { clipboard.reset(); });
+    const auto done = shutdown.wait_for(std::chrono::milliseconds(700));
+    close(blocked); // Even a regression cannot strand the worker in write().
+    shutdown.get();
+    require(done == std::future_status::ready, "shutdown interrupts a blocked clipboard transfer");
     std::filesystem::remove_all(runtime);
 }
 

@@ -23,9 +23,10 @@ class Clipboard {
     // paste from its own clipboard, so owning Gamescope's X displays alone
     // would let Ctrl+V paste whatever the desktop held before.
     virtual std::optional<bool> desktop_result(std::uint64_t number) const { return result(number); }
-    // Requests for the text answered so far, so Send can tell that an
-    // application took it after Ctrl+V.
+    // Completed transfers since startup. Send checks for one after Ctrl+V.
     virtual std::uint64_t served() const = 0;
+    // Transfers that failed after the reader could have received a prefix.
+    virtual std::uint64_t partial_writes() const { return 0; }
     // Like write(), but on Gamescope's own X displays only, where a streaming
     // client such as Moonlight reads it: a nested desktop keeps its own
     // clipboard, and its clipboard history doesn't record each character.

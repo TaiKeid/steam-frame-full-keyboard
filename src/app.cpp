@@ -11408,6 +11408,12 @@ bool App::tick_paste(double now) {
         stop_send(false, destination_moved(s.destination));
         return true;
     }
+    // Preserve the draft if a reader only got a prefix, even if another
+    // reader (such as a clipboard manager) completed its transfer too.
+    if (s.paste_stage >= 3 && clipboard()->partial_writes() != s.paste_partial) {
+        stop_send(true);
+        return true;
+    }
     switch (s.paste_stage) {
     case 0:
         // As for typing: nothing held, earlier output delivered.
@@ -11447,6 +11453,7 @@ bool App::tick_paste(double now) {
             return give_up("dictation.send-paste-failed");
         }
         s.paste_served = clipboard()->served();
+        s.paste_partial = clipboard()->partial_writes();
         s.completed = output_.completed();
         s.failures = output_.failures();
         const SwipedOutput destination(output_, s.destination, false);

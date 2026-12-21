@@ -2450,6 +2450,24 @@ void paste_tests() {
                 "a paste nobody takes keeps the text");
     }
     {
+        // One Wayland reader stalls after a prefix. A second reader can
+        // finish, but cannot establish that the target got the entire draft.
+        struct PartialClipboard : FakeClipboard {
+            std::uint64_t partial_writes() const override { return served(); }
+        } clipboard;
+        Sink sink;
+        clipboard.sink = &sink;
+        options.clipboard = &clipboard;
+        App app(options, sink);
+        open_editor(app);
+        type_text(app, "review");
+        press(app, "Dictation-send");
+        settle(app);
+        require(app.dictation_open() && editor_text(app) == "review" &&
+                    app.view().dictation->uncertain == 6 && !app.view().dictation->sending,
+                "an incomplete paste preserves the entire draft and marks possible delivery");
+    }
+    {
         Sink sink;
         sink.single_line = true;
         FakeClipboard clipboard;
