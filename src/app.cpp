@@ -10467,15 +10467,11 @@ void App::flush_direct(double now) {
     } else if (paste && !direct_waiting_.empty() && !direct_blocked_ && !reading && output_.enabled() &&
                !keyboard_.active() && !output_.text_pending() && !output_.retry_available()) {
         // Written, never read: the keyboard owns the clipboard with this text.
-        discard_swipe();                 // The phrase lands after the word they would replace.
-        swipe_space_ = SwipeSpace::None; // what comes next follows the phrase
-        lose_word();
         if (!direct_destination_ || *direct_destination_ == OutputFocus{}) {
             direct_destination_ = output_.focus();
         }
         direct_paste_ = DirectPaste{std::move(direct_waiting_.front())};
         direct_waiting_.pop_front();
-        after_digit_ = !direct_paste_->text.empty() && g_ascii_isdigit(direct_paste_->text.back());
         direct_paste_->write = begin_paste(direct_paste_->text);
         direct_paste_->at = now;
     }
@@ -10642,8 +10638,13 @@ void App::tick_direct_paste(double now, bool reading) {
             }
             return;
         }
-        discard_swipe(); // A word that landed since the phrase was written.
+        // The shortcut now has its place in the output queue. Keys pressed
+        // during clipboard preparation precede it, and later keys follow it
+        // even while we are waiting for readers to finish.
+        discard_swipe();
         swipe_space_ = SwipeSpace::None;
+        lose_word();
+        after_digit_ = !p.text.empty() && g_ascii_isdigit(p.text.back());
         p.stage = p.chord->native_triggered ? 4 : 3;
         p.at = now;
         return;

@@ -1908,6 +1908,57 @@ struct FakeClipboard : Clipboard {
     }
 };
 
+// The paste changes the caret context at its place in the output queue.
+void live_paste_context_tests() {
+    for (bool chinese : {false, true}) {
+        TemporaryDirectory directory;
+        fs::create_directories(directory.path / "swipe/lexicons");
+        std::ofstream(directory.path / "swipe/lexicons/en-us.tsv") << "hello\t200\n";
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        write_config(directory.path,
+                     R"(,"dictation":"server","dictation_server":"127.0.0.1",)"
+                     R"("dictation_send_paste":true,"dictation_direct":true,"typing_suggestions":true)",
+                     chinese ? "zh-cn-pinyin" : "en-us");
+        use_fake_helper(options, directory.path, "direct");
+        Sink sink;
+        FakeClipboard clipboard;
+        clipboard.sink = &sink;
+        options.clipboard = &clipboard;
+        App app(options, sink);
+        press(app, "Dictation");
+        wait_until(app, [&] { return clipboard.written.size() == 1; });
+        app.tick(clock += .02);
+        press(app, chinese ? "Digit3" : "KeyH");
+        require(!clipboard.served() && sink.text.size() == 1, "the key precedes the paste");
+        wait_until(app, [&] { return clipboard.served() == 1; });
+        if (chinese) {
+            press(app, "Period");
+            require(sink.text.back() == "。", "the pasted phrase ended the number");
+            press(app, "Digit3");
+            press(app, "Period");
+            require(sink.text.back() == ".", "a digit after the paste still allows a decimal point");
+        } else {
+            const auto suggestion = [&] {
+                const auto view = app.view();
+                return std::any_of(view.controls.begin(), view.controls.end(), [](const Control& c) {
+                    return c.id.starts_with("typing-suggestion-") && c.label == "hello";
+                });
+            };
+            require(!suggestion(), "a prefix before the paste cannot complete after it");
+            press(app, "KeyH");
+            wait_until(app, suggestion);
+            click(app, "typing-suggestion-0");
+            settle(app);
+            require(sink.text == std::vector<std::string>{"h", "h", "ello", " "},
+                    "a new prefix after V survives paste confirmation");
+        }
+    }
+}
+
 // Type as I speak with Send set to Paste: each phrase is pasted.
 void live_paste_reading_tests() {
     enum class End { Commit, Cancel, Moved, Replaced, SlowCommit };
@@ -6881,6 +6932,7 @@ int main(int argc, char** argv) {
         queued_case_tests();
         direction_tests();
         direct_tests();
+        live_paste_context_tests();
         live_paste_reading_tests();
         direct_paste_tests();
         dictation_destination_tests();
