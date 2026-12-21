@@ -3792,7 +3792,7 @@ void mixed_send_limit_test() {
 }
 
 void long_draft_tests() {
-    for (const bool clipped : {false, true}) {
+    for (auto [clipped, held] : {std::pair{false, false}, {true, false}, {false, true}, {true, true}}) {
         TemporaryDirectory directory;
         Options options;
         options.config_dir = directory.path;
@@ -3819,13 +3819,28 @@ void long_draft_tests() {
         }
         const auto expected = editor_text(app) + " " + std::string(499, 'c');
         press(app, "Dictation");
-        press(app, "Dictation-send");
+        if (held) {
+            // Pause, then hold Send before the next tick can accept the final result.
+            const auto [mx, my] = key_center(app, "Dictation");
+            app.down(0, mx, my, clock);
+            app.up(0, mx, my);
+            const auto [sx, sy] = key_center(app, "Dictation-send");
+            require(app.down(1, sx, sy, clock), "Send is pressed with a phrase outstanding");
+            wait_until(app, [&] { return app.view().dictation->counter == "5000/4000"; });
+            app.up(1, sx, sy);
+            require(!app.pointer_pressed(1), "a cutoff never leaves the Send key pressed");
+        } else {
+            press(app, "Dictation-send");
+        }
         if (clipped) {
-            wait_until(app,
-                       [&] { return app.view().dictation->notice.starts_with("Speech was cut off"); });
+            wait_until(app, [&] {
+                const auto view = app.view();
+                return !view.dictation || view.dictation->notice.starts_with("Speech was cut off");
+            });
             settle(app);
-            require(!app.listening() && app.view().dictation->counter == "5000/4000" &&
-                        editor_text(app) == expected && sink.text.empty(),
+            const auto view = app.view();
+            require(view.dictation && !app.listening() && view.dictation->counter == "5000/4000" &&
+                        view.dictation->text == expected && sink.text.empty() && !view.dictation->sending,
                     "a clipped final phrase stays in the editor for review instead of sending");
             press(app, "Dictation");
             require(!app.listening(), "no further recording at the speech limit");

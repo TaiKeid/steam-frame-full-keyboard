@@ -110,7 +110,7 @@ Short conversational sentences are used rather than descriptions such as 以下�
 - **Counter.** The toolbar counts Unicode code points, including spaces and line breaks. The counter turns amber at `4000/4000`.
   - Typing, swiping and pasting can grow the draft to 4,000 characters. Above that, you can still delete text or replace a selection with an equal or shorter correction.
   - Speech can fill another 1,000 characters. Listening stops at `5000/4000`. Shorten the draft to resume dictating.
-  - If a phrase exceeds the remaining space, the editor keeps only the part that fits and warns you. If **Send** was waiting for that result, review the draft and press **Send** again.
+  - If a phrase exceeds the remaining space, the editor keeps only the part that fits and warns you. This cancels any earlier **Send** press, even if you are still holding the key. Review the draft and press **Send** again.
 - **Undo last phrase:** removes the most recently inserted phrase. Repeated presses remove earlier phrases. A phrase whose text was edited since is no longer undoable; edits before it only move it.
 - **Composers:** Japanese, Chinese and Korean composers commit into the editor instead of the application, with the same keys as on the normal keyboard.
   - The reading being composed shows in the editor at the cursor rather than in a reading line, underlined as in a text field, with the segment being converted underlined more strongly. A reading started over a selection replaces it at once, as on a PC.

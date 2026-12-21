@@ -10713,8 +10713,19 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         if (!editor_.can_dictate()) {
             pause_capture();
             if (clipped) {
-                // A Send already waiting for recognition must not submit a cut-off draft.
+                // Require a new Send press after the warning. Drop the action,
+                // not the pointer's release, even if conversion deferred the press.
                 send_wait_since_.reset();
+                const auto cancel_send = [](std::optional<DictationPress>& press) {
+                    if (press && press->action == "send") {
+                        press.reset();
+                    }
+                };
+                cancel_send(dictation_press_);
+                cancel_send(replay_dictation_);
+                for (auto& input : held_input_) {
+                    cancel_send(input.dictation);
+                }
                 dictation_message(tr("dictation.speech-cut-off"), true);
             }
         }
