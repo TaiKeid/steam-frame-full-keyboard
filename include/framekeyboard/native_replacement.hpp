@@ -66,6 +66,9 @@ class NativeReplacement : public KeySink {
     FocusedApp focused_app() const override { return remote_ ? FocusedApp{} : local_.focused_app(); }
     void set_character_gap(double seconds) override { local_.set_character_gap(seconds); }
     void set_desktop_paste(Clipboard* clipboard) override { local_.set_desktop_paste(clipboard); }
+    bool uses_desktop_paste(const std::string& text) const override {
+        return !remote_ && local_.uses_desktop_paste(text);
+    }
     bool desktop_focused() const override { return local_.desktop_focused(); }
     std::uint32_t desktop_compositor() const override { return local_.desktop_compositor(); }
     void set_stream_paste(Clipboard* clipboard) override { local_.set_stream_paste(clipboard); }

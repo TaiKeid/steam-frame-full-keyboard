@@ -10652,6 +10652,9 @@ void App::tick_direct_paste(double now, bool reading) {
             }
             return;
         }
+        if (p.write.target == Clipboard::Target::Desktop) {
+            output_.protect_desktop_paste(p.chord);
+        }
         // The shortcut now has its place in the output queue. Keys pressed
         // during clipboard preparation precede it, and later keys follow it
         // even while we are waiting for readers to finish.

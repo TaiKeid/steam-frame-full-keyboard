@@ -61,6 +61,9 @@ class EiSink : public KeySink {
     // Tests replace Gamescope's focus with their own answer.
     void set_desktop_focus(std::function<bool()> focused) { desktop_focused_ = std::move(focused); }
     void set_desktop_paste(Clipboard* clipboard) override { desktop_paste_ = clipboard; }
+    bool uses_desktop_paste(const std::string& text) const override {
+        return desktop_paste_ && desktop_now_ && needs_entry(text);
+    }
     bool desktop_focused() const override { return desktop_now_; }
     std::uint32_t desktop_compositor() const override {
         return desktop_ && !desktop_focused_ ? desktop_->desktop_compositor() : 0;
@@ -136,7 +139,7 @@ class EiSink : public KeySink {
     Clipboard* entry_clipboard(const Entry& entry) const {
         return entry.private_text ? nullptr : entry.stream ? stream_paste_ : desktop_paste_;
     }
-    bool needs_entry(const std::string& text);
+    bool needs_entry(const std::string& text) const;
     bool commit(const std::string& text, bool dictation);
     bool enter(const std::string& text, std::size_t deletions, bool dictation = false);
     void advance_entry();

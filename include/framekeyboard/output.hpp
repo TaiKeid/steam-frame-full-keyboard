@@ -193,6 +193,9 @@ class OutputController : public KeySink, public TextOutput {
     // once all are delivered, as a chord such as Shift+Enter. Before each
     // new down, still_valid receives true only for the final, triggering key.
     bool tap(const std::vector<int>& codes, std::function<bool(bool)> still_valid = {});
+    // The caller holds the chord receipt until the clipboard readers settle.
+    // Keep conflicting text in the normal queue for exactly that lifetime.
+    void protect_desktop_paste(const std::shared_ptr<Receipt>& chord) { desktop_paste_ = chord; }
     // Retire one guarded chord without cancelling unrelated queued typing.
     void cancel_tap(const std::shared_ptr<Receipt>& receipt);
     bool single_line_target() const override { return target_.single_line_target(); }
@@ -314,6 +317,7 @@ class OutputController : public KeySink, public TextOutput {
     bool caret_dependent_{};
     std::weak_ptr<char> caret_edits_;
     std::shared_ptr<Receipt> receipt_capture_;
+    std::weak_ptr<Receipt> desktop_paste_;
     std::uint64_t repeats_queued_{}, last_repeat_sent_{};
     bool retry_per_character_{};
     bool retry_uncertain_{true}; // Set by every fail(), which also fills the retry.

@@ -1908,6 +1908,66 @@ struct FakeClipboard : Clipboard {
     }
 };
 
+// Desktop Unicode Paste uses the same selection as a live phrase.
+void live_desktop_paste_tests() {
+    for (bool delayed : {false, true}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        write_config(
+            directory.path,
+            R"(,"dictation":"server","dictation_server":"127.0.0.1",)"
+            R"("dictation_send_paste":true,"dictation_direct":true,"desktop_unicode_paste":true)",
+            "zh-cn-pinyin");
+        use_fake_helper(options, directory.path, "direct");
+        struct DesktopClipboard : FakeClipboard {
+            std::optional<Transfers> transfers(Write write) const override {
+                if (write.number != written.size()) {
+                    return {};
+                }
+                return Transfers{served()};
+            }
+        } clipboard;
+        struct DesktopSink : Sink {
+            Clipboard* writer{};
+            void set_desktop_paste(Clipboard* value) override { writer = value; }
+            bool uses_desktop_paste(const std::string& value) const override {
+                return writer && value == "。";
+            }
+            bool commit_text(const std::string& value) override {
+                if (uses_desktop_paste(value)) {
+                    writer->write(value);
+                }
+                return Sink::commit_text(value);
+            }
+        } sink;
+        sink.desktop = true;
+        clipboard.sink = &sink;
+        options.clipboard = &clipboard;
+        App app(options, sink);
+        press(app, "Dictation");
+        clipboard.taken = !delayed;
+        wait_until(app, [&] { return sink.keys.size() == 4; });
+        app.tick(clock += .02);
+        const auto [x, y] = key_center(app, "Period");
+        app.down(0, x, y, clock);
+        app.up(0, x, y);
+        app.tick(clock += delayed ? .4 : .04);
+        require(app.listening() && clipboard.written.size() == 1 && sink.text.empty(),
+                "the phrase still owns the selection until its reader settles");
+        clipboard.taken = true;
+        app.tick(clock += .01);
+        app.tick(clock += .12);
+        settle(app);
+        require(app.listening() && clipboard.written == std::vector<std::string>{"Hello there.", "。"} &&
+                    sink.text == std::vector<std::string>{"。"},
+                "paste the queued punctuation once without pausing live capture");
+    }
+}
+
 // The paste changes the caret context at its place in the output queue.
 void live_paste_context_tests() {
     for (bool chinese : {false, true}) {
@@ -6990,6 +7050,7 @@ int main(int argc, char** argv) {
         queued_case_tests();
         direction_tests();
         direct_tests();
+        live_desktop_paste_tests();
         live_paste_context_tests();
         live_paste_reading_tests();
         direct_paste_tests();

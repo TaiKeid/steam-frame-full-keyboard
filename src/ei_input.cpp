@@ -351,7 +351,7 @@ bool EiSink::edit_keys_known() const {
     const auto* focus = edit_keys_ ? nullptr : desktop_focus();
     return !focus || focus->edit_keys_known();
 }
-bool EiSink::needs_entry(const std::string& text) {
+bool EiSink::needs_entry(const std::string& text) const {
     // A Gamescope commit already out reports its result to the same call,
     // even once the Desktop has taken focus.
     // A streaming client takes Enter and Tab as Gamescope's keys; only text

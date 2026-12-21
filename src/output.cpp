@@ -849,6 +849,14 @@ bool OutputController::settling() const {
     if (queue_.empty() || queue_.front()->started) {
         return false;
     }
+    // A live Ctrl+V can finish before the field requests its text. A later
+    // Unicode key must not replace that offer. Direct keys and private
+    // typing never need the clipboard and keep their usual timing.
+    const auto& entry = *queue_.front();
+    if (!desktop_paste_.expired() && !entry.text.empty() && !entry.private_text && !private_text_ &&
+        target_.uses_desktop_paste(entry.text)) {
+        return true;
+    }
     return paced_time_pending_ || now_ < text_ready_at_ ||
            (queue_.front()->paced &&
             (text_time_pending_ || (last_text_at_ >= 0 && now_ < last_text_at_ + composition_gap)));

@@ -98,6 +98,9 @@ class ShellRouter : public KeySink {
     FocusedApp focused_app() const override { return on_ ? FocusedApp{} : inner_.focused_app(); }
     void set_character_gap(double seconds) override { inner_.set_character_gap(seconds); }
     void set_desktop_paste(Clipboard* clipboard) override { inner_.set_desktop_paste(clipboard); }
+    bool uses_desktop_paste(const std::string& text) const override {
+        return !on_ && inner_.uses_desktop_paste(text);
+    }
     bool desktop_focused() const override { return inner_.desktop_focused(); }
     std::uint32_t desktop_compositor() const override { return inner_.desktop_compositor(); }
     void set_stream_paste(Clipboard* clipboard) override { inner_.set_stream_paste(clipboard); }

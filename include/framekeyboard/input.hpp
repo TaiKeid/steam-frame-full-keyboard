@@ -141,6 +141,8 @@ class KeySink {
     // Where text a nested desktop cannot take from Gamescope goes: null types
     // it as Unicode entry, a clipboard pastes it (General, KDE Desktop Unicode).
     virtual void set_desktop_paste(Clipboard*) {}
+    // Could submitting this text replace the desktop clipboard selection?
+    virtual bool uses_desktop_paste(const std::string&) const { return false; }
     // A nested desktop has the keys: its applications paste from its own
     // clipboard (Clipboard::desktop_result), not Gamescope's.
     virtual bool desktop_focused() const { return false; }
