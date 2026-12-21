@@ -48,7 +48,11 @@ class TableEngine final : public CjkEngine {
     // Characters chosen and not yet delivered, as a full Quick code's
     // character once the next code starts: the app sends them at once.
     std::string finished() const override { return keys_.empty() ? std::string{} : chosen_; }
-    void drop_finished() override { chosen_.clear(); }
+    void retain_editor_prefix(std::size_t limit) { prefix_limit_ = limit; }
+    void drop_finished() override {
+        chosen_.clear();
+        prefix_limit_ = retained_limit;
+    }
     bool context_enabled() const override { return static_cast<bool>(context_counts_); }
     // Delivery acknowledgements affect only the next normal lookup, never a
     // visible candidate list beneath a press. Clear also leaves that list fixed.
@@ -59,6 +63,7 @@ class TableEngine final : public CjkEngine {
     struct Database;
     void look_up();
     std::shared_ptr<const Table> table_;
+    std::size_t prefix_limit_{retained_limit};
     std::size_t max_keys_{};
     bool continues_{};
     std::string keys_, chosen_;

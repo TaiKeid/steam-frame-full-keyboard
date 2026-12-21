@@ -108,6 +108,8 @@ using SaveCjkLearning = void (*)();
 using SetCjkRankCache = void (*)(CjkEngine*, bool);
 using SetCjkRankPolicy = void (*)(CjkEngine*, bool enabled, bool paused);
 using SetCjkSpeculation = void (*)(CjkEngine*, unsigned);
+// Optional. Local editor corrections do not use the transport's retry queue.
+using RetainEditorPrefix = void (*)(CjkEngine*, std::size_t);
 // Optional phonetic-model hook. Keep the first page selectable during expansion.
 using TypePinyinSwipe = bool (*)(CjkEngine*, const char*);
 using MovePinyinSegment = void (*)(CjkEngine*, int, bool);

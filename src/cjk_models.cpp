@@ -230,6 +230,7 @@ struct PinyinEdit {
 struct ReadingState {
     bool typed_ = false, choosing_ = false;
     std::string spelling_, display_spelling_, front_;
+    std::size_t editor_prefix_limit_{};
     std::optional<PinyinEdit> edit_;
     // Prefix selections remain editable until their complete delivery.
     struct PinyinPick {
@@ -873,6 +874,7 @@ class ModelEngine final : public CjkEngine, private ReadingState {
     bool empty() const override { return empty_reading() && front_.empty(); }
     bool has_reading() const override { return zhuyin_ ? !empty() : !spelling_.empty(); }
     bool chinese() const override { return true; }
+    void retain_editor_prefix(std::size_t limit) { editor_prefix_limit_ = limit; }
     std::string finished() const override { return front_; }
     void drop_finished() override {
         if (warm_ && warm_->bound) {
@@ -1113,6 +1115,9 @@ class ModelEngine final : public CjkEngine, private ReadingState {
         return !front_picks_.empty() || !pinyin_picks_.empty() || (edit_ && edit_->corrected);
     }
     void retire_empty_scope() {
+        if (front_.empty()) {
+            editor_prefix_limit_ = 0;
+        }
         // Backspace and Delete can end a reading without an explicit cancel.
         // A refused front still owns its picks until erased or handed off.
         if (unscoped_picks_ && !has_pinyin_picks()) {
@@ -1619,7 +1624,8 @@ class ModelEngine final : public CjkEngine, private ReadingState {
         const std::size_t low_water = dense_full_ ? 32 : (traditional_ ? 48 : 24);
         // Leave room for the entire editable tail in OutputController's
         // 1024-code-point retained-text limit, even after delivery refusal.
-        constexpr std::size_t pending_limit = 1024 - ChineseModel::pinyin_keys;
+        const std::size_t pending_limit =
+            editor_prefix_limit_ ? editor_prefix_limit_ : 1024 - ChineseModel::pinyin_keys;
         const auto remove = chosen_keys_ + spelling_.size() > low_water
                                 ? chosen_keys_ + spelling_.size() - low_water
                                 : 0;
@@ -1741,7 +1747,7 @@ class ModelEngine final : public CjkEngine, private ReadingState {
         const auto bytes = unit_offsets_.at(count);
         // Reserve the maximum raw Zhuyin tail (30 four-part syllables plus
         // one open syllable) inside the receiver's 1024-code-point bound.
-        constexpr std::size_t pending_limit = 1024 - 124;
+        const std::size_t pending_limit = editor_prefix_limit_ ? editor_prefix_limit_ : 1024 - 124;
         const auto prefix = converted_.substr(0, bytes);
         if (utf8_length(front_) + utf8_length(prefix) > pending_limit) {
             throw CjkMessage("ime.commit-first");
@@ -2091,6 +2097,10 @@ framekeyboard_pinyin_page_unavailable_v1(CjkEngine* engine) {
 extern "C" __attribute__((visibility("default"))) void
 framekeyboard_move_pinyin_segment_v1(CjkEngine* engine, int direction, bool extend) {
     static_cast<ModelEngine*>(engine)->move_pinyin_segment(direction, extend);
+}
+extern "C" __attribute__((visibility("default"))) void
+framekeyboard_retain_editor_prefix_v1(CjkEngine* engine, std::size_t limit) {
+    static_cast<ModelEngine*>(engine)->retain_editor_prefix(limit);
 }
 extern "C" __attribute__((visibility("default"))) bool
 framekeyboard_type_pinyin_swipe_v1(CjkEngine* engine, const char* word) {

@@ -467,7 +467,7 @@ void TableEngine::type(char key) {
         }
         choose(selected_); // It waits in finished() for the app to send.
     }
-    if (static_cast<std::size_t>(g_utf8_strlen(chosen_.c_str(), -1)) >= retained_limit) {
+    if (static_cast<std::size_t>(g_utf8_strlen(chosen_.c_str(), -1)) >= prefix_limit_) {
         throw UiError(ui("ime.composition-full"));
     }
     keys_ += key;
@@ -481,10 +481,13 @@ void TableEngine::backspace() {
                    g_utf8_find_prev_char(chosen_.c_str(), chosen_.c_str() + chosen_.size())) {
         chosen_.erase(static_cast<std::size_t>(previous - chosen_.c_str()));
     }
+    if (chosen_.empty()) {
+        prefix_limit_ = retained_limit;
+    }
 }
 void TableEngine::cancel() {
     keys_.clear();
-    chosen_.clear();
+    drop_finished();
     candidates_.clear();
     selected_ = 0;
 }
@@ -504,7 +507,7 @@ void TableEngine::choose(int index) {
     }
     const auto chosen = static_cast<std::size_t>(g_utf8_strlen(chosen_.c_str(), -1));
     const auto added = static_cast<std::size_t>(g_utf8_strlen(candidate.c_str(), -1));
-    if (added > retained_limit - chosen) {
+    if (chosen > prefix_limit_ || added > prefix_limit_ - chosen) {
         throw UiError(ui("ime.composition-full"));
     }
     // A choice ends the reading. Accepted characters or phrases stay until

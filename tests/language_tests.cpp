@@ -958,6 +958,17 @@ void engines(const std::string& group = "") {
             require(quick.finished() == first && quick.preedit() == first + "日",
                     "a third Quick key types the highlighted character and starts the next code");
             quick.cancel();
+            // Local replacements may be longer than the external receiver's queue.
+            type(quick, "cqa");
+            quick.retain_editor_prefix(DictationEditor::hard_limit);
+            quick.backspace();
+            for (int i = 0; i < 1024; ++i) {
+                type(quick, "cq");
+            }
+            quick.choose(0);
+            require(g_utf8_strlen(quick.text().c_str(), -1) == 1025,
+                    "a long local correction can keep a prefix beyond the ordinary output bound");
+            quick.cancel();
         }
         if (CjkComposer::supported("chinese-pinyin-simplified")) {
             for (const auto& method : {"chinese-pinyin-simplified", "chinese-pinyin-traditional"}) {

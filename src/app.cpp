@@ -5530,13 +5530,14 @@ bool App::replacing_dictation_selection() const {
 void App::send_finished_syllables() {
     observe_composition_focus();
     observe_chinese_learning();
-    // Above the typing limit the selection provides the only room for a correction.
-    // Keep Hangul's finished prefix with its open syllable until commit or Escape.
-    if (replacing_dictation_selection() && !cjk_->chinese()) {
-        return;
-    }
     const auto text = cjk_->finished();
     if (text.empty()) {
+        return;
+    }
+    // An automatic prefix cannot consume the selection. Only a complete
+    // correction can use all its room above the manual typing limit.
+    if (replacing_dictation_selection()) {
+        cjk_->retain_editor_prefix(DictationEditor::hard_limit);
         return;
     }
     const auto destination = composition_focus_ ? *composition_focus_ : output_.focus();
@@ -6103,16 +6104,7 @@ bool App::cjk_key_for_context(const Key& key, bool execute, const std::set<int>&
                 cjk_->backspace();
             } else if (code == "Escape") {
                 clear_table_context();
-                // In the editor, Korean's Esc takes the open syllable first;
-                // syllables the editor refused, when full, go with the next.
-                // Chinese takes its steps too: text the field refused stays
-                // until an Esc finds nothing else (R156).
-                if (cjk_->chinese() || (!replacing_dictation_selection() &&
-                                        cjk_->preedit().size() > cjk_->finished().size())) {
-                    cjk_->cancel_open();
-                } else {
-                    cjk_->cancel();
-                }
+                cancel_cjk_reading();
             } else if (code == "ArrowUp" || code == "ArrowDown") {
                 cjk_->cycle(code == "ArrowUp" ? -1 : 1);
             } else if (code == "Space" && !cjk_->candidates().empty()) {
@@ -6190,6 +6182,18 @@ bool App::cjk_key_for_context(const Key& key, bool execute, const std::set<int>&
     }
     return false;
 }
+void App::cancel_cjk_reading() {
+    // A deferred selection replacement belongs to the editor as a whole.
+    // Outside that case preserve the normal stepped cancellation of refused
+    // text, open syllables and Chinese segment corrections.
+    if ((replacing_dictation_selection() && !cjk_->finished().empty()) ||
+        (!cjk_->chinese() && cjk_->preedit().size() <= cjk_->finished().size())) {
+        cjk_->cancel();
+    } else {
+        cjk_->cancel_open();
+    }
+}
+
 // Zhuyin's reading keeps its own cursor. The arrows,
 // Home and End move the cursor and never leave the reading; Space and ↓
 // start choosing for the phrase at the cursor, and while choosing they move
@@ -6244,7 +6248,7 @@ bool App::zhuyin_key(const std::string& code, bool execute, const std::set<int>&
             } else if (code == "Delete") {
                 cjk_->delete_forward();
             } else {
-                cjk_->cancel_open();
+                cancel_cjk_reading();
             }
         }
         return true;

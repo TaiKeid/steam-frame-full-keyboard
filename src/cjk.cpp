@@ -45,6 +45,7 @@ struct Module {
     SetCjkRankCache set_rank_cache{};
     SetCjkRankPolicy set_rank_policy{};
     SetCjkSpeculation set_speculation{};
+    RetainEditorPrefix retain_editor_prefix{};
     TypePinyinSwipe type_pinyin_swipe{};
     MovePinyinSegment move_pinyin_segment{};
     SetCandidateList set_candidate_list{};
@@ -91,6 +92,8 @@ struct Module {
             reinterpret_cast<SetCjkRankPolicy>(dlsym(handle, "framekeyboard_set_cjk_rank_policy_v1"));
         set_speculation =
             reinterpret_cast<SetCjkSpeculation>(dlsym(handle, "framekeyboard_set_cjk_speculation_v1"));
+        retain_editor_prefix =
+            reinterpret_cast<RetainEditorPrefix>(dlsym(handle, "framekeyboard_retain_editor_prefix_v1"));
         type_pinyin_swipe =
             reinterpret_cast<TypePinyinSwipe>(dlsym(handle, "framekeyboard_type_pinyin_swipe_v1"));
         move_pinyin_segment =
@@ -547,6 +550,14 @@ bool CjkComposer::chinese() const {
 std::string CjkComposer::finished() const {
     std::lock_guard lock(engine_mutex());
     return state_->engine ? state_->engine->finished() : std::string{};
+}
+void CjkComposer::retain_editor_prefix(std::size_t limit) {
+    std::lock_guard lock(engine_mutex());
+    if (state_->table_engine) {
+        state_->table_engine->retain_editor_prefix(limit);
+    } else if (state_->module && state_->module->retain_editor_prefix) {
+        state_->module->retain_editor_prefix(state_->engine.get(), limit);
+    }
 }
 void CjkComposer::drop_finished() {
     std::lock_guard lock(engine_mutex());

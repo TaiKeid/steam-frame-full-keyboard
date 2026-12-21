@@ -778,6 +778,7 @@ class App {
     void commit_cjk();
     bool replacing_dictation_selection() const;
     void send_finished_syllables();
+    void cancel_cjk_reading();
     void choose_cjk(int index);
     // Either composer has a reading in progress.
     bool composing_text() const;

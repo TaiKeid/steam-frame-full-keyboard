@@ -4105,6 +4105,93 @@ void held_editor_key_during_reading() {
     }
 }
 
+void chinese_selection_tests() {
+    for (const auto& [method, language] : {std::pair{"chinese-quick", "zh-tw-quick"},
+                                           {"chinese-pinyin-simplified", "zh-cn-pinyin"},
+                                           {"chinese-zhuyin", "zh-tw-zhuyin"}}) {
+        if (!CjkComposer::supported(method)) {
+            continue;
+        }
+        const bool quick = std::string_view(method) == "chinese-quick";
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")",
+                     language);
+        use_fake_helper(options, directory.path, "ime-draft");
+        Sink sink;
+        App app(options, sink);
+        const auto select_one = [&] {
+            press(app, "ShiftLeft");
+            press(app, "ArrowLeft");
+        };
+        for (int count = 500; count <= 5000; count += 500) {
+            press(app, "Dictation");
+            press(app, "Dictation");
+            const auto counter = std::to_string(count) + "/4000";
+            wait_until(app, [&] { return app.view().dictation->counter == counter; });
+            app.tick(clock += 6);
+            if (count < 4500) {
+                continue;
+            }
+            const auto original = editor_text(app);
+            select_one();
+            if (quick) {
+                type_text(app, "cqa");
+                press(app, "Digit1");
+                require(app.view().dictation->notice_error,
+                        "a two-character Quick correction cannot replace one character");
+            } else if (std::string_view(method) == "chinese-zhuyin") {
+                // The 31st syllable spills a converted prefix into finished().
+                for (int i = 0; i < 31; ++i) {
+                    press(app, "KeyA");
+                    press(app, "Digit9");
+                    press(app, "Digit3");
+                }
+            } else {
+                for (int i = 0; i < 2; ++i) {
+                    type_text(app, "wojintianwanshangyaoqupengyoujiachifan");
+                }
+            }
+            require(app.view().dictation->counter == counter && app.view().dictation->preedit_end,
+                    "automatic prefixes remain part of the provisional reading");
+            press(app, "Escape");
+            const auto restored = *app.view().dictation;
+            require(restored.text == original && restored.selection_begin == original.size() - 3 &&
+                        restored.selection_end == original.size() && !restored.preedit_end,
+                    "cancel the full correction without consuming the selection");
+            if (!quick) {
+                press(app, "ArrowRight");
+                continue;
+            }
+            select_one();
+            const auto selected = *app.view().dictation;
+            type_text(app, "cqa");
+            press(app, "Escape");
+            require(editor_text(app) == original &&
+                        app.view().dictation->selection_begin == selected.selection_begin &&
+                        app.view().dictation->selection_end == selected.selection_end,
+                    "Escape restores both selected characters after Quick finishes the first code");
+            type_text(app, "cqa");
+            CjkComposer expected(method);
+            for (char key : std::string("cqa")) {
+                expected.type(key);
+            }
+            expected.choose(0);
+            press(app, "Digit1");
+            const auto corrected = original.substr(0, original.size() - 6) + expected.text();
+            require(editor_text(app) == corrected && app.view().dictation->counter == counter &&
+                        !app.view().dictation->preedit_end && sink.text.empty(),
+                    "the first and second Quick choices replace the selection together");
+            press(app, "Enter");
+            require(editor_text(app) == corrected, "the correction grants no room for unrelated typing");
+        }
+    }
+}
+
 void hangul_selection_tests() {
     if (!CjkComposer::supported("korean-2set")) {
         return;
@@ -6564,6 +6651,7 @@ int main(int argc, char** argv) {
         japanese_editor_band_tests();
         japanese_editor_lock_tests();
         held_editor_key_during_reading();
+        chinese_selection_tests();
         hangul_selection_tests();
         long_draft_conversion_tests();
         limit_notice_scroll_tests();

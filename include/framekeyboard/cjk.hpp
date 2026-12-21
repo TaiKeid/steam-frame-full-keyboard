@@ -100,6 +100,9 @@ class CjkComposer {
     // of text().
     std::string finished() const;
     void drop_finished();
+    // Keep an automatic prefix in the current reading for a local selection
+    // replacement. The output queue's smaller bound still applies elsewhere.
+    void retain_editor_prefix(std::size_t limit);
     // Drops only the open syllable; refused finished text still commits.
     void cancel_open();
     // text() reached the field, before cancel(); `learn` lets the engine learn
