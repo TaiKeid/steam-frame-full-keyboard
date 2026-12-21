@@ -10578,6 +10578,13 @@ void App::tick_direct_paste(double now, bool reading) {
             dirty = true;
         }
     };
+    // Steam's page can temporarily own the keys and change the reported
+    // window. As for typed phrases, check the destination on return. A
+    // shortcut already submitted still needs its outcome collected.
+    if (p.stage < 3 && dashboard_focus_) {
+        p.queue_since.reset();
+        return;
+    }
     if (p.stage < 3 && direct_destination_ && destination_moved(*direct_destination_)) {
         return retain_unsent();
     }

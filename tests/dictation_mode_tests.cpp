@@ -2103,6 +2103,43 @@ void direct_paste_tests() {
                     writes.back() == " Again.",
                 "Enter preserves the first phrase only if V was never attempted");
     }
+    enum class Dashboard { Same, Temporary, Moved, Replaced };
+    for (auto outcome : {Dashboard::Same, Dashboard::Temporary, Dashboard::Moved, Dashboard::Replaced}) {
+        Sink sink;
+        sink.window = 7;
+        FakeClipboard clipboard;
+        clipboard.sink = &sink;
+        options.clipboard = &clipboard;
+        App app(options, sink);
+        press(app, "Dictation");
+        wait_until(app, [&] { return clipboard.written.size() == 1; });
+        app.tick(clock += .02);
+        app.set_dashboard_focus(true);
+        if (outcome == Dashboard::Temporary || outcome == Dashboard::Moved) {
+            ++sink.window;
+        }
+        clipboard.available = outcome != Dashboard::Replaced;
+        app.tick(clock += .2);
+        app.tick(clock += 3);
+        require(app.listening() && sink.keys.empty() && sink.text.empty(),
+                "dashboard focus neither consumes the paste timeout nor permits output");
+        if (outcome == Dashboard::Temporary) {
+            --sink.window;
+        }
+        app.set_dashboard_focus(false);
+        settle(app);
+        if (outcome == Dashboard::Moved) {
+            require(!app.listening() && sink.keys.empty() && sink.text.empty(),
+                    "the phrase stays out of another window after dashboard focus");
+        } else if (outcome == Dashboard::Replaced) {
+            require(app.listening() && sink.keys.empty() &&
+                        sink.text == std::vector<std::string>{"Hello there."},
+                    "check clipboard ownership again on return");
+        } else {
+            require(app.listening() && sink.keys == paste && clipboard.written.size() == 1,
+                    "resume the original live paste once without requiring Enter");
+        }
+    }
     enum class Hold { Released, Moved, Replaced };
     for (auto outcome : {Hold::Released, Hold::Moved, Hold::Replaced}) {
         Sink sink;
