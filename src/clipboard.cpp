@@ -30,6 +30,7 @@
 #include <vector>
 #include <wayland-client.h>
 #include <xcb/xcb.h>
+#include <xcb/xcbext.h>
 
 namespace framekeyboard {
 namespace {
@@ -609,26 +610,66 @@ class XClipboard final : public Clipboard {
             std::free(reply);
         }
     }
+    // A checked void request needs a later reply to prove success. Wait on
+    // the worker with a deadline and a wake-up for shutdown or replacement.
+    bool accepted(xcb_connection_t* connection, xcb_void_cookie_t request) {
+        const auto fence = xcb_get_input_focus(connection);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        if (xcb_flush(connection) > 0) {
+            while (!xcb_connection_has_error(connection)) {
+                void* reply = nullptr;
+                xcb_generic_error_t* error = nullptr;
+                if (xcb_poll_for_reply(connection, fence.sequence, &reply, &error)) {
+                    const bool answered = reply && !error;
+                    std::free(reply);
+                    std::free(error);
+                    if (answered) {
+                        auto* failure = xcb_request_check(connection, request);
+                        const bool ok = !failure && !xcb_connection_has_error(connection);
+                        std::free(failure);
+                        return ok;
+                    }
+                    break;
+                }
+                const auto left = std::chrono::ceil<std::chrono::milliseconds>(
+                                      deadline - std::chrono::steady_clock::now())
+                                      .count();
+                if (left <= 0) {
+                    break;
+                }
+                pollfd fds[]{{xcb_get_file_descriptor(connection), POLLIN, 0}, {wake_, POLLIN, 0}};
+                const auto ready = poll(fds, 2, static_cast<int>(left));
+                if (ready < 0 && errno == EINTR) {
+                    continue;
+                }
+                if (ready <= 0 || fds[1].revents || !(fds[0].revents & POLLIN)) {
+                    break;
+                }
+            }
+        }
+        xcb_discard_reply(connection, request.sequence);
+        xcb_discard_reply(connection, fence.sequence);
+        return false;
+    }
+
     void answer(Display& display, const xcb_selection_request_event_t& request, Offer& offer) {
+        auto* connection = display.connection;
+        const bool text = request.target == display.utf8 || request.target == display.text;
         xcb_atom_t property = request.property == XCB_ATOM_NONE ? request.target : request.property;
         if (request.target == display.targets) {
             const xcb_atom_t offered[]{display.targets, display.utf8, display.text};
-            xcb_change_property(display.connection, XCB_PROP_MODE_REPLACE, request.requestor, property,
+            xcb_change_property(connection, XCB_PROP_MODE_REPLACE, request.requestor, property,
                                 display.atom, 32, 3, offered);
-        } else if (request.target == display.utf8 || request.target == display.text) {
-            const auto& text = offer.text;
-            xcb_change_property(display.connection, XCB_PROP_MODE_REPLACE, request.requestor, property,
-                                display.utf8, 8, static_cast<std::uint32_t>(text.size()), text.data());
+        } else if (text) {
             {
                 std::lock_guard lock(offer.mutex);
-                offer.gamescope_reads.finish(true);
+                offer.gamescope_reads.writing = true;
             }
-            // Who asked: a display and its window, never what was asked for.
-            const auto reader = std::hash<std::string>{}(display.name) * 31 + request.requestor;
-            std::lock_guard lock(readers_mutex_);
-            readers_.emplace_back(++served_, reader);
-            if (readers_.size() > 64) {
-                readers_.pop_front();
+            const auto change = xcb_change_property_checked(
+                connection, XCB_PROP_MODE_REPLACE, request.requestor, property, display.utf8, 8,
+                static_cast<std::uint32_t>(offer.text.size()), offer.text.data());
+            if (!accepted(connection, change)) {
+                property = XCB_ATOM_NONE;
             }
         } else {
             property = XCB_ATOM_NONE; // a format we do not offer
@@ -640,9 +681,33 @@ class XClipboard final : public Clipboard {
         notify.selection = request.selection;
         notify.target = request.target;
         notify.property = property;
-        xcb_send_event(display.connection, 0, request.requestor, XCB_EVENT_MASK_NO_EVENT,
-                       reinterpret_cast<const char*>(&notify));
-        xcb_flush(display.connection);
+        const auto* event = reinterpret_cast<const char*>(&notify);
+        if (!text || property == XCB_ATOM_NONE) {
+            xcb_send_event(connection, 0, request.requestor, XCB_EVENT_MASK_NO_EVENT, event);
+            xcb_flush(connection);
+            if (text) {
+                std::lock_guard lock(offer.mutex);
+                offer.gamescope_reads.finish(false);
+            }
+            return;
+        }
+        // A window can disappear between the property change and SelectionNotify.
+        const bool delivered =
+            accepted(connection, xcb_send_event_checked(connection, 0, request.requestor,
+                                                        XCB_EVENT_MASK_NO_EVENT, event));
+        {
+            std::lock_guard lock(offer.mutex);
+            offer.gamescope_reads.finish(delivered);
+        }
+        if (delivered) {
+            // Who asked: a display and its window, never what was asked for.
+            const auto reader = std::hash<std::string>{}(display.name) * 31 + request.requestor;
+            std::lock_guard lock(readers_mutex_);
+            readers_.emplace_back(++served_, reader);
+            if (readers_.size() > 64) {
+                readers_.pop_front();
+            }
+        }
     }
     void run() {
         sigset_t pipe;

@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
@@ -24,6 +25,7 @@
 #include <unistd.h>
 #include <vector>
 #include <wayland-server.h>
+#include <xcb/xcb.h>
 
 using namespace framekeyboard;
 namespace {
@@ -503,8 +505,93 @@ void refused_display() {
     std::filesystem::remove_all(runtime);
 }
 
+namespace {
+template <class Done> void wait_for_x(Done done, const char* message) {
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!done()) {
+        require(std::chrono::steady_clock::now() < limit, message);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+// private_x11.py starts a dedicated Xvfb process and passes its number explicitly.
+struct XReceiver {
+    xcb_connection_t* connection;
+    xcb_window_t window;
+    xcb_atom_t selection, utf8;
+    xcb_atom_t atom(const char* name) {
+        const auto cookie = xcb_intern_atom(connection, 0, std::strlen(name), name);
+        auto* reply = xcb_intern_atom_reply(connection, cookie, nullptr);
+        require(reply, "X atom");
+        const auto value = reply->atom;
+        std::free(reply);
+        return value;
+    }
+    explicit XReceiver(const char* display) : connection(xcb_connect(display, nullptr)) {
+        require(!xcb_connection_has_error(connection), "connect to private Xvfb");
+        selection = atom("CLIPBOARD");
+        utf8 = atom("UTF8_STRING");
+        window = xcb_generate_id(connection);
+        const auto root = xcb_setup_roots_iterator(xcb_get_setup(connection)).data->root;
+        xcb_create_window(connection, XCB_COPY_FROM_PARENT, window, root, 0, 0, 2, 2, 0,
+                          XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, 0, nullptr);
+        xcb_map_window(connection, window);
+        xcb_flush(connection);
+    }
+    ~XReceiver() { xcb_disconnect(connection); }
+    void request(bool close_before_reply = false) {
+        // Keep conversion and closure together on this disposable server.
+        // The clipboard worker can reply only after the request window is gone.
+        if (close_before_reply) {
+            xcb_grab_server(connection);
+        }
+        xcb_convert_selection(connection, window, selection, utf8, utf8, XCB_CURRENT_TIME);
+        if (close_before_reply) {
+            xcb_destroy_window(connection, window);
+            xcb_ungrab_server(connection);
+        }
+        xcb_flush(connection);
+    }
+    bool notified() {
+        while (auto* event = xcb_poll_for_event(connection)) {
+            const bool success =
+                (event->response_type & 0x7f) == XCB_SELECTION_NOTIFY &&
+                reinterpret_cast<xcb_selection_notify_event_t*>(event)->property == utf8;
+            std::free(event);
+            if (success) {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+void x_transfers(const std::filesystem::path& runtime, const char* display) {
+    XReceiver closed(display), live(display);
+    auto clipboard = make_clipboard(runtime / "x11", runtime);
+    const auto number = clipboard->write("fixture");
+    wait_for_x([&] { return clipboard->gamescope_result(number).value_or(false); }, "X selection");
+    const Clipboard::Write write{number, Clipboard::Target::Gamescope};
+    closed.request(true);
+    wait_for_x([&] { return clipboard->transfers(write)->last_failure == 1; }, "lost requestor");
+    require(!clipboard->transfers(write)->last_complete && !clipboard->served() &&
+                clipboard->readers_since(0)->empty(),
+            "failed transfers cannot confirm Send or streaming");
+    live.request();
+    wait_for_x([&] { return live.notified(); }, "live receiver got a notification");
+    wait_for_x([&] { return clipboard->served() == 1; }, "record a successful reader");
+    const auto result = clipboard->transfers(write);
+    require(result->last_complete == 2 && result->last_failure == 1 && !result->writing,
+            "a later successful transfer cannot erase an earlier failure");
+}
+} // namespace
+
 int main(int argc, char** argv) {
     try {
+        if (argc == 4 && std::string(argv[1]) == "--private-x11") {
+            x_transfers(argv[2], argv[3]);
+            return 0;
+        }
         if (argc == 2 && std::string(argv[1]) == "--inherited-desktop") {
             inherited_desktop();
             return 0;

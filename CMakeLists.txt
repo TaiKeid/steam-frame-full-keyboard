@@ -799,6 +799,13 @@ if(BUILD_TESTING)
             target_include_directories(clipboard-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
             target_link_libraries(clipboard-tests PRIVATE keyboard_core PkgConfig::WAYLAND_SERVER)
             add_test(NAME clipboard COMMAND clipboard-tests)
+            find_program(XVFB_EXECUTABLE Xvfb)
+            if(XVFB_EXECUTABLE AND NOT CMAKE_CROSSCOMPILING)
+                add_test(NAME clipboard-x11 COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/private_x11.py"
+                    "${XVFB_EXECUTABLE}" "$<TARGET_FILE:clipboard-tests>")
+                set_tests_properties(clipboard-x11 PROPERTIES TIMEOUT 30)
+            endif()
         endif()
     endif()
     if(NOT CMAKE_CROSSCOMPILING)
