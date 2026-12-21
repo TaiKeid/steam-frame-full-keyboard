@@ -3851,6 +3851,77 @@ void mixed_send_limit_test() {
             "one Send delivers both phrases once in order");
 }
 
+void japanese_editor_lock_tests() {
+    enum class Action { Commit, Listen, Send };
+    Rect chip{};
+    for (auto action : {Action::Commit, Action::Listen, Action::Send}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")",
+                     "ja-romaji");
+        use_fake_helper(options, directory.path, "full-draft");
+        Sink sink;
+        App app(options, sink);
+        open_editor(app);
+        wait_until(app, [&] { return app.view().dictation->counter == "500/4000"; });
+        app.tick(clock += 6);
+        // Place a multibyte commit one character before Send's first chunk boundary.
+        for (int i = 0; i < 20 && app.view().dictation->cursor; ++i) {
+            press(app, "ArrowLeft");
+            press(app, "Home");
+        }
+        for (int i = 0; i < 30; ++i) {
+            press(app, "ArrowRight");
+        }
+        require(app.view().dictation->cursor == 30, "caret at the intended byte offset");
+        type_text(app, "ka");
+        const auto expected = std::string(30, 'a') + "か" + std::string(470, 'a');
+        sink.busy = action == Action::Send;
+        press(app, action == Action::Commit   ? "Enter"
+                   : action == Action::Listen ? "Dictation"
+                                              : "Dictation-send");
+        const auto view = app.view();
+        require(view.dictation && view.dictation->text == expected && !view.dictation->preedit_end,
+                "the kana committed before the editor changed state");
+        if (action == Action::Commit) {
+            require(view.candidates && !view.candidates->chips.empty(),
+                    "a normal commit offers follow-ups in the editable draft");
+            chip = view.candidates->chips.front().bounds;
+        } else {
+            require(!view.candidates &&
+                        (action == Action::Send ? view.dictation->sending : view.dictation->capturing),
+                    "the locked editor retires the follow-up strip");
+        }
+        const auto x = chip.x + chip.width / 2, y = chip.y + chip.height / 2;
+        app.down(1, x, y, clock);
+        app.up(1, x, y);
+        app.tick(clock += .02);
+        if (action == Action::Commit) {
+            require(editor_text(app).size() > expected.size(), "a follow-up works while editing");
+            continue;
+        }
+        require(editor_text(app) == expected && !app.view().candidates && sink.text.empty(),
+                "a tap at the old chip position cannot edit a locked draft");
+        if (action == Action::Listen) {
+            press(app, "Escape");
+            require(editor_text(app) == expected && !app.view().candidates,
+                    "stopping capture does not revive stale offers");
+            continue;
+        }
+        sink.busy = false;
+        wait_until(app, [&] { return !sink.text.empty(); });
+        press(app, "Escape");
+        const auto rest = editor_text(app);
+        require(sink.text.size() == 1 && sink.text.front() == expected.substr(0, 34) &&
+                    rest == expected.substr(34) && g_utf8_validate(rest.c_str(), -1, nullptr),
+                "interrupting after one piece preserves the exact UTF-8 suffix");
+    }
+}
+
 void held_editor_key_during_reading() {
     for (const bool commit : {false, true}) {
         TemporaryDirectory directory;
@@ -6065,6 +6136,7 @@ int main(int argc, char** argv) {
         hosted_start_during_download_tests();
         hosted_start_modal_tests();
         test_race_tests();
+        japanese_editor_lock_tests();
         held_editor_key_during_reading();
         long_draft_conversion_tests();
         limit_notice_scroll_tests();

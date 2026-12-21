@@ -5642,6 +5642,17 @@ std::optional<Rect> App::candidate_area(const PanelView& v) const {
     return ime_band(v).candidates;
 }
 void App::sync_candidates() {
+    // Committing a Japanese reading for Send or the mic can also produce
+    // punctuation choices. Retire those choices and any held chip when the
+    // editor locks, so unlocking cannot revive an offer for the old draft.
+    if (dictation_open_ && !editor_editable()) {
+        follow_up_.reset();
+        follow_up_context_.reset();
+        follow_ups_.reset();
+        place_candidates({}, -1, false);
+        candidate_sync_.reset();
+        return;
+    }
     std::vector<std::string> owned;
     const std::vector<std::string>* texts = &owned; // The composer's own, where it has them.
     int source = 0, selected = -1;
@@ -5778,6 +5789,10 @@ void App::place_candidates(std::vector<std::string> texts, int selected, bool mo
     dirty |= candidates_.view() != before;
 }
 void App::pick_candidate(int index, std::uint64_t press) {
+    // A release or a replay may arrive after Send captured its byte offsets.
+    if (dictation_open_ && !editor_editable()) {
+        return;
+    }
     stop_shortcut_run("a candidate was picked"); // A commit stops a button's run, as a key does (R324).
     after_digit_ = false;                        // A candidate's text follows the digit (R137).
     try {
@@ -9775,6 +9790,7 @@ bool App::dictation_down(unsigned pointer, const Key& key, double x, double y, d
             // A held key must not edit behind the question or resume on Keep.
             stop_local_repeat(editor_repeat_);
             set_notice_flag(confirm_discard_, true);
+            sync_candidates();
         }
         return true;
     }
@@ -9923,6 +9939,7 @@ void App::dictation_key_up(const Key& key, OutputFocus destination) {
             // Phrases still being spoken or recognized go in first.
             pause_capture();
             send_wait_since_ = -1; // Timed from the next tick.
+            sync_candidates();
         } else {
             start_send();
         }
@@ -9998,6 +10015,9 @@ bool App::start_capture() {
     // that session, its spacing and context included.
     const bool new_session = !dictation_open_ && !direct_active();
     capturing_ = true;
+    if (dictation_open_) {
+        sync_candidates();
+    }
     game_sound_ = false;
     if (new_session) {
         // A new Type as I speak session: its own context and spacing, and
@@ -10732,6 +10752,7 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         bool clipped = false;
         if (editor_.insert_phrase(hint_case(event.text, pending.mapped().turkic), spaced, &clipped)) {
             reveal_ = Reveal{start, editor_.cursor(), start, now, spaced};
+            sync_candidates();
             editor_goal_x_.reset();
             dirty = true;
         }
@@ -11303,6 +11324,7 @@ void App::start_send() {
     editor_.clear_selection();
     status_.clear();
     sending_ = std::move(send);
+    sync_candidates();
     dirty = true;
 }
 
