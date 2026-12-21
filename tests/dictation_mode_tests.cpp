@@ -4798,6 +4798,24 @@ void editor_band_transition_tests() {
             }
             settle(app);
             require(app.view().dictation->scroll == 0, "the notice respects manual scrolling");
+            if (band == Band::Field || band == Band::Dashboard) {
+                const auto bounds = draft.bounds;
+                const double x = bounds.x + 34, y = bounds.y + bounds.height - 20;
+                require(!editor_viewport(draft).contains(x, y), "notice is outside the text viewport");
+                if (reading_back) {
+                    press(app, "ShiftLeft");
+                }
+                app.down(1, x, y, clock);
+                app.up(1, x, y);
+                const auto after = *app.view().dictation;
+                require(after.cursor == original.cursor &&
+                            after.selection_begin == after.selection_end && after.scroll == 0,
+                        "a tap or Shift-click on the notice leaves the text and selection alone");
+                app.down(1, x, y, clock);
+                app.move(1, x, y - 40);
+                app.up(1, x, y - 40);
+                require(app.view().dictation->scroll > 0, "a drag across the notice can still scroll");
+            }
         }
     }
 }

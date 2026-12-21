@@ -3070,13 +3070,17 @@ PangoLayout* editor_layout(const PanelView& view) {
     return layout;
 }
 } // namespace
+Rect editor_viewport(const DictationView& editor) {
+    auto r = editor.bounds;
+    if (editor.candidates || !editor.notice.empty()) {
+        r.height -= dictation_notice_height;
+    }
+    return r;
+}
 Rect editor_text_area(const PanelView& view) {
-    const auto& r = view.dictation->bounds;
-    // The painted band also limits cursor tracking, hit testing and scrolling.
-    const bool covered = view.dictation->candidates || !view.dictation->notice.empty();
-    const double band = covered ? dictation_notice_height : 0;
+    const auto r = editor_viewport(*view.dictation);
     return {r.x + editor_padding_x, r.y + editor_padding_y, r.width - 2 * editor_padding_x,
-            r.height - 2 * editor_padding_y - band};
+            r.height - 2 * editor_padding_y};
 }
 EditorCaret editor_caret(const PanelView& view, std::size_t index) {
     auto* layout = editor_layout(view);
@@ -3837,8 +3841,8 @@ void draw_editor(cairo_t* cr, const PanelView& view) {
     cairo_restore(cr);
     if (height > area.height) {
         // A slim indicator in the well's right margin, as quiet as a hint.
-        const double track = r.height - 2 * radius;
-        const double thumb = std::max(18.0, track * area.height / height);
+        const double track = editor_viewport(editor).height - 2 * radius;
+        const double thumb = std::min(track, std::max(18.0, track * area.height / height));
         const double y = r.y + radius +
                          (track - thumb) * std::clamp(editor.scroll / (height - area.height), 0.0, 1.0);
         rounded(cr, {r.x + r.width - 7, y, 3, thumb}, 1.5);

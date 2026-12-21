@@ -2064,7 +2064,7 @@ class App {
     struct EditorDrag {
         unsigned pointer{};
         double x{}, y{}, scroll{};
-        bool scrolling{};
+        bool on_text{}, scrolling{};
     };
     std::optional<EditorDrag> editor_drag_;
     double editor_scroll_limit() const;

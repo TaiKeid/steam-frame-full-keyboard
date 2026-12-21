@@ -2313,7 +2313,9 @@ bool App::down(unsigned pointer, double x, double y, double now) {
     }
     if (dictation_open_ && !settings_open_ && v.dictation && v.dictation->bounds.contains(x, y)) {
         if (!sending_ && !confirm_discard_ && !editor_drag_) {
-            editor_drag_ = EditorDrag{pointer, x, y, editor_scroll_};
+            // Swiping over a notice can scroll, but a tap cannot edit text behind it.
+            editor_drag_ =
+                EditorDrag{pointer, x, y, editor_scroll_, editor_viewport(*v.dictation).contains(x, y)};
         }
         return false;
     }
@@ -2704,7 +2706,12 @@ bool App::up(unsigned pointer, double x, double y) {
         // A tap places the cursor, unless the editor is locked: listening,
         // sending, asking or showing a phrase. Retire a stale tap if the
         // other hand has since started conversion or queued a selection.
-        if (!drag.scrolling && editor_editable() && !chinese_input_pending()) {
+        if (!drag.scrolling && drag.on_text && editor_editable() && !chinese_input_pending()) {
+            // A notice can also appear between the press and release.
+            const auto current = geometry();
+            if (!current.dictation || !editor_viewport(*current.dictation).contains(drag.x, drag.y)) {
+                return false;
+            }
             if (!commit_composition()) {
                 return false; // Keep the reading anchored where it was typed.
             }

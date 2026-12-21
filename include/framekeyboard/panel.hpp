@@ -737,6 +737,7 @@ struct PanelView {
 struct EditorCaret {
     double x{}, y{}, height{};
 };
+Rect editor_viewport(const DictationView& editor); // Well above any notice or candidate band.
 Rect editor_text_area(const PanelView& view); // Panel coordinates inside the frame.
 EditorCaret editor_caret(const PanelView& view, std::size_t index);
 std::size_t editor_index_at(const PanelView& view, double x, double y);
