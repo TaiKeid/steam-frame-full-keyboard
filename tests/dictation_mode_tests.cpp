@@ -5734,6 +5734,48 @@ void send_continuation_tests() {
     }
 }
 
+void desktop_send_progress_tests() {
+    TemporaryDirectory directory;
+    Options options;
+    options.config_dir = directory.path;
+    options.mode = Mode::Vr;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1")", "ja-romaji");
+    use_fake_helper(options, directory.path, "ime-draft");
+    Sink sink;
+    sink.desktop = true;
+    App app(options, sink);
+    open_editor(app);
+    wait_until(app, [&] { return app.view().dictation->counter == "500/4000"; });
+    app.tick(clock += 6);
+    const auto original = editor_text(app);
+    sink.busy = true;
+    press(app, "Dictation-send");
+    // The desktop enters each four-digit Unicode value in 16 key events,
+    // one per visible panel tick. One healthy 32-character piece needs over 8s.
+    for (int events = 1; events <= 512; ++events) {
+        sink.acknowledged = events / 16;
+        sink.busy = events < 512;
+        app.tick(clock += 1. / 60);
+    }
+    require(app.view().dictation->sending && sink.text == std::vector{original.substr(0, 96)} &&
+                editor_text(app) == original.substr(96),
+            "a healthy Desktop Unicode piece is allowed to finish");
+    // The next piece stalls after less progress than the first made.
+    sink.acknowledged = 0;
+    sink.busy = true;
+    app.tick(clock += .02);
+    sink.acknowledged = 2;
+    app.tick(clock += 4);
+    app.tick(clock += 4);
+    require(app.view().dictation->sending, "the second piece owns a fresh progress timer");
+    app.tick(clock += 1.1);
+    require(!app.view().dictation->sending && editor_text(app) == original.substr(102) &&
+                app.view().dictation->uncertain == 3,
+            "unchanged acknowledgements time out and preserve the exact remaining text");
+}
+
 void interrupted_send_progress_tests() {
     enum class Stop { Escape, Sleep, Hide, Timeout };
     for (auto stop : {Stop::Escape, Stop::Sleep, Stop::Hide, Stop::Timeout}) {
@@ -6339,6 +6381,7 @@ int main(int argc, char** argv) {
         modal_repeat_tests();
         send_tests();
         send_continuation_tests();
+        desktop_send_progress_tests();
         interrupted_send_progress_tests();
         suspend_input_tests();
         reload_tests();

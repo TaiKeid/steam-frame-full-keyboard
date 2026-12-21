@@ -1832,7 +1832,8 @@ class App {
         std::size_t sent{}; // Editor bytes already delivered and erased.
         bool in_flight{};
         std::uint64_t completed{}, failures{}; // The queue's counters before the piece.
-        double since{-1};                      // When the piece was first offered.
+        double since{-1};                      // First offer, then the most recent delivery progress.
+        std::size_t acknowledged{};            // Code points in the current piece only.
         std::size_t total{}, done{};           // Code points, for the counter.
         // A paste: 0 not begun, 1 taking the clipboard, 2 letting Gamescope
         // fetch it, 3 Ctrl+V sent, waiting for the application's request,

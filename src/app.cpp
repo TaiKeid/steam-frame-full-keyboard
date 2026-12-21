@@ -11422,6 +11422,8 @@ bool App::tick_send(double now) {
             }
             return false;
         }
+        s.acknowledged = 0;
+        s.since = now;
         s.in_flight = true;
     }
     // The queue stops a piece itself when another window takes focus.
@@ -11433,14 +11435,16 @@ bool App::tick_send(double now) {
         finish_piece(now);
         return true;
     }
-    // Hiding the panel or losing the target cancels the queue without a
-    // failure; a target that never answers is given up the same way. A
-    // streaming client takes a piece a character at a time, each a paste of
-    // about 60 ms: its limit grows with the piece.
-    const double limit =
-        5 + (output_.stream_focused() ? .25 * static_cast<double>(g_utf8_strlen(piece.text.c_str(), -1))
-                                      : 0);
-    if (!output_.text_pending() || now - s.since > limit) {
+    // Desktop Unicode entry can take more than eight seconds per piece.
+    // Only new acknowledgements extend the wait, never polling a stalled target.
+    if (piece.kind == SendPiece::Kind::Text) {
+        if (const auto progress = output_.pending_text_progress(piece.text);
+            progress && progress->delivered > s.acknowledged) {
+            s.acknowledged = progress->delivered;
+            s.since = now;
+        }
+    }
+    if (!output_.text_pending() || now - s.since > 5) {
         stop_send(true, destination_moved(s.destination));
         return true;
     }
