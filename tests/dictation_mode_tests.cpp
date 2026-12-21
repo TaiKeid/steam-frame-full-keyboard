@@ -2449,8 +2449,8 @@ void paste_tests() {
         require(app.dictation_open() && editor_text(app) == "kept",
                 "a paste nobody takes keeps the text");
     }
-    enum class Readers { PartialFirst, PartialLast, BothComplete, Stalled, Superseded };
-    for (auto scenario : {Readers::PartialFirst, Readers::PartialLast, Readers::BothComplete,
+    enum class Readers { FailedFirst, FailedLast, BothComplete, Stalled, Superseded };
+    for (auto scenario : {Readers::FailedFirst, Readers::FailedLast, Readers::BothComplete,
                           Readers::Stalled, Readers::Superseded}) {
         struct TwoReaders : FakeClipboard {
             Transfers progress;
@@ -2468,6 +2468,7 @@ void paste_tests() {
         open_editor(app);
         type_text(app, "review");
         if (scenario == Readers::BothComplete) {
+            clipboard.progress.failed = 1; // A failed read before Ctrl+V is outside this paste.
             clipboard.progress.writing = true;
         }
         press(app, "Dictation-send");
@@ -2475,11 +2476,11 @@ void paste_tests() {
             app.tick(clock += .05);
             app.tick(clock += .2);
             require(sink.keys.empty(), "a pre-existing clipboard read must finish before Ctrl+V");
-            clipboard.progress = {1, 0, false};
+            clipboard.progress = {1, 1, false};
         }
         wait_until(app, [&] { return clipboard.served() == 1; }); // Ctrl+V reached the private sink.
-        if (scenario == Readers::PartialFirst) {
-            clipboard.progress.partial = 1;
+        if (scenario == Readers::FailedFirst) {
+            ++clipboard.progress.failed;
             app.tick(clock += .01);
             ++clipboard.progress.complete;
         } else {
@@ -2490,12 +2491,12 @@ void paste_tests() {
             require(app.dictation_open() && app.view().dictation->sending,
                     "Send waits for a second reader even after the first transfer succeeded");
             if (scenario == Readers::BothComplete) {
-                clipboard.progress = {3, 0, false};
+                clipboard.progress = {3, 1, false};
                 settle(app);
                 require(!app.dictation_open(), "two complete transfers finish normally");
                 continue;
             }
-            if (scenario == Readers::PartialLast) {
+            if (scenario == Readers::FailedLast) {
                 clipboard.progress = {1, 1, false};
             } else if (scenario == Readers::Superseded) {
                 clipboard.write("new offer");

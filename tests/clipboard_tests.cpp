@@ -256,9 +256,9 @@ template <typename P> void nested_desktop() {
     require(server.pump_until([&] { return clipboard->transfers(third)->writing; }),
             "a second reader still owns an active transfer");
     const auto pending = clipboard->transfers(third);
-    require(pending->complete == 1 && pending->partial == 0 && pending->writing,
+    require(pending->complete == 1 && pending->failed == 0 && pending->writing,
             "a complete transfer does not hide a stalled reader");
-    require(server.pump_until([&] { return clipboard->transfers(third)->partial == 1; }),
+    require(server.pump_until([&] { return clipboard->transfers(third)->failed == 1; }),
             "a stalled reader times out after a partial write");
     close(stalled);
     require(clipboard->served() == 3 && !clipboard->transfers(third)->writing,
@@ -266,15 +266,30 @@ template <typename P> void nested_desktop() {
     require(paste<P>(server) == draft && clipboard->served() == 4,
             "a reader that drains the pipe gets the complete multibyte draft after a timeout");
     const auto finished = clipboard->transfers(third);
-    require(finished->complete == 2 && finished->partial == 1 && !finished->writing,
+    require(finished->complete == 2 && finished->failed == 1 && !finished->writing,
             "a later success cannot mask an earlier partial transfer");
 
     const auto fourth = clipboard->write(draft);
     require(server.pump_until([&] { return clipboard->desktop_result(fourth).value_or(false); }),
             "the same text can be offered again");
     const auto fresh = clipboard->transfers(fourth);
-    require(fresh && !fresh->complete && !fresh->partial && !fresh->writing,
+    require(fresh && !fresh->complete && !fresh->failed && !fresh->writing,
             "each write has independent reader state");
+    const auto closed_reader = [&](std::uint64_t failures) {
+        int fds[2];
+        require(pipe(fds) == 0, "create a pipe for a cancelled reader");
+        close(fds[0]);
+        P::send_send(server.selection, "text/plain;charset=utf-8", fds[1]);
+        close(fds[1]);
+        require(server.pump_until([&] { return clipboard->transfers(fourth)->failed == failures; }),
+                "losing the reader before the first byte is a failed transfer");
+    };
+    closed_reader(1);
+    require(paste<P>(server) == draft, "a separate manager can take the whole offer");
+    closed_reader(2);
+    const auto mixed = clipboard->transfers(fourth);
+    require(mixed->complete == 1 && mixed->failed == 2 && !mixed->writing && clipboard->served() == 5,
+            "zero-byte failures remain visible on either side of a complete transfer");
     const int blocked = request_paste<P>(server);
     char first_byte;
     require(read(blocked, &first_byte, 1) == 1, "a blocking pipe has started to fill");

@@ -11472,7 +11472,7 @@ bool App::tick_paste(double now) {
         // A clipboard manager may finish before the application. Wait for
         // all observed transfers of this offer, with one deadline from Ctrl+V.
         const auto readers = clipboard()->transfers(s.paste_write);
-        if (!readers || readers->partial != s.paste_readers.partial) {
+        if (!readers || readers->failed != s.paste_readers.failed) {
             stop_send(true);
             return true;
         }

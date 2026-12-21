@@ -221,8 +221,10 @@ void serve_text(Nested& nested, int fd) {
         if (written == offer.text.size()) {
             ++offer.transfers.complete;
             ++*nested.served;
-        } else if (written) {
-            ++offer.transfers.partial;
+        } else {
+            // A closed reader may be the target even if another client
+            // already accepted the entire offer.
+            ++offer.transfers.failed;
         }
         offer.transfers.writing = false;
     }

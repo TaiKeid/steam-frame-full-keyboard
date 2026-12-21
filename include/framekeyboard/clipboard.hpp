@@ -28,7 +28,7 @@ class Clipboard {
     // Snapshot for a single clipboard write, empty if superseded. A second
     // reader can still be receiving data after the first has finished.
     struct Transfers {
-        std::uint64_t complete{}, partial{};
+        std::uint64_t complete{}, failed{}; // failures include short and zero-byte writes
         bool writing{};
     };
     virtual std::optional<Transfers> transfers(std::uint64_t) const { return Transfers{served()}; }
