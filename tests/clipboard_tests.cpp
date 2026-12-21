@@ -632,6 +632,54 @@ void x_transfers(const std::filesystem::path& runtime, const char* display) {
     require(result->last_complete == 2 && result->last_failure == 1 && !result->writing,
             "a later successful transfer cannot erase an earlier failure");
 }
+template <typename P>
+void early_x_request(const std::filesystem::path& runtime, const char* display, bool delay) {
+    Compositor desktop;
+    const auto nested = runtime / "nested_plasma";
+    start_desktop<P>(desktop, nested);
+    XReceiver manager(display), target(display);
+    auto clipboard = make_clipboard(runtime / "x11", runtime);
+    const auto number = clipboard->write("fixture");
+    const Clipboard::Write x{number, Clipboard::Target::Gamescope};
+    const Clipboard::Write wayland{number, Clipboard::Target::Desktop};
+    require(desktop.pump_until([&] { return clipboard->gamescope_result(number).value_or(false); }),
+            "own the private X selection");
+    int pipe_fds[2]{};
+    std::vector<char> fill;
+    if (delay) {
+        require(pipe2(pipe_fds, O_NONBLOCK) == 0, "create a slow unrelated reader");
+        const int size = fcntl(pipe_fds[1], F_GETPIPE_SZ);
+        require(size > 0, "capacity of the slow reader");
+        fill.resize(static_cast<std::size_t>(size));
+        require(write(pipe_fds[1], fill.data(), fill.size()) == size, "fill the reader pipe");
+        P::send_send(desktop.selection, "text/plain;charset=utf-8", pipe_fds[1]);
+        close(pipe_fds[1]);
+        require(desktop.pump_until([&] { return clipboard->transfers(wayland)->writing; }),
+                "the Wayland reader holds the worker");
+    }
+    manager.request();
+    manager.sync(); // Its SelectionRequest precedes the shortcut, even if not dispatched yet.
+    const auto mark = clipboard->paste_boundary(x);
+    require(mark.has_value(), "the paste trigger need not wait for the worker");
+    if (delay) {
+        require(clipboard->transfers(wayland)->writing, "the marker leaves the unrelated reader alone");
+        require(read(pipe_fds[0], fill.data(), fill.size()) == static_cast<ssize_t>(fill.size()),
+                "release the worker");
+        wait_for_x([&] { return clipboard->transfers(wayland)->last_complete == 1; },
+                   "the Wayland reader finished");
+        close(pipe_fds[0]);
+    }
+    wait_for_x([&] { return manager.notified(); }, "the early reader still receives its reply");
+    wait_for_x([&] { return clipboard->transfers(x)->last_complete == 1; }, "early read completed");
+    require(!clipboard->transfers(x)->completed_after(*mark), "the early X read is excluded");
+    target.request();
+    wait_for_x([&] { return target.notified(); }, "the target receives its reply");
+    wait_for_x([&] { return clipboard->transfers(x)->completed_after(*mark); },
+               "the later request confirms delivery");
+    clipboard.reset();
+    std::filesystem::remove_all(nested);
+}
+
 void two_x_displays(const std::filesystem::path& runtime, const char* first, const char* second) {
     XReceiver other(first), target(second);
     target.focus();
@@ -679,6 +727,9 @@ int main(int argc, char** argv) {
         }
         if (argc == 4 && std::string(argv[1]) == "--private-x11") {
             x_transfers(argv[2], argv[3]);
+            early_x_request<Ext>(argv[2], argv[3], false);
+            early_x_request<Ext>(argv[2], argv[3], true);
+            early_x_request<Wlr>(argv[2], argv[3], true);
             return 0;
         }
         if (argc == 2 && std::string(argv[1]) == "--inherited-desktop") {

@@ -57,6 +57,8 @@ xcb_atom_t intern(xcb_connection_t* connection, const char* name) {
     return atom;
 }
 
+using XEvent = std::unique_ptr<xcb_generic_event_t, decltype(&std::free)>;
+
 // The worker serves requests serially. Each selection retains the exact
 // offer it published, including when only the X clipboard is replaced.
 struct Offer {
@@ -65,6 +67,12 @@ struct Offer {
     const std::uint32_t desktop_pid;
     std::mutex mutex;
     Clipboard::Transfers desktop_reads, gamescope_reads;
+    // Borrowed from the destination display while this write is current.
+    // Only the worker answers requests. At the trigger, the input thread
+    // can reserve events already waiting on this one connection for it.
+    xcb_connection_t* x_connection{};
+    std::uint32_t x_sequence{};
+    std::vector<XEvent> early_x;
     // Borrowed until the source is cancelled, replaced or disconnected.
     // The mutex protects these handles and the transition from socket read
     // to event dispatch. No pipe writes or waits run under it.
@@ -359,10 +367,11 @@ class XClipboard final : public Clipboard {
   public:
     XClipboard(std::filesystem::path x11_sockets, std::filesystem::path runtime)
         : x11_sockets_(std::move(x11_sockets)), runtime_(std::move(runtime)),
-          wake_(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) {}
+          wake_(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)),
+          events_(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) {}
     ~XClipboard() override {
         running_ = false;
-        signal();
+        signal(wake_);
         if (thread_.joinable()) {
             thread_.join();
         }
@@ -372,6 +381,9 @@ class XClipboard final : public Clipboard {
         }
         if (wake_ >= 0) {
             close(wake_);
+        }
+        if (events_ >= 0) {
+            close(events_);
         }
     }
     std::uint64_t write(const std::string& text) override { return write(text, false, 0); }
@@ -394,7 +406,7 @@ class XClipboard final : public Clipboard {
         if (wake_ < 0) {
             done_ = number; // Neither destination acquired the offer.
         }
-        signal();
+        signal(wake_);
         return number;
     }
     std::optional<bool> result(std::uint64_t number) const override {
@@ -426,15 +438,15 @@ class XClipboard final : public Clipboard {
         return result;
     }
     std::optional<std::uint64_t> paste_boundary(Write write) override {
-        if (write.target != Target::Desktop) {
-            return Clipboard::paste_boundary(write);
-        }
         std::lock_guard lock(mutex_);
         if (!offer_ || requested_ != write.number || done_ != write.number) {
             return {};
         }
         auto& offer = *offer_;
         std::lock_guard status(offer.mutex);
+        if (write.target == Target::Gamescope) {
+            return x_boundary(offer);
+        }
         if (!offer.display || !offer.desktop || offer.marker) {
             return {};
         }
@@ -477,6 +489,39 @@ class XClipboard final : public Clipboard {
     }
 
   private:
+    // Snapshot the X event queue, including events XCB already buffered
+    // while waiting for a reply. Never flush or wait for X on the UI thread.
+    // If it takes more than a bounded batch, withhold the shortcut.
+    std::optional<std::uint64_t> x_boundary(Offer& offer) {
+        if (!offer.gamescope || !offer.x_connection || events_ < 0 || !offer.early_x.empty()) {
+            return {};
+        }
+        constexpr std::size_t limit = 64;
+        while (offer.early_x.size() < limit) {
+            XEvent event(xcb_poll_for_event(offer.x_connection), std::free);
+            if (!event) {
+                break;
+            }
+            if ((event->response_type & 0x7f) == XCB_SELECTION_CLEAR &&
+                static_cast<std::int32_t>(event->full_sequence - offer.x_sequence) >= 0) {
+                offer.gamescope = false;
+            }
+            offer.early_x.push_back(std::move(event));
+        }
+        std::reverse(offer.early_x.begin(), offer.early_x.end());
+        // Polling for events can also move a pending X reply from the socket
+        // into XCB's buffer. Wake that waiter even if no event was returned.
+        // A separate fd leaves stalled Wayland writes alone.
+        if (!offer.early_x.empty() || offer.gamescope_reads.writing) {
+            signal(events_);
+        }
+        if (!offer.gamescope || offer.early_x.size() == limit ||
+            xcb_connection_has_error(offer.x_connection)) {
+            return {};
+        }
+        return offer.gamescope_reads.started();
+    }
+
     enum class Destination { Any, Desktop, Gamescope };
     std::optional<bool> owns(std::uint64_t number, Destination destination,
                              std::optional<std::uint32_t> pid = {}) const {
@@ -493,10 +538,10 @@ class XClipboard final : public Clipboard {
         return (destination != Destination::Gamescope && offer_->desktop) ||
                (destination != Destination::Desktop && offer_->gamescope);
     }
-    void signal() {
-        if (wake_ >= 0) {
-            const std::uint64_t one = 1;
-            [[maybe_unused]] const auto written = ::write(wake_, &one, sizeof one);
+    static void signal(int fd) {
+        if (fd >= 0) {
+            while (eventfd_write(fd, 1) < 0 && errno == EINTR) {
+            }
         }
     }
     void connect() {
@@ -752,6 +797,8 @@ class XClipboard final : public Clipboard {
             auto* reply = xcb_get_selection_owner_reply(display.connection, cookie, nullptr);
             display.acquired = reply && reply->owner == display.window;
             if (display.acquired && display.destination) {
+                offer->x_connection = display.connection;
+                offer->x_sequence = display.selection_sequence;
                 offer->gamescope = true;
             }
             std::free(reply);
@@ -759,7 +806,8 @@ class XClipboard final : public Clipboard {
     }
     // A checked void request needs a later reply to prove success. Wait on
     // the worker with a deadline and a wake-up for shutdown or replacement.
-    bool accepted(xcb_connection_t* connection, xcb_void_cookie_t request) {
+    bool accepted(const Display& display, xcb_void_cookie_t request) {
+        auto* connection = display.connection;
         const auto fence = xcb_get_input_focus(connection);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
         if (xcb_flush(connection) > 0) {
@@ -784,12 +832,22 @@ class XClipboard final : public Clipboard {
                 if (left <= 0) {
                     break;
                 }
-                pollfd fds[]{{xcb_get_file_descriptor(connection), POLLIN, 0}, {wake_, POLLIN, 0}};
-                const auto ready = poll(fds, 2, static_cast<int>(left));
+                pollfd fds[]{{xcb_get_file_descriptor(connection), POLLIN, 0},
+                             {wake_, POLLIN, 0},
+                             {display.destination ? events_ : -1, POLLIN, 0}};
+                const auto ready = poll(fds, 3, static_cast<int>(left));
                 if (ready < 0 && errno == EINTR) {
                     continue;
                 }
-                if (ready <= 0 || fds[1].revents || !(fds[0].revents & POLLIN)) {
+                if (ready <= 0 || fds[1].revents) {
+                    break;
+                }
+                if (fds[2].revents & POLLIN) {
+                    eventfd_t count;
+                    eventfd_read(events_, &count);
+                    continue; // Recheck XCB's reply buffer before sleeping again.
+                }
+                if (!(fds[0].revents & POLLIN)) {
                     break;
                 }
             }
@@ -808,14 +866,10 @@ class XClipboard final : public Clipboard {
             xcb_change_property(connection, XCB_PROP_MODE_REPLACE, request.requestor, property,
                                 display.atom, 32, 3, offered);
         } else if (text) {
-            if (display.destination) {
-                std::lock_guard lock(offer.mutex);
-                offer.gamescope_reads.writing = true;
-            }
             const auto change = xcb_change_property_checked(
                 connection, XCB_PROP_MODE_REPLACE, request.requestor, property, display.utf8, 8,
                 static_cast<std::uint32_t>(offer.text.size()), offer.text.data());
-            if (!accepted(connection, change)) {
+            if (!accepted(display, change)) {
                 property = XCB_ATOM_NONE;
             }
         } else {
@@ -839,9 +893,8 @@ class XClipboard final : public Clipboard {
             return;
         }
         // A window can disappear between the property change and SelectionNotify.
-        const bool delivered =
-            accepted(connection, xcb_send_event_checked(connection, 0, request.requestor,
-                                                        XCB_EVENT_MASK_NO_EVENT, event));
+        const bool delivered = accepted(display, xcb_send_event_checked(connection, 0, request.requestor,
+                                                                        XCB_EVENT_MASK_NO_EVENT, event));
         {
             std::lock_guard lock(offer.mutex);
             offer.gamescope_reads.finish(delivered);
@@ -854,6 +907,52 @@ class XClipboard final : public Clipboard {
             if (readers_.size() > 64) {
                 readers_.pop_front();
             }
+        }
+    }
+    void dispatch_x(Display& display, Offer& offer) {
+        while (running_) {
+            xcb_selection_request_event_t request{};
+            {
+                // Dequeue and register each writer as one operation with respect
+                // to the trigger, without locking during the server round trips.
+                std::lock_guard lock(offer.mutex);
+                const bool early = display.destination && !offer.early_x.empty();
+                XEvent event(nullptr, std::free);
+                if (early) {
+                    event = std::move(offer.early_x.back());
+                    offer.early_x.pop_back();
+                } else {
+                    event.reset(xcb_poll_for_event(display.connection));
+                }
+                if (!event) {
+                    break;
+                }
+                // A new selection can overtake a clear or request in XCB's queue.
+                if (!display.acquired ||
+                    static_cast<std::int32_t>(event->full_sequence - display.selection_sequence) < 0) {
+                    continue;
+                }
+                const auto type = event->response_type & 0x7f;
+                if (type == XCB_SELECTION_CLEAR) {
+                    display.acquired = false;
+                    if (display.destination) {
+                        offer.gamescope = false;
+                    }
+                }
+                if (type != XCB_SELECTION_REQUEST) {
+                    continue;
+                }
+                request = *reinterpret_cast<xcb_selection_request_event_t*>(event.get());
+                if (display.destination &&
+                    (request.target == display.utf8 || request.target == display.text)) {
+                    auto& reads = offer.gamescope_reads;
+                    reads.writing = true;
+                    if (early) {
+                        reads.excluded = reads.started();
+                    }
+                }
+            }
+            answer(display, request, offer);
         }
     }
     void run() {
@@ -872,7 +971,12 @@ class XClipboard final : public Clipboard {
                 wl_display_flush(nested->display);
                 fds.push_back({wl_display_get_fd(nested->display), POLLIN, 0});
             }
+            fds.push_back({events_, POLLIN, 0});
             poll(fds.data(), fds.size(), -1);
+            if (fds.back().revents) {
+                std::uint64_t count;
+                [[maybe_unused]] const auto drained = ::read(events_, &count, sizeof count);
+            }
             for (std::size_t i = 0; i < nested_.size(); ++i) {
                 if (fds[1 + displays_.size() + i].revents) {
                     nested_[i]->dispatch();
@@ -896,23 +1000,7 @@ class XClipboard final : public Clipboard {
                 handled = requested;
             }
             for (auto& display : displays_) {
-                while (auto* event = xcb_poll_for_event(display.connection)) {
-                    // XCB can queue an old clear or read while we wait for the new
-                    // ownership reply. Compare serials modulo 2^32 before using it.
-                    const bool current = static_cast<std::int32_t>(event->full_sequence -
-                                                                   display.selection_sequence) >= 0;
-                    const auto type = event->response_type & 0x7f;
-                    if (current && display.acquired && type == XCB_SELECTION_CLEAR) {
-                        display.acquired = false;
-                        if (display.destination) {
-                            offer->gamescope = false;
-                        }
-                    } else if (current && display.acquired && type == XCB_SELECTION_REQUEST) {
-                        answer(display, *reinterpret_cast<xcb_selection_request_event_t*>(event),
-                               *offer);
-                    }
-                    std::free(event);
-                }
+                dispatch_x(display, *offer);
             }
             // A display that went away is dropped and found again on the next write.
             std::erase_if(nested_, [](const auto& nested) { return nested->broken(); });
@@ -920,8 +1008,10 @@ class XClipboard final : public Clipboard {
                 if (!xcb_connection_has_error(display.connection)) {
                     return false;
                 }
-                if (display.acquired && display.destination) {
+                if (display.destination) {
+                    std::lock_guard lock(offer->mutex);
                     offer->gamescope = false;
+                    offer->x_connection = nullptr;
                 }
                 xcb_disconnect(display.connection);
                 return true;
@@ -929,7 +1019,7 @@ class XClipboard final : public Clipboard {
         }
     }
     std::filesystem::path x11_sockets_, runtime_;
-    int wake_;
+    int wake_, events_;
     std::thread thread_;
     mutable std::mutex mutex_;
     std::shared_ptr<Offer> offer_;

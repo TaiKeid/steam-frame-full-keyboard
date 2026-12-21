@@ -52,7 +52,7 @@ class Clipboard {
         // a later paste, even if it only finishes after the shortcut.
         std::uint64_t last_complete{}, last_failure{};
         bool writing{};
-        // Requests already on the Wayland connection when Paste was pressed
+        // Requests already on the display connection when Paste was pressed
         // may reach their callbacks after the trigger snapshot.
         std::uint64_t excluded{};
         bool completed_after(std::uint64_t mark) const {
