@@ -569,6 +569,7 @@ class App {
     std::string hint_case(std::string text, bool turkic) const;
     void host_event(const std::string& name, JsonPtr fields, bool telemetry = false);
     void host_download_finished(const char* outcome);
+    void host_test_finished();
     // Reports what a change of settings changed, with its source.
     void host_settings_changed(const Settings& before, const char* source);
     void route_desktop_text();
@@ -599,8 +600,6 @@ class App {
         std::string theme_json;     // as the shell sent it
         std::string theme_before;   // the installed theme it replaced
         std::string sink_client;    // shown while the sink is on
-        bool test_by_shell{};       // the Test in flight was the shell's
-        std::string test_reported;
         double level_at{};
         std::vector<HostEvent> events;
         // Protocol requests whose settings writes are not yet reported. A
@@ -1404,13 +1403,16 @@ class App {
     void themes_reloaded();
     void load_visible_pictures();
     void address_key(const std::string& key);
-    // The Dictation card's connection line, as its key (setting.dictation-test.*,
-    // which the shell protocol also maps): empty until Test runs.
-    std::string dictation_test_;
-    // The address the Test in flight checks: one at a time, and its answer
-    // labels and remembers only that address.
-    std::optional<std::string> testing_server_;
-    void test_dictation_server();
+    // Keep the last Test with its destination, even if Back, Reload or the
+    // shell changes which server the card displays before the reply arrives.
+    struct ServerTest {
+        std::string address;
+        bool by_shell{};
+        std::string result; // setting.dictation-test.* once complete
+        bool pending() const { return !address.empty() && result.empty(); }
+    } server_test_;
+    void test_dictation_server(bool by_shell = false);
+    void finish_server_test(const char* result);
     bool native_fallback_{};
     bool replacement_available_{};
     UiText replacement_unavailable_reason_;
@@ -1797,7 +1799,6 @@ class App {
     };
     bool dictation_available(bool keep_editor = false) const;
     bool editor_editable() const;
-    std::string test_address() const;
     // `run_end`: with cancel_delivery, why a shortcut bar run ends (stop_shortcut_run).
     void end_input(bool discard_composition, bool cancel_delivery, const char* run_end = "");
     // Types what a pointer other than `keep` holds that types on release: a
@@ -2037,8 +2038,7 @@ class App {
     double fallback_until_{};
     void set_fallback_until(double deadline);
     void invalidate_dictation_route();
-    // Where speech is recognized now: the headset, the user's computer, a
-    // hosted provider, or none without dictation.
+    // Where speech is recognized now: headset, server or none.
     Icon recognition_place() const;
     bool capturing_{};
     bool game_sound_{}; // This capture records around filters a play session runs.

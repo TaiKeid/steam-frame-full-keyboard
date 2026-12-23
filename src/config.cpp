@@ -14,6 +14,7 @@
 #include <memory>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <unistd.h>
 
 namespace framekeyboard {
@@ -680,9 +681,14 @@ bool valid_haptic_volume(int volume) {
 bool valid_key_flick_distance(double distance) {
     return distance == .5 || distance == 1 || distance == 1.5 || distance == 2;
 }
-bool valid_dictation_server(const std::string& server) {
-    // The helper's own check (dictation_helper.py, Target) is the authority;
-    // this one only keeps a typo from reaching it.
+namespace {
+std::string_view server_without_scheme(std::string_view address) {
+    if (address.starts_with("https://")) {
+        return address.substr(8);
+    }
+    return address.starts_with("http://") ? address.substr(7) : address;
+}
+bool valid_server_authority(const std::string& server) {
     std::string host = server, port;
     if (server.starts_with('[')) {
         const auto close = server.find(']');
@@ -695,9 +701,19 @@ bool valid_dictation_server(const std::string& server) {
             return false;
         }
         port = rest.empty() ? "" : rest.substr(1);
-        if (host.empty() || !std::all_of(host.begin(), host.end(), [](char c) {
-                return g_ascii_isxdigit(c) || c == ':' || c == '.';
-            })) {
+        // The zone selects a local interface. Check its syntax independently
+        // of GLib's version and which interfaces are up while loading settings.
+        if (const auto percent = host.find('%'); percent != std::string::npos) {
+            const auto zone = host.substr(percent + 1);
+            if (zone.empty() || zone.size() > 15 || zone == "." || zone == ".." ||
+                !std::all_of(zone.begin(), zone.end(), [](char c) {
+                    return g_ascii_isalnum(c) || c == '_' || c == '-' || c == '.';
+                })) {
+                return false;
+            }
+            host.resize(percent);
+        }
+        if (host.find(':') == std::string::npos || !g_hostname_is_ip_address(host.c_str())) {
             return false;
         }
     } else {
@@ -723,10 +739,30 @@ bool valid_dictation_server(const std::string& server) {
     }
     return true;
 }
+} // namespace
+bool valid_dictation_server(const std::string& address) {
+    // Match the helper's server syntax. A path is allowed, but credentials,
+    // query strings and fragments must not end up in the recent server list.
+    if (address.size() > 256) {
+        return false;
+    }
+    const auto endpoint = server_without_scheme(address);
+    const auto slash = endpoint.find('/');
+    if (slash != std::string_view::npos) {
+        const auto path = endpoint.substr(slash);
+        if (!std::all_of(path.begin(), path.end(), [](char c) {
+                return g_ascii_isalnum(c) || c == '/' || c == '-' || c == '.' || c == '_' || c == '~';
+            })) {
+            return false;
+        }
+    }
+    return valid_server_authority(std::string(endpoint.substr(0, slash)));
+}
 bool local_dictation_server(const std::string& server) {
-    std::string host = server;
+    const auto rest = server_without_scheme(server);
+    std::string host(rest.substr(0, rest.find('/')));
     if (host.starts_with('[')) {
-        host = host.substr(1, host.find(']') - 1);
+        host = host.substr(1, host.find_first_of("%]") - 1);
     } else if (const auto colon = host.find(':'); colon != std::string::npos) {
         host = host.substr(0, colon);
     }
@@ -755,17 +791,15 @@ bool local_dictation_server(const std::string& server) {
     }
     return false;
 }
-bool valid_dictation_url(const std::string& url) {
-    const bool https = url.starts_with("https://");
-    if (!https && !url.starts_with("http://")) {
-        return false;
-    }
-    const auto rest = url.substr(https ? 8 : 7);
-    const auto host = rest.substr(0, rest.find('/'));
-    return !host.empty() && host.find('@') == std::string::npos &&
-           url.find_first_of("?# ") == std::string::npos &&
-           std::all_of(url.begin(), url.end(), [](unsigned char c) { return c > 32 && c < 127; });
+namespace {
+// An older profile could override a dormant server with a different URL.
+// Require an explicit server choice before sending any speech in that case.
+bool has_retired_destination(json_object* document) {
+    json_object* value = nullptr;
+    return json_object_object_get_ex(document, "dictation_url", &value) &&
+           (!json_object_is_type(value, json_type_string) || json_object_get_string_len(value) != 0);
 }
+} // namespace
 Settings load_settings(const fs::path& user_dir, std::vector<std::string>& errors,
                        std::vector<std::string>* field_errors) {
     auto& field_problems = field_errors ? *field_errors : errors;
@@ -846,11 +880,7 @@ Settings load_settings(const fs::path& user_dir, std::vector<std::string>& error
         const bool server_valid = optional_text(
             "dictation_server", settings.dictation_server,
             [](const auto& value) { return value.empty() || valid_dictation_server(value); },
-            "must be host or host:port; the server is unset");
-        const bool url_valid = optional_text(
-            "dictation_url", settings.dictation_url,
-            [](const auto& value) { return value.empty() || valid_dictation_url(value); },
-            "must be an http or https URL; the URL is unset");
+            "expected a host, IP address or HTTP(S) server URL");
         optional_field("dictation_model", [&] {
             settings.dictation_model = text(document.get(), "dictation_model", "", true);
         });
@@ -861,10 +891,10 @@ Settings load_settings(const fs::path& user_dir, std::vector<std::string>& error
             settings.dictation_server_by_shell =
                 text(document.get(), "dictation_server_source", "user", true) == "shell";
         });
-        // A bad endpoint only disables server recognition when neither endpoint
-        // remains usable. Device recognition does not depend on either address.
-        if ((!server_valid || !url_valid) && settings.dictation == "server" &&
-            settings.dictation_server.empty() && settings.dictation_url.empty()) {
+        if (has_retired_destination(document.get())) {
+            settings.dictation_server.clear();
+            settings.dictation_server_by_shell = false;
+        } else if (!server_valid && settings.dictation == "server") {
             settings.dictation = "off";
         }
         try {
@@ -1123,16 +1153,20 @@ void write_settings(const fs::path& user_dir, const Selection& s, const Settings
                                json_object_new_boolean(settings->dictation_fallback));
         json_object_object_add(document.get(), "dictation_device_model",
                                json_object_new_string(settings->dictation_device_model.c_str()));
-        // dictation_url and dictation_model are kept as they are in the file.
         json_object_object_add(document.get(), "dictation",
                                json_object_new_string(settings->dictation.c_str()));
-        json_object_object_add(document.get(), "dictation_server",
-                               json_object_new_string(settings->dictation_server.c_str()));
-        if (settings->dictation_server_by_shell) {
-            json_object_object_add(document.get(), "dictation_server_source",
-                                   json_object_new_string("shell"));
-        } else {
-            json_object_object_del(document.get(), "dictation_server_source");
+        // Preserve the old profile on unrelated saves. A server chosen in
+        // Settings or by a shell supersedes the retired override atomically.
+        if (!settings->dictation_server.empty() || !has_retired_destination(document.get())) {
+            json_object_object_del(document.get(), "dictation_url");
+            json_object_object_add(document.get(), "dictation_server",
+                                   json_object_new_string(settings->dictation_server.c_str()));
+            if (settings->dictation_server_by_shell) {
+                json_object_object_add(document.get(), "dictation_server_source",
+                                       json_object_new_string("shell"));
+            } else {
+                json_object_object_del(document.get(), "dictation_server_source");
+            }
         }
         auto* recent = json_object_new_array();
         for (const auto& server : settings->dictation_recent_servers) {

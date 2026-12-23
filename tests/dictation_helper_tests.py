@@ -5,6 +5,7 @@ No microphone, network or real speech server is used; servers listen on
 """
 import collections
 import contextlib
+import gzip
 import hashlib
 import http.server
 import importlib.util
@@ -145,26 +146,41 @@ class Cleanup(unittest.TestCase):
 class Targets(unittest.TestCase):
     def test_server_and_url_forms(self):
         own = d.Target(server="192.168.1.20")
-        self.assertEqual((own.https, own.host, own.port), (False, "192.168.1.20", 8031))
+        self.assertEqual((own.https, own.host, own.port), (None, "192.168.1.20", 8031))
         self.assertEqual(own.paths, ["/v1/audio/transcriptions", "/inference"])
         self.assertEqual(d.Target(server="[fd00::1]:9000").host, "fd00::1")
-        hosted = d.Target(url="https://api.example.com/openai/v1/", model="m")
-        self.assertEqual((hosted.https, hosted.port, hosted.paths), (True, 443, ["/openai/v1/audio/transcriptions"]))
-        for bad in [dict(), dict(server="a b"), dict(server="host:99999"), dict(url="ftp://x/v1"),
-                    dict(url="https://user:pw@x/v1"), dict(url="https://x/v1?k=1"),
-                    dict(server="a", url="https://x"), dict(server="a", language="EN")]:
+        for address, scheme, host, port, paths in [
+                ("https://voice.local", True, "voice.local", 443, own.paths),
+                ("http://desk/", False, "desk", 80, own.paths),
+                ("desk:8031/inference", None, "desk", 8031, ["/inference"]),
+                ("https://[fd00::1]:9000/openai/v1/", True, "fd00::1", 9000,
+                 ["/openai/v1/audio/transcriptions"]),
+                ("http://desk:8080/speech/run", False, "desk", 8080, ["/speech/run"])]:
+            with self.subTest(address=address):
+                target = d.Target(server=address)
+                self.assertEqual((target.https, target.host, target.port, target.paths),
+                                 (scheme, host, port, paths))
+        for bad in ("http://", "https:///path", "ftp://desk", "desk:0", "https://desk:65536",
+                    "http://user:pw@host", "desk/q?key=x", "host/#x", "a" * 257):
+            with self.subTest(address=bad), self.assertRaises(d.Failure):
+                d.Target(server=bad)
+        for bad in [dict(), dict(server="a b"), dict(server="host:99999"), dict(server="a", language="EN")]:
             with self.subTest(bad=bad), self.assertRaises(d.Failure):
                 d.Target(**bad)
 
-    def test_key_file_must_be_private(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "dictation-key"
-            path.write_text("sk-test-123\n")
-            path.chmod(0o600)
-            self.assertEqual(d.read_key(str(path)), "sk-test-123")
-            path.chmod(0o644)
-            self.assertIsNone(d.read_key(str(path)))
-            self.assertIsNone(d.read_key(str(Path(directory) / "missing")))
+    def test_scoped_ipv6_addresses(self):
+        for host in ("fe80::1%wlan0", "fe80::1%WiFi.2", "fe80::1%2", "::1"):
+            for target in (d.Target(server=f"[{host}]:8031/v1"), d.Target(server=f"https://[{host}]:8031/v1")):
+                self.assertEqual((target.host, target.port), (host, 8031))
+        for host in ("fe80::1%", "fe80::1%a%b", "fe80::1%..", "fe80::1%a b",
+                     "fe80::1%abcdefghijklmnop", "fe80::1%a@b", "abc%lo", "fe80:::1%lo"):
+            for arg in (dict(server=f"[{host}]"), dict(server=f"https://[{host}]")):
+                with self.subTest(arg=arg), self.assertRaises(d.Failure):
+                    d.Target(**arg)
+        first = d.Target(server="[fe80::1%WiFi]")
+        other = d.Target(server="[fe80::1%wifi]")
+        other.share_retry(first)
+        self.assertIsNot(other.retry, first.retry)
 
 
 class CaptureBoundaries(unittest.TestCase):
@@ -224,7 +240,7 @@ class CaptureBoundaries(unittest.TestCase):
                 for final in (False, True):
                     if final:
                         h.set_capture(False)
-                    target, _, pcm, _, _, is_final = self.next_job()
+                    target, pcm, _, _, is_final = self.next_job()
                     self.assertEqual(target.host, "new")
                     self.assertEqual(is_final, final)
                     self.assertTrue(pcm == expected, "only new capture samples reach the worker")
@@ -280,7 +296,7 @@ class CaptureBoundaries(unittest.TestCase):
             h.set_capture(False)
             self.finish_job()
             server.assert_called_once()
-            self.assertTrue(server.call_args.args[2] == fresh)
+            self.assertTrue(server.call_args.args[1] == fresh)
 
     def test_no_live_or_final_upload_when_backoff_overlaps_an_active_phrase(self):
         h = self.helper
@@ -325,7 +341,7 @@ class CaptureBoundaries(unittest.TestCase):
             h.set_capture(False)
             self.finish_job()
             self.assertEqual(server.call_count, 2)
-            self.assertTrue(all(c.args[2] == fresh for c in server.call_args_list))
+            self.assertTrue(all(c.args[1] == fresh for c in server.call_args_list))
 
     def test_recorder_backlog_on_expiry_is_drained_locally(self):
         h = self.helper
@@ -365,9 +381,9 @@ class Ownership(unittest.TestCase):
                 expected = "timeout" if target is remote else "device-timeout"
                 helper.target = local if target is remote else remote
                 conn = d.Connection()
-                helper.run_job((target, None, PCM, "", conn, True))
+                helper.run_job((target, PCM, "", conn, True))
                 self.assertEqual(helper.results.get_nowait()[1], ("error", expected))
-                helper.inflight = ("phrase", d.Phrase(1, PCM, target, None), conn)
+                helper.inflight = ("phrase", d.Phrase(1, PCM, target), conn)
                 helper.started = time.monotonic() - helper.request_limit() - 2
                 helper.fail = mock.Mock()
                 helper.check_timeout()
@@ -382,7 +398,7 @@ class Ownership(unittest.TestCase):
             helper.detector = mock.Mock(phrase=PCM * 4)
             helper.current, helper.live_prompt, helper.live_frames = 7, "", 0
             helper.current_local = False
-            helper.jobs, helper.key = queue.Queue(), None
+            helper.jobs = queue.Queue()
             helper.fail = mock.Mock()
             helper.pump_live()
             _, phrase, connection = helper.inflight
@@ -401,7 +417,7 @@ class Ownership(unittest.TestCase):
         # Reload or Apply can restart capture with another server or model
         # while earlier phrases still wait their turn; they stay with theirs.
         helper = d.Helper.__new__(d.Helper)
-        helper.engine, helper.key_file = None, "/nonexistent-key"
+        helper.engine = None
         helper.target = None
         helper.queue, helper.jobs, helper.inflight = collections.deque(), queue.Queue(), None
         helper.current, helper.live_prompt, helper.live_asked = 1, "", True
@@ -409,10 +425,10 @@ class Ownership(unittest.TestCase):
         old = helper.target
         audio = b"\0\0" * 4000
         helper.end_phrase(audio)
-        helper.configure({"url": "http://new.invalid/v1", "model": "new-model", "language": "en"})
+        helper.configure({"server": "http://new.invalid/v1", "model": "new-model", "language": "en"})
         helper.queue[0].prompt = ""
         helper.pump()
-        target, key, pcm, prompt, connection, fallback = helper.jobs.get_nowait()
+        target, pcm, prompt, connection, fallback = helper.jobs.get_nowait()
         self.assertEqual(pcm, audio)
         self.assertIs(target, old, "the phrase goes to the server it was recorded for")
         self.assertEqual(helper.request_limit(), d.REQUEST_TIMEOUT, "and is timed as a request to it")
@@ -482,7 +498,7 @@ def make_ca(directory):
     run("req", "-newkey", "rsa:2048", "-nodes", "-keyout", "server.key", "-out", "server.csr",
         "-subj", "/CN=127.0.0.1")
     # Strict X.509 checks in newer Python versions need these extensions.
-    Path(directory, "ext").write_text("subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\n"
+    Path(directory, "ext").write_text("subjectAltName=IP:127.0.0.1,IP:fe80::1,IP:::1\nbasicConstraints=CA:FALSE\n"
                                       "keyUsage=critical,digitalSignature,keyEncipherment\n"
                                       "extendedKeyUsage=serverAuth\n"
                                       "authorityKeyIdentifier=keyid,issuer\nsubjectKeyIdentifier=hash\n")
@@ -500,8 +516,8 @@ class Requests(unittest.TestCase):
         self.addCleanup(self.server.close)
         self.target = d.Target(server=f"127.0.0.1:{self.server.port}", language="en")
 
-    def recognize(self, target=None, key=None, prompt="Earlier text.", ca_file=None):
-        return d.recognize(target or self.target, key, PCM, prompt, d.Connection(), ca_file)
+    def recognize(self, target=None, prompt="Earlier text.", ca_file=None):
+        return d.recognize(target or self.target, PCM, prompt, d.Connection(), ca_file)
 
     def test_request_fields_and_upload(self):
         self.assertEqual(self.recognize(), ("text", "hello"))
@@ -515,12 +531,44 @@ class Requests(unittest.TestCase):
             self.assertEqual((wav.getframerate(), wav.getnchannels(), wav.getsampwidth()), (16000, 1, 2))
         self.assertNotIn("Authorization", headers)
 
-    def test_model_only_when_configured_and_no_key_over_http(self):
-        target = d.Target(url=f"http://127.0.0.1:{self.server.port}/v1", model="whisper-large-v3-turbo")
-        self.recognize(target, key="sk-secret")
+    def test_self_hosted_model_only_when_configured(self):
+        target = d.Target(server=f"http://127.0.0.1:{self.server.port}/v1", model="whisper-large-v3-turbo")
+        self.recognize(target)
         _, headers, fields = self.server.requests[0]
         self.assertEqual(fields["model"], b"whisper-large-v3-turbo")
         self.assertNotIn("Authorization", headers)
+
+    def test_automatic_protocol_and_explicit_addresses(self):
+        address = f"127.0.0.1:{self.server.port}"
+        connects = []
+        original = d.http.client.HTTPSConnection.connect
+
+        def track(client):
+            connects.append(client.port)
+            return original(client)
+
+        with mock.patch.object(d.http.client.HTTPSConnection, "connect", track):
+            for _ in range(2):
+                self.assertEqual(self.recognize(), ("text", "hello"))
+            self.assertEqual(connects, [self.server.port])
+            self.assertIs(self.target.selected_https, False)
+            plain = d.Target(server=f"http://{address}/custom/inference")
+            self.assertEqual(self.recognize(plain), ("text", "hello"))
+            self.assertEqual(connects, [self.server.port])
+            self.assertEqual(self.server.requests[-1][0], "/custom/inference")
+            secure = d.Target(server=f"https://{address}/v1")
+            self.assertEqual(self.recognize(secure), ("error", "unreachable"))
+            self.assertEqual(len(self.server.requests), 3)
+
+    def test_plain_http_reply_on_different_openssl_versions(self):
+        for reason in ("WRONG_VERSION_NUMBER", "RECORD_LAYER_FAILURE"):
+            failure = ssl.SSLError()
+            failure.reason = reason
+            target = d.Target(server=f"127.0.0.1:{self.server.port}")
+            with self.subTest(reason=reason), mock.patch.object(
+                    d.http.client.HTTPSConnection, "connect", side_effect=failure):
+                self.assertEqual(self.recognize(target), ("text", "hello"))
+                self.assertIs(target.selected_https, False)
 
     def test_inference_fallback_is_remembered(self):
         self.server.reply = lambda path, f: ((200, b'{"text":"ok"}') if path == "/inference" else (404, b""))
@@ -530,7 +578,7 @@ class Requests(unittest.TestCase):
                          ["/v1/audio/transcriptions", "/inference", "/inference"])
 
     def test_status_codes_and_bad_replies(self):
-        cases = [((401, b""), ("error", "key-rejected")), ((403, b""), ("error", "key-rejected")),
+        cases = [((401, b""), ("error", "server-error")), ((403, b""), ("error", "server-error")),
                  ((429, b""), ("error", "rate-limited")), ((500, b"{}"), ("error", "server-error")),
                  ((302, b""), ("error", "server-error")), ((200, b"not json"), ("error", "bad-reply")),
                  ((200, b'{"no":"text"}'), ("error", "bad-reply")),
@@ -569,8 +617,33 @@ class Requests(unittest.TestCase):
         self.assertEqual(self.recognize(d.Target(server="10.255.255.1:8031")), ("error", "unreachable"))
         self.assertLess(time.monotonic() - started, 2.0)
 
+    def test_refusal_retry_is_independent_of_protocol_selection(self):
+        original = d.http.client.HTTPConnection.connect
+        for refused, expected, uploads in [
+                ({1}, ["https", "https", "http"], 1),
+                ({2}, ["https", "http", "http"], 1),
+                ({1, 3}, ["https", "https", "http"], 0)]:
+            attempts = []
+
+            def connect(client):
+                attempts.append("https" if isinstance(client, d.http.client.HTTPSConnection) else "http")
+                self.assertEqual(client.port, self.server.port)
+                if len(attempts) in refused:
+                    raise ConnectionRefusedError()
+                return original(client)
+
+            target = d.Target(server=f"127.0.0.1:{self.server.port}")
+            before = len(self.server.requests)
+            with self.subTest(refused=refused), mock.patch.object(
+                    d.http.client.HTTPConnection, "connect", connect), mock.patch.object(d.time, "sleep") as sleep:
+                result = self.recognize(target)
+                self.assertEqual(attempts, expected)
+                sleep.assert_called_once_with(0.2)
+                self.assertEqual(len(self.server.requests) - before, uploads)
+                self.assertEqual(result, ("text", "hello") if uploads else ("error", "unreachable"))
+
     def test_only_a_refused_connection_is_retried(self):
-        # A refusal is retried once at once. A connect that timed out already
+        # A refusal is retried once. A connect that timed out already
         # took CONNECT_TIMEOUT, so trying again would double the wait.
         for error, attempts in ((ConnectionRefusedError(), 2), (socket.timeout(), 1)):
             with mock.patch.object(d.http.client.HTTPConnection, "connect", side_effect=error) as connect:
@@ -580,13 +653,13 @@ class Requests(unittest.TestCase):
     def test_queued_shell_target_withholds_context_even_after_reconfigure(self):
         old = d.Target(server=f"127.0.0.1:{self.server.port}", language="ja", device_prompt="hint",
                        withhold_context=True)
-        queued = d.Phrase(7, PCM, old, None)
+        queued = d.Phrase(7, PCM, old)
         current = d.Target(device="/models/whisper", language="en")
         self.assertFalse(current.withhold_context)
         for partial in (True, False):
-            d.recognize(queued.target, None, PCM, "draft", d.Connection(), None, fallback=not partial)
+            d.recognize(queued.target, PCM, "draft", d.Connection(), None, fallback=not partial)
             self.assertEqual(self.server.requests[-1][2]["prompt"], b"hint")
-        d.recognize(self.target, None, PCM, "draft", d.Connection(), None)
+        d.recognize(self.target, PCM, "draft", d.Connection(), None)
         self.assertEqual(self.server.requests[-1][2]["prompt"], b"draft")
 
     def test_resume_shares_only_the_unchanged_endpoints_retry_deadline(self):
@@ -630,17 +703,29 @@ class Requests(unittest.TestCase):
             self.assertTrue(d.server_down(old))
 
     def test_retry_is_scoped_to_transport_host_port_and_path(self):
-        old = d.Target(url="https://desk/v1", device="/model", fallback=True)
+        old = d.Target(server="https://desk/v1", device="/model", fallback=True)
         old.retry.until = time.monotonic() + d.SERVER_RETRY
         for url in ("http://desk/v1", "https://other/v1", "https://desk:444/v1", "https://desk/v2"):
-            target = d.Target(url=url, device="/model", fallback=True)
+            target = d.Target(server=url, device="/model", fallback=True)
             target.share_retry(old)
             self.assertFalse(d.server_down(target))
-        probe = d.Target(url="https://desk:443/v1/")
+        probe = d.Target(server="https://desk:443/v1/")
         probe.share_retry(old)
         with mock.patch.object(d, "recognize_server", return_value=("text", "ok")):
             self.assertEqual(self.recognize(probe), ("text", "ok"))
         self.assertFalse(d.server_down(old))
+
+    def test_invalid_server_test_does_not_end_local_fallback(self):
+        target = d.Target(server=f"http://127.0.0.1:{self.server.port}", device="/model", fallback=True)
+        target.retry.until = time.monotonic() + d.SERVER_RETRY
+        self.server.reply = lambda path, fields: (200, b"\xff")
+        result = d.recognize(target, PCM, "", d.Connection(testing=True), None, fallback=False)
+        self.assertEqual(result, ("error", "bad-reply"))
+        self.assertTrue(d.server_down(target))
+        self.server.reply = lambda path, fields: (200, b'{"text":""}')
+        result = d.recognize(target, PCM, "", d.Connection(testing=True), None, fallback=False)
+        self.assertEqual(result, ("dropped", "empty"))
+        self.assertFalse(d.server_down(target))
 
     def test_the_fallback_skips_a_server_that_just_failed(self):
         # With the fallback, a server that is down is asked once, then skipped
@@ -674,7 +759,7 @@ class Requests(unittest.TestCase):
             self.recognize(without)
         self.assertFalse(d.server_down(without), "without the fallback nothing is skipped")
 
-    def test_https_sends_the_key_and_verifies_the_certificate(self):
+    def test_ipv6_zone_is_only_used_for_connecting(self):
         with tempfile.TemporaryDirectory() as directory:
             ca = make_ca(directory)
             if ca is None:
@@ -683,14 +768,48 @@ class Requests(unittest.TestCase):
             context.load_cert_chain(ca / "server.pem", ca / "server.key")
             server = FakeServer(context)
             self.addCleanup(server.close)
-            target = d.Target(url=f"https://127.0.0.1:{server.port}/v1")
-            self.assertEqual(d.recognize(target, "sk-secret", PCM, "", d.Connection(), str(ca / "ca.pem")),
-                             ("text", "hello"))
-            self.assertEqual(server.requests[-1][1].get("Authorization"), "Bearer sk-secret")
+            original = socket.create_connection
+            addresses = []
+
+            def loopback(address, *args, **kwargs):
+                addresses.append(address)
+                return original(("127.0.0.1", server.port), *args, **kwargs)
+
+            with mock.patch.object(socket, "create_connection", loopback):
+                for target in (d.Target(server="[fe80::1%WiFi]:8031"),
+                               d.Target(server="https://[fe80::1%WiFi]:8031/v1")):
+                    self.assertEqual(self.recognize(target, ca_file=str(ca / "ca.pem")), ("text", "hello"))
+                    self.assertTrue(target.selected_https)
+                    self.assertEqual(server.requests[-1][1]["Host"], "[fe80::1]:8031")
+                self.assertEqual(addresses, [("fe80::1%WiFi", 8031)] * 2)
+                wrong = d.Target(server="https://[fe80::2%WiFi]:8031/v1")
+                self.assertEqual(self.recognize(wrong, ca_file=str(ca / "ca.pem")), ("error", "unreachable"))
+                self.assertEqual(len(server.requests), 2)
+
+    def test_https_verifies_the_certificate_without_credentials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ca = make_ca(directory)
+            if ca is None:
+                self.skipTest("openssl is not installed")
+            context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+            context.load_cert_chain(ca / "server.pem", ca / "server.key")
+            server = FakeServer(context)
+            self.addCleanup(server.close)
+            for prefix in ("", "https://"):
+                own = d.Target(server=f"{prefix}127.0.0.1:{server.port}/speech/v1")
+                self.assertEqual(self.recognize(own, ca_file=str(ca / "ca.pem")),
+                                 ("text", "hello"))
+                self.assertIs(own.selected_https, True)
+                path, headers, _ = server.requests[-1]
+                self.assertEqual(path, "/speech/v1/audio/transcriptions")
+                self.assertNotIn("Authorization", headers)
             # The system store does not trust the test CA, so nothing is sent.
             count = len(server.requests)
-            self.assertEqual(d.recognize(target, "sk-secret", PCM, "", d.Connection(), None),
-                             ("error", "unreachable"))
+            explicit = d.Target(server=f"https://127.0.0.1:{server.port}/v1")
+            self.assertEqual(self.recognize(explicit), ("error", "unreachable"))
+            auto = d.Target(server=f"127.0.0.1:{server.port}")
+            with mock.patch.object(d.http.client, "HTTPConnection", side_effect=AssertionError("downgrade")):
+                self.assertEqual(self.recognize(auto), ("error", "unreachable"))
             self.assertEqual(len(server.requests), count)
 
 
@@ -977,6 +1096,7 @@ class Device(unittest.TestCase):
         for path in (None, str(runner)):
             helper = d.Helper.__new__(d.Helper)
             helper.engine = d.Engine(path)
+            helper.target = None
             helper.send = mock.Mock()
             helper.start_download("small-q8_0", str(model.parent))
             helper.send.assert_called_once_with("download", state="failed", reason="device-failed")
@@ -1083,7 +1203,7 @@ class Device(unittest.TestCase):
         def recognize(script, prompt):
             target = d.Target(language="zh", script=script, device=str(model), engine=engine,
                               device_prompt=prompt)
-            result = d.recognize(target, None, PCM, prompt, d.Connection(), None)
+            result = d.recognize(target, PCM, prompt, d.Connection(), None)
             self.assertEqual(result[0], "text")
             return engine.process
         old = recognize("Hans", "simplified")
@@ -1113,12 +1233,12 @@ class Device(unittest.TestCase):
                 engine.reset_mock()
                 engine.recognize.side_effect = [result, ("text", "recovered")]
                 conn = d.Connection()
-                self.assertEqual(d.recognize(target, None, PCM, "hint", conn, None), ("text", "recovered"))
+                self.assertEqual(d.recognize(target, PCM, "hint", conn, None), ("text", "recovered"))
                 self.assertEqual(engine.recognize.call_args_list, [
                     mock.call(target.nano, "ja", "", PCM, conn),
                     mock.call(target.device, "ja", "hint", PCM, conn)])
             engine.reset_mock()
-            self.assertEqual(d.recognize(target, None, zeros(1), "", d.Connection(), None),
+            self.assertEqual(d.recognize(target, zeros(1), "", d.Connection(), None),
                              ("dropped", "empty"))
             engine.recognize.assert_not_called()
             for result, pcm in [(("text", "valid"), PCM),
@@ -1126,7 +1246,7 @@ class Device(unittest.TestCase):
                                 (("error", "cancelled"), PCM)]:
                 engine.reset_mock()
                 engine.recognize.side_effect = [result]
-                d.recognize(target, None, pcm, "hint", d.Connection(), None)
+                d.recognize(target, pcm, "hint", d.Connection(), None)
                 engine.recognize.assert_called_once()
 
     def test_network_fallback_uses_the_same_local_router_only_for_final_phrases(self):
@@ -1137,9 +1257,9 @@ class Device(unittest.TestCase):
                               language="ja", engine=engine, fallback=True)
             sparse_file(target.nano, d.NANO[1])
             with mock.patch.object(d, "recognize_server", return_value=("error", "timeout")):
-                d.recognize(target, None, PCM, "", d.Connection(), None, fallback=False)
+                d.recognize(target, PCM, "", d.Connection(), None, fallback=False)
                 engine.recognize.assert_not_called()
-                result = d.recognize(target, None, PCM, "", d.Connection(), None)
+                result = d.recognize(target, PCM, "", d.Connection(), None)
                 self.assertEqual(result, ("device-text", "local"))
                 self.assertEqual(engine.recognize.call_args.args[0], target.nano)
 
@@ -1288,7 +1408,7 @@ class Device(unittest.TestCase):
 class Process:
     """The real helper on a private socket, with a fake recorder streaming `audio`."""
 
-    def __init__(self, test, audio, mode="stay", key=None, ca=None, engine=None, pipewire=None, game_check=None):
+    def __init__(self, test, audio, mode="stay", ca=None, engine=None, pipewire=None, game_check=None):
         self.directory = Path(tempfile.mkdtemp())
         test.addCleanup(shutil.rmtree, self.directory, True)
         (self.directory / "audio.raw").write_bytes(audio)
@@ -1298,12 +1418,8 @@ class Process:
         wrapper.write_text(f"#!/bin/sh\nexec {sys.executable} -I {script} {self.directory / 'audio.raw'} {mode}\n")
         wrapper.chmod(0o755)
         self.pid_file = self.directory / "recorder.pid"
-        key_file = self.directory / "dictation-key"
-        if key:
-            key_file.write_text(key)
-            key_file.chmod(0o600)
         self.sock, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        args = [sys.executable, "-I", str(HELPER), "--fd", str(child.fileno()), "--key-file", str(key_file)] + \
+        args = [sys.executable, "-I", str(HELPER), "--fd", str(child.fileno())] + \
                ([] if pipewire else ["--recorder", str(wrapper)]) + (["--ca-file", ca] if ca else []) + \
                (["--engine", str(engine)] if engine else []) + \
                (["--game-check", str(game_check)] if game_check is not None else [])
@@ -1638,7 +1754,7 @@ class Helper(unittest.TestCase):
         helper.inflight = None
         target = d.Target(server="old", language="zh", script="Hant",
                           device_prompt="original", withhold_context=True)
-        helper.queue = [d.Phrase(7, PCM, target, None)]
+        helper.queue = [d.Phrase(7, PCM, target)]
         helper.target = d.Target(server="new", language="en")
         helper.pump()
         helper.send.assert_called_once_with("ready", id=7, hint="original", restricted=True,
@@ -1730,6 +1846,31 @@ class Helper(unittest.TestCase):
             helper.receive("text", timeout=3)
         self.assertFalse(helper.recorder_alive())
 
+    def test_cancel_capture_preserves_a_pending_server_test(self):
+        started, release = threading.Event(), threading.Event()
+
+        def wait_for_cancel(path, fields):
+            started.set()
+            release.wait(5)
+            return 200, b'{"text":""}'
+
+        self.server.reply = wait_for_cancel
+        helper = self.start(zeros(2), mode="loop")
+        helper.send(op="test")
+        try:
+            self.assertTrue(started.wait(3))
+            helper.send(op="capture", on=True)
+            helper.send(op="cancel")
+            helper.receive("cancelled")
+            self.assertFalse(helper.recorder_alive())
+        finally:
+            release.set()
+        self.assertTrue(helper.receive("test", timeout=3)["ok"])
+        helper.send(op="test")
+        self.assertTrue(helper.receive("test", timeout=3)["ok"])
+        self.assertEqual(len(self.server.requests), 2)
+        self.assertFalse(any(m["op"] in ("test", "text", "partial") for m in helper.seen))
+
     def test_recorder_end_is_reported(self):
         helper = self.start(zeros(0.2), mode="exit")
         helper.send(op="capture", on=True)
@@ -1741,6 +1882,40 @@ class Helper(unittest.TestCase):
         self.assertEqual(helper.receive("error")["reason"], "not-configured")
         helper.send(op="test")
         self.assertEqual(helper.receive("test"), {"op": "test", "ok": False, "reason": "not-configured"})
+
+    def test_invalid_or_retired_target_cannot_reuse_a_previous_server(self):
+        helper = self.start(zeros(2), mode="loop")
+        address = f"http://127.0.0.1:{self.server.port}/v1"
+        for target in (dict(server="https://desk:80310/v1"), dict(server="https://[::1/v1"),
+                       dict(url=address), dict(server=address, url=address)):
+            with self.subTest(target=target):
+                helper.send(op="configure", server=address)
+                helper.send(op="test", **target)
+                self.assertEqual(helper.receive("test"), {"op": "test", "ok": False, "reason": "not-configured"})
+                helper.send(op="configure", **target)
+                helper.send(op="capture", on=True)
+                self.assertEqual(helper.receive("error")["reason"], "not-configured")
+                self.assertEqual(helper.receive("error")["reason"], "not-configured")
+                self.assertFalse(helper.pid_file.exists())
+                helper.send(op="test")
+                self.assertEqual(helper.receive("test")["reason"], "not-configured")
+        self.assertEqual(len(self.server.requests), 0)
+        helper.send(op="configure", server=address)
+        helper.send(op="test")
+        self.assertTrue(helper.receive("test")["ok"])
+        self.assertEqual(len(self.server.requests), 1)
+
+    def test_server_test_requires_a_decodable_transcription(self):
+        helper = self.start()
+        for data in (gzip.compress(b"<html></html>"), b"RIFF\xff\xfe\x80\x00WAVE",
+                     b'{"text":"\xff"}', b'{"text":"\\ud800"}', b'{"text":null}'):
+            with self.subTest(size=len(data)):
+                self.server.reply = lambda path, fields: (200, data)
+                helper.send(op="test")
+                self.assertEqual(helper.receive("test"), {"op": "test", "ok": False, "reason": "bad-reply"})
+        self.server.reply = lambda path, fields: (200, b'{"text":""}')
+        helper.send(op="test")
+        self.assertEqual(helper.receive("test"), {"op": "test", "ok": True})
 
     def test_test_sends_half_a_second_of_silence(self):
         self.server.reply = lambda path, f: (200, b'{"text":" you"}')
@@ -1884,7 +2059,7 @@ class Helper(unittest.TestCase):
         helper.close()
         self.assertEqual(helper.output, (b"", b""))
 
-    def test_key_goes_only_to_https(self):
+    def test_server_checks_never_send_credentials(self):
         with tempfile.TemporaryDirectory() as directory:
             ca = make_ca(directory)
             if ca is None:
@@ -1893,11 +2068,11 @@ class Helper(unittest.TestCase):
             context.load_cert_chain(ca / "server.pem", ca / "server.key")
             secure = FakeServer(context)
             self.addCleanup(secure.close)
-            helper = Process(self, zeros(1), key="sk-file-key", ca=str(ca / "ca.pem"))
-            helper.send(op="configure", url=f"https://127.0.0.1:{secure.port}/v1")
+            helper = Process(self, zeros(1), ca=str(ca / "ca.pem"))
+            helper.send(op="configure", server=f"https://127.0.0.1:{secure.port}/v1")
             helper.send(op="test")
             self.assertTrue(helper.receive("test")["ok"])
-            self.assertEqual(secure.requests[0][1].get("Authorization"), "Bearer sk-file-key")
+            self.assertNotIn("Authorization", secure.requests[0][1])
             helper.send(op="configure", server=f"127.0.0.1:{self.server.port}")
             helper.send(op="test")
             self.assertTrue(helper.receive("test")["ok"])

@@ -20,6 +20,10 @@
 
 ### Dictation with a server
 
+- Network dictation now uses only the self-hosted **Server** field. If you used a hosted service, choose your own server in Settings before dictating again. Existing self-hosted addresses keep working. Full Keyboard no longer reads or sends API keys.
+
+- The [server address keyboard](docs/dictation.md#entering-the-server-address) now has a `/` key for URLs and paths. A bare address tries HTTPS first, then HTTP on the same port. Include `https://` or `http://` to use only that protocol.
+
 - Existing speech servers keep the same setup. With **Fall back to on device** enabled, the headset uses the same automatic model selection when the server is unreachable or times out. The mic icon shows when fresh speech can go to the server again. Audio recorded during local fallback stays on the headset, even if the server recovers before recognition finishes.
 - Changing languages or servers while a phrase is waiting preserves its original destination, language, spacing and capitalization rules.
 

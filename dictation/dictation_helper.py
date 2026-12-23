@@ -307,10 +307,15 @@ class ServerRetry:
         self.until = 0.0
 
 
-class Target:
-    """Where phrases go: the user's own server (host:port) or a configured URL."""
+# Match valid_server_authority in config.cpp. Linux interface names are
+# case-sensitive and occupy at most 15 bytes.
+IPV6_LITERAL = r"\[[0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.-]{1,15})?\]"
 
-    def __init__(self, server=None, url=None, model=None, language=None, device=None, fallback=False,
+
+class Target:
+    """A self-hosted server address or an on-device recognizer."""
+
+    def __init__(self, server=None, model=None, language=None, device=None, fallback=False,
                  engine=None, script=None, device_prompt="", withhold_context=False, turkic=False):
         # On device: `device` is the model file; with a server, `fallback`
         # lets a phrase the server could not take be recognized there.
@@ -332,27 +337,38 @@ class Target:
         self.fallback = bool(fallback and device)
         self.retry = ServerRetry()
         self.paths = []
-        if device and not server and not url:
+        if device and not server:
             self.https, self.host, self.port = False, None, 0
             self.model, self.language = None, language
             return
-        if bool(server) == bool(url):
+        if not isinstance(server, str) or len(server) > 256:
             raise Failure("not-configured")
-        if server:
-            match = re.fullmatch(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?", server)
-            if not match:
-                raise Failure("not-configured")
-            self.https, self.host = False, match.group(1).strip("[]")
-            self.port = int(match.group(2) or DEFAULT_PORT)
+        match = re.fullmatch(r"(?:(https?)://)?(" + IPV6_LITERAL + r"|[A-Za-z0-9.-]{1,253})"
+                             r"(?::([0-9]{1,5}))?(/[A-Za-z0-9._~/-]*)?", server)
+        if not match:
+            raise Failure("not-configured")
+        scheme, host, port, path = match.groups()
+        self.host = host.strip("[]")
+        if host.startswith("[") and ":" not in self.host:
+            raise Failure("not-configured")
+        self.https = None if scheme is None else scheme == "https"
+        self.port = int(port or {"https": 443, "http": 80, None: DEFAULT_PORT}[scheme])
+        if not path or path == "/":
             self.paths = ["/v1/audio/transcriptions", "/inference"]
+        elif path.rstrip("/").endswith("/v1"):
+            self.paths = [path.rstrip("/") + "/audio/transcriptions"]
         else:
-            parts = urlsplit(url)
-            if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username or
-                    parts.password or parts.query or parts.fragment):
+            self.paths = [path]
+        address, separator, zone = self.host.partition("%")
+        if ":" in address:
+            try:
+                socket.inet_pton(socket.AF_INET6, address)
+            except OSError:
+                raise Failure("not-configured") from None
+            if zone in (".", ".."):
                 raise Failure("not-configured")
-            self.https, self.host = parts.scheme == "https", parts.hostname
-            self.port = parts.port or (443 if self.https else 80)
-            self.paths = [parts.path.rstrip("/") + "/audio/transcriptions"]
+        self.host = address.lower() + separator + zone
+        self.selected_https = self.https  # Only the worker resolves a bare address.
         if not 0 < self.port < 65536:
             raise Failure("not-configured")
         if model is not None and (not isinstance(model, str) or len(model) > 128):
@@ -365,31 +381,16 @@ class Target:
         # their eventual result reaches a resumed capture on the same endpoint.
         if (previous and self.paths and self.paths == previous.paths and
                 self.https == previous.https and self.port == previous.port and
-                self.host.lower() == previous.host.lower()):
+                self.host == previous.host):
             self.retry = previous.retry
-
-
-def read_key(path):
-    """The API key, only from a regular file the user alone can read."""
-    if not path:
-        return None
-    try:
-        with open(path, "rb") as file:
-            info = os.fstat(file.fileno())
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or
-                    info.st_mode & 0o077 or info.st_size > 4096):
-                return None
-            key = file.read(4097).decode("ascii").strip()
-    except (OSError, UnicodeDecodeError):
-        return None
-    return key if key and re.fullmatch(r"[\x21-\x7e]+", key) else None
 
 
 class Connection:
     """The request in flight, which the main loop can abort from another thread."""
 
-    def __init__(self, local_only=False):
+    def __init__(self, local_only=False, *, testing=False):
         self.local_only = local_only
+        self.testing = testing
         self.lock = threading.Lock()
         self.socket = None
         self.process = None
@@ -460,42 +461,69 @@ def tls_context(ca_file):
 
 
 def post(target, path, body, headers, connection, ca_file):
-    def connect():
-        if target.https:
-            context = tls_context(ca_file)
-            return http.client.HTTPSConnection(target.host, target.port, timeout=CONNECT_TIMEOUT,
-                                               context=context)
-        return http.client.HTTPConnection(target.host, target.port, timeout=CONNECT_TIMEOUT)
+    def connect(https):
+        host, scoped, _ = target.host.partition("%")
+        if https:
+            client = http.client.HTTPSConnection(host, target.port, timeout=CONNECT_TIMEOUT,
+                                                context=tls_context(ca_file))
+        else:
+            client = http.client.HTTPConnection(host, target.port, timeout=CONNECT_TIMEOUT)
+        if scoped:
+            # Only TCP needs the zone. Keep it out of Host and TLS certificate
+            # verification, without changing the resolver for any other job.
+            def dial(address, *args, **kwargs):
+                return socket.create_connection((target.host, address[1]), *args, **kwargs)
+            client._create_connection = dial
+        return client
 
-    for attempt in range(2):
-        client = connect()
+    # Resolve the protocol before submitting any audio. Never replay a POST
+    # over HTTP, and never downgrade a verified or explicitly secure target.
+    https = target.selected_https is not False
+    # A bare address may switch to HTTP once. A TCP refusal may be
+    # retried once, on either side of that switch.
+    retried = False
+    while True:
+        if connection.aborted:
+            raise Failure("cancelled")
+        client = connect(https)
         try:
             client.connect()
             client.sock.settimeout(REQUEST_TIMEOUT)
-        except ssl.SSLError:
-            client.close()
-            raise Failure("unreachable")
+            break
         except OSError as error:
+            connected = client.sock is not None
             client.close()
-            # Nothing was sent yet, so one retry cannot type a phrase twice. A
-            # refusal is quick to retry; a host that never answered has already
-            # taken the whole connect timeout, and a retry would double it.
-            if attempt or connection.aborted or isinstance(error, (socket.timeout, TimeoutError)):
+            if connection.aborted or isinstance(error, ssl.SSLCertVerificationError):
                 raise Failure("unreachable")
+            # A plain HTTP reply to ClientHello is WRONG_VERSION_NUMBER
+            # on some OpenSSL builds and RECORD_LAYER_FAILURE on SteamOS.
+            if https and target.selected_https is None and (
+                    isinstance(error, (ssl.SSLEOFError, ConnectionResetError, BrokenPipeError)) or
+                    getattr(error, "reason", "") in ("WRONG_VERSION_NUMBER", "RECORD_LAYER_FAILURE",
+                                                     "HTTP_REQUEST", "UNKNOWN_PROTOCOL") or
+                    (connected and isinstance(error, TimeoutError))):
+                # Plain HTTP servers can answer the TLS hello with an HTTP
+                # error, close the connection or wait for an HTTP request.
+                https = False
+                continue
+            if retried or not isinstance(error, ConnectionRefusedError):
+                raise Failure("unreachable")
+            retried = True
             time.sleep(0.2)
-            continue
-        try:
-            connection.attach(client)
-            client.request("POST", path, body=body, headers=headers)
-            response = client.getresponse()
-            data = response.read(MAX_REPLY + 1)
-            return response.status, data
-        except socket.timeout:
-            raise Failure("timeout")
-        except (OSError, http.client.HTTPException):
-            raise Failure("cancelled" if connection.aborted else "unreachable")
-        finally:
-            client.close()
+
+    target.selected_https = https
+    try:
+        connection.attach(client)
+        client.request("POST", path, body=body, headers=headers)
+        response = client.getresponse()
+        data = response.read(MAX_REPLY + 1)
+        return response.status, data
+    except socket.timeout:
+        raise Failure("timeout")
+    except (OSError, http.client.HTTPException):
+        raise Failure("cancelled" if connection.aborted else "unreachable")
+    finally:
+        client.close()
 
 
 ANNOTATION = re.compile(r"\[[^\]\n]{0,40}\]|\((?:[A-Za-z]+(?: [A-Za-z]+){0,2})\)|[♪♫]")
@@ -927,7 +955,7 @@ def recognize_device(target, pcm, prompt, connection):
     return finish(kind, value, target, pcm)
 
 
-def recognize(target, key, pcm, prompt, connection, ca_file, fallback=True):
+def recognize(target, pcm, prompt, connection, ca_file, fallback=True):
     """Runs on the worker thread. Returns ("text", text), ("device-text", text)
     when the fallback recognized it on the Frame, ("dropped", reason) or
     ("error", code)."""
@@ -936,7 +964,11 @@ def recognize(target, key, pcm, prompt, connection, ca_file, fallback=True):
     if connection.local_only or (fallback and server_down(target)):
         result = ("error", "unreachable")  # Not asked again until SERVER_RETRY has passed.
     else:
-        result = recognize_server(target, key, pcm, prompt, connection, ca_file)
+        result = recognize_server(target, pcm, prompt, connection, ca_file)
+        # An undecodable phrase is dropped without stopping dictation. It
+        # cannot validate a server or clear its on-device fallback deadline.
+        if connection.testing and result == ("dropped", "invalid"):
+            return "error", "bad-reply"
         if result[0] != "error":
             target.retry.until = 0.0
         elif target.fallback and result[1] in ("unreachable", "timeout") and not connection.aborted:
@@ -955,7 +987,7 @@ def finish(kind, value, target, pcm):
     return ("text", text) if text is not None else ("dropped", reason)
 
 
-def recognize_server(target, key, pcm, prompt, connection, ca_file):
+def recognize_server(target, pcm, prompt, connection, ca_file):
     # An outstanding phrase can outlive its capture and the current settings.
     if target.withhold_context:
         prompt = target.device_prompt
@@ -968,8 +1000,6 @@ def recognize_server(target, key, pcm, prompt, connection, ca_file):
         fields.append(("model", target.model))
     body, content_type = multipart(fields, wav_bytes(pcm))
     headers = {"Content-Type": content_type, "User-Agent": "FullKeyboard-Dictation/1"}
-    if key and target.https:
-        headers["Authorization"] = f"Bearer {key}"
     first = target.path_index
     try:
         for index in range(first, len(target.paths)):
@@ -981,8 +1011,6 @@ def recognize_server(target, key, pcm, prompt, connection, ca_file):
             break
     except Failure as failure:
         return "error", str(failure)
-    if status in (401, 403):
-        return "error", "key-rejected"
     if status == 429:
         return "error", "rate-limited"
     if status != 200:
@@ -1004,22 +1032,21 @@ def recognize_server(target, key, pcm, prompt, connection, ca_file):
 class Phrase:
     # A phrase goes where it was recorded for: a capture restarted with
     # another server or model must not retarget audio still waiting its turn.
-    def __init__(self, ident, pcm, target, key, local_only=False):
+    def __init__(self, ident, pcm, target, local_only=False):
         self.id, self.pcm, self.prompt, self.ready_sent = ident, pcm, None, False
-        self.target, self.key = target, key
+        self.target = target
         self.local_only = local_only
 
 
 class Helper:
-    def __init__(self, peer, recorder, key_file, ca_file, engine=None):
-        self.peer, self.recorder_command, self.key_file, self.ca_file = peer, recorder, key_file, ca_file
+    def __init__(self, peer, recorder, ca_file, engine=None):
+        self.peer, self.recorder_command, self.ca_file = peer, recorder, ca_file
         self.engine = Engine(engine)
         self.quantize = os.path.join(os.path.dirname(engine), "whisper-quantize") if engine else None
         self.download = None
         self.download_events = queue.Queue()
         self.target = None
         self.route_id = 0
-        self.key = None
         self.capturing = False
         self.recorder = None
         self.direct = False  # the recorder is linked to the microphone itself
@@ -1056,7 +1083,7 @@ class Helper:
             self.peer.sendall(data)
         except socket.timeout:
             # A keyboard that stops reading must not keep the microphone open.
-            self.drop_all()
+            self.drop_capture(include_test=True)
 
     def send_level(self, value):
         # Levels are only for display: drop them rather than wait for the
@@ -1087,8 +1114,8 @@ class Helper:
             elif head and head.id == message["id"] and head.prompt is None:
                 head.prompt = message["text"][-MAX_PROMPT:]
         elif op == "cancel":
-            self.drop_all()
-            # Everything sent before this belongs to the canceled phrases.
+            self.drop_capture()
+            # The acknowledgement delimits capture packets, not Test results.
             self.send("cancelled")
         elif op == "test":
             self.start_test(message)
@@ -1102,23 +1129,24 @@ class Helper:
             raise Failure("invalid-command")
 
     def configure(self, message):
-        try:
-            device = message.get("device")
-            if device and not self.engine.whisper_available():
-                if not (message.get("server") or message.get("url")):
-                    raise Failure("device-failed")
-                device = None  # Missing local capability must not disable a server.
-            target = Target(message.get("server"), message.get("url"), message.get("model"),
-                            message.get("language"), device,
-                            message.get("fallback") is True, self.engine, message.get("script"),
-                            message.get("device_prompt", ""), message.get("withhold_context") is True,
-                            message.get("turkic") is True)
-            target.share_retry(self.target)
-            self.target = target
-        except Failure:
-            self.target = None
-            raise
-        self.key = read_key(self.key_file) if self.target.https else None
+        # Capture can already be queued behind Configure. Invalidate the old
+        # route first so a rejected configuration cannot record to it.
+        previous = self.target
+        self.target = None
+        if "url" in message:  # Never reinterpret a retired destination as another route.
+            raise Failure("not-configured")
+        device = message.get("device")
+        if device and not self.engine.whisper_available():
+            if not message.get("server"):
+                raise Failure("device-failed")
+            device = None  # Missing local capability must not disable a server.
+        target = Target(message.get("server"), message.get("model"),
+                        message.get("language"), device,
+                        message.get("fallback") is True, self.engine, message.get("script"),
+                        message.get("device_prompt", ""), message.get("withhold_context") is True,
+                        message.get("turkic") is True)
+        target.share_retry(previous)
+        self.target = target
         self.live = message.get("live") is True
         self.current_local = False
         self.local_preroll = 0
@@ -1275,7 +1303,7 @@ class Helper:
         else:
             self.stop_recorder()
             self.capturing = False
-            self.drop_all()
+            self.drop_capture()
             self.send("error", reason="capture-stopped")
             return
         local = server_down(self.target)
@@ -1342,7 +1370,7 @@ class Helper:
         if len(self.queue) >= MAX_QUEUED or queued > MAX_QUEUED_FRAMES:
             self.fail("backlog-full")
             return
-        phrase = Phrase(ident, pcm, self.target, self.key, self.current_local or server_down(self.target))
+        phrase = Phrase(ident, pcm, self.target, self.current_local or server_down(self.target))
         if prompt is not None:
             # Live words asked for this phrase's prompt before its first
             # partial; the final request uses the same one.
@@ -1371,7 +1399,7 @@ class Helper:
         connection = Connection(local_only=head.local_only)
         self.inflight = ("phrase", head, connection)
         self.started = time.monotonic()
-        self.jobs.put((head.target, head.key, head.pcm, head.prompt, connection, True))
+        self.jobs.put((head.target, head.pcm, head.prompt, connection, True))
 
     def pump_live(self):
         """Recognizes the phrase being spoken so far, once nothing else waits."""
@@ -1391,11 +1419,11 @@ class Helper:
         connection = Connection()
         # The worker owns the audio. Keep only the id and the capture's
         # original policy here, as a reconfigure can precede the reply.
-        self.inflight = ("partial", Phrase(self.current, None, self.target, None), connection)
+        self.inflight = ("partial", Phrase(self.current, None, self.target), connection)
         self.started = time.monotonic()
         self.live_frames = frames
         # A partial never falls back: the final request will, if it must.
-        self.jobs.put((self.target, self.key, bytes(phrase), self.live_prompt, connection, False))
+        self.jobs.put((self.target, bytes(phrase), self.live_prompt, connection, False))
 
     def start_download(self, name, directory):
         if not self.engine.whisper_available():
@@ -1416,15 +1444,17 @@ class Helper:
     def start_test(self, message):
         # A target in the packet, such as an address not yet applied, is
         # tested on its own; phrases still waiting keep the configured one.
-        target, key = self.target, self.key
-        if "server" in message or "url" in message:
+        if "url" in message:
+            self.send("test", ok=False, reason="not-configured")
+            return
+        target = self.target
+        if "server" in message:
             try:
-                target = Target(message.get("server"), message.get("url"), message.get("model"),
+                target = Target(message.get("server"), message.get("model"),
                                 message.get("language"), None, False, self.engine)
                 # An explicit test bypasses backoff. A successful answer from
                 # the configured endpoint restores normal routing immediately.
                 target.share_retry(self.target)
-                key = read_key(self.key_file) if target.https else None
             except Failure as failure:
                 self.send("test", ok=False, reason=str(failure))
                 return
@@ -1434,10 +1464,10 @@ class Helper:
         if self.inflight:
             self.send("test", ok=False, reason="busy")
             return
-        connection = Connection()
+        connection = Connection(testing=True)
         self.inflight = ("test", None, connection)
         self.started = time.monotonic()
-        self.jobs.put((target, key, b"\0\0" * (RATE // 2), "", connection, False))
+        self.jobs.put((target, b"\0\0" * (RATE // 2), "", connection, False))
 
     def work(self):
         while True:
@@ -1456,9 +1486,9 @@ class Helper:
             del job  # Don't retain audio or prompts during the next idle wait.
 
     def run_job(self, job):
-        target, key, pcm, prompt, connection, fallback = job
+        target, pcm, prompt, connection, fallback = job
         try:
-            result = recognize(target, key, pcm, prompt, connection, self.ca_file, fallback)
+            result = recognize(target, pcm, prompt, connection, self.ca_file, fallback)
         except Exception:  # never let a worker failure leave text or traces behind
             result = ("error", "bad-reply")
         if result == ("error", "timeout"):
@@ -1487,7 +1517,7 @@ class Helper:
             job, phrase, _ = self.inflight
             self.inflight = None
             if job == "test":
-                # Any valid reply passes, including empty or dropped text.
+                # A valid reply to silence can have empty or filtered text.
                 if kind == "error":
                     self.send("test", ok=False, reason=value)
                 else:
@@ -1538,10 +1568,10 @@ class Helper:
                 self.fail(connection.timeout_reason(phrase.target))
 
     def fail(self, reason):
-        self.drop_all()
+        self.drop_capture()
         self.send("error", reason=reason)
 
-    def drop_all(self):
+    def drop_capture(self, *, include_test=False):
         if self.capturing:
             self.stop_recorder()
             self.capturing = False
@@ -1550,7 +1580,9 @@ class Helper:
         self.current = None
         self.live_prompt, self.live_asked, self.live_frames = None, False, 0
         self.queue.clear()
-        if self.inflight:
+        # A Test owns its own request. Stopping the microphone must leave
+        # its result or timeout intact so the card can enable Test again.
+        if self.inflight and (include_test or self.inflight[0] != "test"):
             self.inflight[2].abort()
             self.inflight = None
 
@@ -1615,7 +1647,7 @@ class Helper:
             download = self.download
             if download and download.is_alive():
                 download.cancel()
-            self.drop_all()
+            self.drop_capture(include_test=True)
             self.jobs.put(None)
             self.engine.close()
             if download and download.is_alive():
@@ -1635,7 +1667,6 @@ def engine_path():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--fd", type=int, required=True)
-    parser.add_argument("--key-file", default="")
     # Test-only seams; the keyboard never passes them.
     parser.add_argument("--recorder", default="")
     parser.add_argument("--ca-file", default=None)
@@ -1652,7 +1683,7 @@ def main():
     def interrupted(signum, frame):
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, interrupted)
-    helper = Helper(peer, recorder, args.key_file, args.ca_file, args.engine or engine_path())
+    helper = Helper(peer, recorder, args.ca_file, args.engine or engine_path())
     helper.game_check = args.game_check
     helper.run()
     return 0

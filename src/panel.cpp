@@ -1093,14 +1093,6 @@ void draw_icon(cairo_t* cr, Icon icon, Rect bounds, Color color, double size = 2
         line(0, 5, 0, 9);
         line(-5, 9, 5, 9);
         break;
-    case Icon::Cloud:
-        cairo_new_path(cr);
-        cairo_arc(cr, -6.5, 2.5, 3.5, .5 * pi, 1.5 * pi);
-        cairo_arc(cr, 0, -1, 5.5, pi, 2 * pi);
-        cairo_arc(cr, 6.5, 2.5, 3.5, 1.5 * pi, 2.5 * pi);
-        cairo_close_path(cr);
-        cairo_stroke(cr);
-        break;
     case Icon::Undo:
         cairo_arc_negative(cr, 1, 1, 8, -.15 * pi, -1.0 * pi);
         cairo_stroke(cr);
@@ -7265,25 +7257,8 @@ bool PanelRenderer::paint(const PanelView& view, double now, bool force_full) {
                             {popup.panel.x + 30, popup.panel.y + 18, popup.panel.width - 140, 32}, 19,
                             view.interface_font, mix(t.legend, t.surface, .35), false, PANGO_ALIGN_LEFT);
             draw_well(cr, t, popup.field);
-            auto* text = pango_cairo_create_layout(cr);
-            auto* font = pango_font_description_new();
-            pango_font_description_set_family(font, view.interface_font.c_str());
-            pango_font_description_set_absolute_size(font, 26 * PANGO_SCALE);
-            pango_layout_set_font_description(text, font);
-            pango_font_description_free(font);
-            pango_layout_set_text(text, popup.text.c_str(), static_cast<int>(popup.text.size()));
-            int width = 0, height = 0;
-            pango_layout_get_pixel_size(text, &width, &height);
-            const double x = popup.field.x + 20, y = popup.field.y + (popup.field.height - height) / 2;
-            cairo_set_source_rgba(cr, t.legend.r, t.legend.g, t.legend.b, .95);
-            cairo_move_to(cr, x, y);
-            pango_cairo_show_layout(cr, text);
-            PangoRectangle caret;
-            pango_layout_index_to_pos(text, static_cast<int>(popup.cursor), &caret);
-            g_object_unref(text);
-            rounded(cr, {x + caret.x / PANGO_SCALE - 1, y + 4, 2, height - 8.0}, 1);
-            source(cr, t.legend);
-            cairo_fill(cr);
+            // Long endpoint paths scroll with the caret inside the field.
+            draw_typed(cr, view, popup.field, popup.text, popup.cursor, 26, false);
             using Tone = PanelView::AddressView::Tone;
             interface_label(cr, popup.message, popup.hint, 17, view.interface_font,
                             popup.tone == Tone::Error     ? t.error

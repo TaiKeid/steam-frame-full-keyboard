@@ -32,14 +32,29 @@ constexpr double alive_interval = .25;
 // Reasons the keyboard may show. Anything else from the helper is replaced, so
 // no unexpected text can reach the screen or a log.
 const std::set<std::string>& known_reasons() {
-    static const std::set<std::string> reasons{"no-microphone", "capture-stopped",  "not-configured",
-                                               "unreachable",   "timeout",          "server-error",
-                                               "bad-reply",     "key-rejected",     "rate-limited",
-                                               "backlog-full",  "keyboard-stalled", "invalid-command",
-                                               "helper-exited", "silence",          "busy",
-                                               "empty",         "invalid",          "too-long",
-                                               "model-missing", "device-failed",    "checksum",
-                                               "disk",          "quantize",         "cancelled",
+    static const std::set<std::string> reasons{"no-microphone",
+                                               "capture-stopped",
+                                               "not-configured",
+                                               "unreachable",
+                                               "timeout",
+                                               "server-error",
+                                               "bad-reply",
+                                               "rate-limited",
+                                               "backlog-full",
+                                               "keyboard-stalled",
+                                               "invalid-command",
+                                               "helper-exited",
+                                               "silence",
+                                               "busy",
+                                               "empty",
+                                               "invalid",
+                                               "too-long",
+                                               "model-missing",
+                                               "device-failed",
+                                               "checksum",
+                                               "disk",
+                                               "quantize",
+                                               "cancelled",
                                                "device-timeout"};
     return reasons;
 }
@@ -80,9 +95,8 @@ std::string tail(const std::string& text, std::size_t limit) {
 }
 } // namespace
 
-Dictation::Dictation(std::filesystem::path key_file, std::filesystem::path helper,
-                     std::vector<std::string> arguments)
-    : key_file_(std::move(key_file)), helper_(std::move(helper)), arguments_(std::move(arguments)) {
+Dictation::Dictation(std::filesystem::path helper, std::vector<std::string> arguments)
+    : helper_(std::move(helper)), arguments_(std::move(arguments)) {
 }
 
 Dictation::~Dictation() {
@@ -138,8 +152,7 @@ bool Dictation::start() {
         close(sockets[1]);
         return false;
     }
-    std::vector<std::string> args{"python3", "-I",         helper.string(),   "--fd",
-                                  "3",       "--key-file", key_file_.string()};
+    std::vector<std::string> args{"python3", "-I", helper.string(), "--fd", "3"};
     args.insert(args.end(), arguments_.begin(), arguments_.end());
     std::vector<char*> argv;
     for (auto& arg : args) {
@@ -197,10 +210,7 @@ bool Dictation::send(const std::string& data) {
 }
 
 bool Dictation::configure(const Target& target) {
-    // A server or a URL, not both; or on device only, the model alone.
-    const bool remote = !target.server.empty() || !target.url.empty();
-    if ((!target.server.empty() && !target.url.empty()) || (!remote && target.device.empty()) ||
-        !start()) {
+    if ((target.server.empty() && target.device.empty()) || !start()) {
         return false;
     }
     return send(packet(
@@ -213,7 +223,6 @@ bool Dictation::configure(const Target& target) {
                 }
             };
             add("server", t.server);
-            add("url", t.url);
             add("model", t.model);
             add("language", t.language);
             if (t.live) {
@@ -283,7 +292,7 @@ bool Dictation::test() {
 }
 
 bool Dictation::test(const Target& target) {
-    if ((target.server.empty() == target.url.empty()) || !start()) {
+    if (target.server.empty() || !start()) {
         return false;
     }
     return send(packet(
@@ -291,7 +300,6 @@ bool Dictation::test(const Target& target) {
         [](json_object* object, const void* data) {
             const auto& t = *static_cast<const Target*>(data);
             for (const auto& [key, value] : {std::pair{"server", &t.server},
-                                             {"url", &t.url},
                                              {"model", &t.model},
                                              {"language", &t.language}}) {
                 if (!value->empty()) {

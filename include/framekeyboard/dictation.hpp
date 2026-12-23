@@ -51,8 +51,7 @@ class Dictation {
         std::string reason;            // Always one of the protocol's fixed codes.
     };
     struct Target {
-        std::string server; // host[:port], the user's own server
-        std::string url;    // or a full base URL from config.json
+        std::string server; // User's server address, with optional scheme, port and path.
         std::string model, language;
         bool live{}; // also recognize each phrase as it grows (Type as I speak)
         // The on-device model file: recognition on the Frame, or with a
@@ -65,8 +64,7 @@ class Dictation {
         std::uint64_t route_id{}; // Echoed in route events, never sent to the server.
     };
     // `helper` and `arguments` exist for tests; empty uses the installed helper.
-    explicit Dictation(std::filesystem::path key_file, std::filesystem::path helper = {},
-                       std::vector<std::string> arguments = {});
+    explicit Dictation(std::filesystem::path helper = {}, std::vector<std::string> arguments = {});
     // Waits briefly for the helper to exit; only App's shutdown destroys this.
     ~Dictation();
     Dictation(const Dictation&) = delete;
@@ -115,7 +113,7 @@ class Dictation {
     bool send(const std::string& packet);
     void lost();
     void reap();
-    std::filesystem::path key_file_, helper_;
+    std::filesystem::path helper_;
     std::vector<std::string> arguments_;
     std::deque<Event> events_;
     double alive_at_{};

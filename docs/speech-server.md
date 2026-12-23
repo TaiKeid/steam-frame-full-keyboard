@@ -148,20 +148,11 @@ curl http://<server-address>:8031/v1/audio/transcriptions -F file=@jfk.wav -F la
 
 A working server answers with JSON such as `{"text":" And so my fellow Americans..."}`. If the request times out, check the firewall rule and the address the server listens on. On Windows, use `curl.exe` in PowerShell.
 
-Then enter `<server-address>:8031` in Full Keyboard's Dictation settings and press Test.
-
-## Hosted providers
-
-Instead of your own server, you can use a hosted service that speaks the same OpenAI-style protocol, such as Groq, OpenAI or Mistral. Your audio then goes to that company under its terms, and it bills per minute of audio. There are no presets in Settings yet; set it up in Desktop Mode or over SSH:
-
-1. In `~/.config/framekeyboard/config.json`, set `dictation_url` to the provider's base URL, for example `https://api.groq.com/openai/v1`, and `dictation_model` to its model name, for example `whisper-large-v3-turbo`. Check the provider's documentation for current URLs and models.
-2. Put your API key on one line in `~/.config/framekeyboard/dictation-key`, then make it readable only by you: `chmod 600 ~/.config/framekeyboard/dictation-key`.
-3. In Settings, press **Reload config**, then choose **Self-hosted** on the Dictation card and apply it, or set `dictation` to `server` in `config.json` before reloading. The card's **Test** then checks that URL.
-
-The key is sent only over HTTPS and only to that URL's host. Settings never shows the key and cannot change or delete it; `uninstall.sh --purge` removes the file with your other settings.
+Then enter `<server-address>:8031` in Full Keyboard's Dictation settings and press **Test**. The keyboard tries HTTPS first, then HTTP on the same port. For this plain HTTP setup, use `http://<server-address>:8031` to skip the HTTPS check. For a server with a trusted certificate, use `https://` to [require encryption](dictation.md#entering-the-server-address).
 
 ## Privacy
 
-- Audio and text travel unencrypted on your network. Keep the server on your own network and limit the firewall rule to the Frame's address.
+- Use a server that accepts requests without authentication. Restrict network access to the Frame.
+- With this HTTP setup, audio and text travel unencrypted on your network. Keep the server on your own network and limit the firewall rule to the Frame's address.
 - Give the Frame a fixed address in your router (a DHCP reservation), so the firewall rule keeps matching.
 - The server keeps nothing: it decodes each upload in memory and does not log transcripts with the options above.

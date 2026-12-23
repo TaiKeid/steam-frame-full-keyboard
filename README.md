@@ -178,11 +178,11 @@ Choose a mode in Settings → **Dictation**, then press **Apply and save**.
 - **Self-hosted** sends speech to a Whisper server you run on a computer on your network. [Speech server setup](docs/speech-server.md) covers Linux, macOS and Windows; only the Linux and macOS steps have been verified. **Test** checks the connection, and **Fall back to on device** uses the headset when the server cannot be reached.
 - **Off** hides the mic key.
 
-Dictation works in every bundled language except Japanese JIS. The mic key shows a headset for local recognition, a computer for your server or a cloud for a hosted provider. The controller ticks when listening starts and pulses when it stops.
+Dictation works in every bundled language except Japanese JIS. The mic key shows a headset for local recognition or a computer for your server. The controller ticks when listening starts and pulses when it stops.
 
 Privacy:
 
-- On-device audio stays on the Frame. In **Self-hosted** mode, the configured server can receive speech, queued phrases and some preceding text for context. **Test** sends silence. If the server stops responding and local fallback is enabled, the Frame handles new speech for 30 seconds. Audio captured during that interval stays local when the server returns. A plain `host:port` connection is unencrypted, so keep the server on your own network.
+- On-device audio stays on the Frame. In **Self-hosted** mode, the configured server can receive speech, queued phrases and some preceding text for context. **Test** sends silence. If the server stops responding and local fallback is enabled, the Frame handles new speech for 30 seconds. Audio captured during that interval stays local when the server returns. A bare `host:port` tries HTTPS first and can fall back to unencrypted HTTP. Use `https://` to require encryption.
 - Audio and text stay in memory only. Nothing you say or type is logged or saved, apart from the Japanese phrases [learning](docs/japanese.md#learning) keeps, the conversions [Chinese learning](docs/languages.md#chinese-engines) keeps the words [typing suggestions](docs/configuration.md#typing-suggestions) count and the labels, names and commands you type into the shortcut editor, which are kept in `shortcuts.json`, never from fields marked as password, PIN or terminal, nor from terminals the keyboard recognizes.
 - Steam’s own keyboard handles recognized Steam password fields. When a shell marks a field as a password or PIN, Full Keyboard accepts direct keystrokes, disables composition, suggestions and learning, and keeps typed characters off the clipboard.
 - Listening stops as soon as you take the headset off or it wakes from sleep, and after 60 s of silence.

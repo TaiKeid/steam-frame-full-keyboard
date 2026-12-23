@@ -189,10 +189,9 @@ Dictation was released in 0.11.0; the design is in [dictation](dictation.md). Th
 - `dictation_device_model`: the Whisper format used alongside Cohere Nano, `"small-q8_0"` (the default); `"small-q5_1"` and `"small-q4_0"` exist for comparison.
 - `dictation_fallback` defaults to `false`. Set it to `true` to use the [on-device models](dictation.md#on-device-recognition) if a server is unreachable or times out. The automatic choice between Nano and Whisper also works in **On device** mode and needs no switch.
 - `developer_options`: `true` shows development-only rows in Settings, such as the Whisper model's format.
-- `dictation_server`: the user's own speech server as `host` or `host:port`; port 8031 is assumed.
+- `dictation_server`: a [self-hosted address](dictation.md#entering-the-server-address) with an optional port and path. A bare host tries HTTPS first, then HTTP on the same port (default 8031). Explicit `https://` or `http://` fixes the protocol (default port 443 or 80). Server addresses accept bracketed IPv6 with an optional interface name or index, for example `[fe80::1%wlan0]:8031`. The interface is local to the headset and is omitted from the HTTP Host header and certificate check.
 - `dictation_server_source`: `"shell"` when a shell set the server over the [integration protocol](integration.md#dictation), which keeps the editor's text out of its prompts; absent when the user chose it. Choosing or testing a server in the Dictation card removes it.
-- `dictation_url`: instead of a server, a full base URL of a hosted OpenAI-compatible provider, such as `https://api.groq.com/openai/v1`.
-- `dictation_model`: the model name, for servers and providers that need one.
+- `dictation_model`: the optional model name for a self-hosted server that requires it.
 - `dictation_send_gap_ms`: how many milliseconds Send waits between characters, `10`, `20` (the default), `30` or `40`. Slower keeps characters in order when the Frame is busy.
 - `dictation_send_paste`: `true` makes Send, and Type as I speak for each phrase, paste through the clipboard instead of typing; the keyboard writes the clipboard but never reads it.
 - `dictation_direct`: `true` turns on Type as I speak: the mic key listens on the normal keyboard, and each phrase is typed into the focused application as soon as it is recognized, without the editor.
@@ -200,7 +199,9 @@ Dictation was released in 0.11.0; the design is in [dictation](dictation.md). Th
 
 The **Send** row sets `dictation_send_gap_ms` and `dictation_send_paste`. The card also lets you choose the mode, test a server address and toggle **Type as I speak**. Invalid values fall back independently. A bad send gap uses 20 ms. An invalid Paste or Type as I speak value disables only that option.
 
-The API key for a provider is not stored here, but in `dictation-key` beside `config.json`, readable only by the user (see [speech server setup](speech-server.md#hosted-providers)). A bad mode turns dictation off. A bad server or URL is unset in memory and disables Server mode only when no valid endpoint remains; On device mode is unaffected. Other bad dictation fields use their defaults without changing valid neighboring fields. Saving from Settings preserves the hand-edited URL and model in the file, including invalid values, so their warnings remain until corrected.
+The keyboard supports on-device and self-hosted recognition. If an older profile used `dictation_url`, the keyboard leaves the Server field empty to prevent speech from going to an unintended destination. Choose **Self-hosted**, enter your own server address, press **Test**, then **Apply and save**. This replaces the old override. Existing self-hosted profiles without an override keep their address. The keyboard does not read saved API keys.
+
+A bad mode turns dictation off. Other invalid fields fall back independently. Reload pauses listening and keeps the editor open for replies to phrases already recorded when the server address is cleared.
 
 Every bundled profile except Japanese JIS includes a `dictation` object. Set `language` to the two- or three-letter lowercase speech code, for example `"dictation": {"language": "ja"}`. The [active profile](dictation.md#languages) selects the recognizer. Nano uses the language alone. Whisper and compatible servers can also use an optional `prompt` of up to 60 characters.
 

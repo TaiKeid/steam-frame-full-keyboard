@@ -8,7 +8,7 @@ The **Dictation** setting chooses one of three modes:
 
 - **Off.**
 - **On device** (default) runs Cohere Transcribe 2.0 Nano and multilingual Whisper small offline on the CPU. The selected keyboard language and script determine which engine handles each phrase.
-- **Self-hosted** (`server`): a speech server the user runs on a computer with a capable GPU. The reference setup uses multilingual Whisper large-v3-turbo. A hosted OpenAI-compatible provider can take its place through `config.json` (see [hosted providers](#hosted-providers)).
+- **Self-hosted** (`server`): a speech server the user runs on a computer with a capable GPU. The reference setup uses multilingual Whisper large-v3-turbo.
 
 For offline use, open **Settings → Dictation**, leave **On device** selected and press **Download** beside **Model**. Confirm the 588 MB download and choose **Apply and save** if you changed modes. Already have Whisper? You can keep using it or press **Download** to add just Nano (323 MB).
 
@@ -22,7 +22,7 @@ For offline use, open **Settings → Dictation**, leave **On device** selected a
 
 ### What the keyboard configures
 
-- The keyboard asks only for the server's address, as `host:port`. Model choice and every other recognition setting live in the server's own configuration. An optional model name exists only in `config.json`, for servers without a default model.
+- The keyboard asks only for the server's address, such as `speech.local:8031` or `https://speech.local/v1`. Model choice and every other recognition setting live in the server's own configuration. An optional model name exists only in `config.json`, for servers without a default model.
 - Full Keyboard does not ship, build or vendor a speech server. Users run an existing OpenAI-compatible server; the [setup guide](speech-server.md) describes a reference setup with whisper.cpp's `whisper-server`.
 
 ## Languages
@@ -41,7 +41,7 @@ The mic key is the tall key at the bottom of the side column, below Cut, Copy an
 - **While capturing:** five vertical bars replace the mic icon. They stay in place while the speech level passes through them from right to left, each bar easing to its new height; the left ones are fainter. They are flat during silence, and silence repaints nothing.
 - **Start and stop felt in the hand:** when listening starts, the controller that last pressed gives two light rising ticks; when it stops, for any reason, one soft low pulse. Silence or a full editor can end listening while the eyes are on the text.
 - **While recognizing.** A bright segment circles the key's border while the keyboard waits for a completed phrase. It starts after you finish speaking.
-- **Where speech is recognized:** a small icon in the key's top-right corner says where phrases go: a headset for On device, a computer for Self-hosted, a cloud for a hosted provider. It tells before anyone speaks whether audio leaves the headset. In the editor it sits left of the counter. With fallback enabled it shows the headset during the active server’s retry interval. It returns to the computer or cloud for fresh speech when that interval expires, the server recovers or the selected route changes. Speech already buffered for local recognition stays local. A late result from an older route cannot change the indicator.
+- **Where speech is recognized:** a small icon in the key's top-right corner says where phrases go: a headset for On device or a computer for Self-hosted. It tells before anyone speaks whether audio leaves the headset. In the editor it sits left of the counter. With fallback enabled it shows the headset during the active server’s retry interval. It returns to the computer for fresh speech when that interval expires, the server recovers or the selected route changes. Speech already buffered for local recognition stays local. A late result from an older route cannot change the indicator.
 - **During a model download.** A slim bar on the mic key shows progress. You can start a new recording once the transfer stops and the selected recognition mode is ready.
 
 ## Dictation mode
@@ -210,7 +210,7 @@ Waiting for the recognizer, errors and the discard confirmation appear in a band
 - capture stopped by the system;
 - on-device model missing or failed to load, or the device taking too long;
 - speech server not configured, unreachable or timing out;
-- API key rejected, or rate limited by a provider;
+- too many requests to the server;
 - server error, or an unusable reply;
 - the helper exited.
 
@@ -232,36 +232,45 @@ The **Dictation** card is fourth: Languages and Layouts, General, Typing, Dictat
   - **Format** row, only with `developer_options` in `config.json`, to compare formats: 8-bit (default), 5-bit and 4-bit. 4-bit downloads the 488 MB f16 file and makes a 145 MB model from it, shown as "488 → 145 MB" when Nano is already installed, or "811 → 469 MB" with Nano so it does not look larger than 5-bit.
   - Back discards a pending format change without stopping a confirmed download. If the reopened card needs a different, missing format, Apply waits until the transfer finishes or is cancelled. Downloading that other format requires a new confirmation.
 - **Self-hosted:**
-  - A **Server** field, saved as `dictation_server`, drawn as a small recessed text field. It holds `host:port`, for example `speech.local:8031` or `192.168.1.20`; port 8031 is assumed when it is left out. The default avoids 8080, which is common and which Steam on the Frame already uses for its own debugging port.
-  - **Connection** with a **Test** button, which sends half a second of silence to the pending address before Apply, or to `dictation_url` while that is set. The result is a word or two: Reachable, Unreachable, No answer, Server error, Bad reply, Helper stopped. One Test runs at a time, and after a helper stopped, Test waits until it has exited, at most 10 s. Its answer belongs to the address it checked: an address edited meanwhile stays "Not tested", and only the checked one joins the recent servers.
+  - A **Server** field, saved as `dictation_server`, drawn as a small recessed text field. Enter a host, IP address or HTTP(S) URL. See [Entering the server address](#entering-the-server-address) for examples.
+  - **Connection** with a **Test** button, which sends half a second of silence to the pending address before Apply. If recognition is already using the helper, **Busy, retry** means no test request was sent. Press **Test** again after recognition finishes. One Test runs at a time, and after a helper stopped, Test waits until it has exited, at most 10 s. Its answer belongs to the address it checked: an address edited meanwhile stays "Not tested", and only a successful self-hosted address joins the recent servers.
   - **Fall back to on device** switch, saved as `dictation_fallback`, default off.
 - **Send:** the pace (10, 20, 30 or 40 ms) or Paste; see [Send](#send).
 - **Type as I speak** switch, saved as `dictation_direct`, default off.
 
-Hosted providers and their API keys are configured only in `config.json` and the key file; the card has no provider presets. Apply keeps `dictation_url` and `dictation_model` as they are in the file, and **Reload config** takes them from it, with `dictation_recent_servers`. All fields are listed in [configuration](configuration.md#dictation).
+The card's **Server** field is the only network destination. Apply saves the address. **Reload config** also picks up changes to the optional server model name and recent servers. See [configuration](configuration.md#dictation).
 
 ### Entering the server address
 
 Settings has no text fields of its own, and its cards cover the keys. Selecting the Server field opens an **address popup** over a dimmed Settings, with its own one-line field and a small hardcoded keyboard. The address is set rarely, so this stays deliberately simple.
 
-- **Keys:** lowercase letters, digits, and `.` `-` `:` `[` `]`, the characters a `host:port` address can hold, in a 12-column grid: `Esc 1–0 ⌫`, `q–p - .`, `a–l : [ ]`, `z–m ← → Enter`. There is no Space, Shift, Ctrl, Alt, Super, numpad, swipe or Paste; host names ignore case. Every key acts on press.
+| Example | Connection |
+| --- | --- |
+| `speech.local` or `192.168.1.20` | Try HTTPS first, then HTTP on port 8031. |
+| `speech.local:9000` | Try HTTPS first, then HTTP on port 9000. |
+| `https://speech.local/v1` | Require HTTPS on port 443 and send to `/v1/audio/transcriptions`. |
+| `http://speech.local:8031/inference` | Use HTTP only on port 8031 and send to `/inference`. |
+
+Without a scheme, the helper tries HTTPS before sending audio. If the server appears to speak plain HTTP, the helper switches to HTTP on the same port and remembers the choice for that capture. Certificate errors stop the connection. The helper never retries a submitted HTTPS request over HTTP. Use `https://` to require encryption. Explicit `https://` and `http://` use ports 443 and 80 respectively unless you include a port.
+
+- **Keys:** lowercase letters, digits, and `.` `-` `:` `/` `[` `]` in a 12-column grid: `Esc 1–0 ⌫`, `q–p - .`, `a–l : [ ]`, `z–m / ← → Enter`. There is no Space, Shift, Ctrl, Alt, Super, numpad, swipe or Paste; host names ignore case. Every key acts on press.
 - **Editing keys:** Backspace and the arrows, which repeat while held, like the editor's: after half a second, every 40 ms, and on past the panel's edge until the trigger lets go. A clear key beside the field, a circled cross, empties it; it is grayed out while the field is empty. Enter accepts the value as the pending setting, which Apply saves like any other. Esc or the popup's close button cancels. While the popup is open, nothing under it responds; it closes with Settings.
 - **No Paste:** Full Keyboard never reads the clipboard, here or anywhere else.
 - **Local only:** the popup types only into its field, never into Steam or the focused application, even with Replace native keyboard on.
 - **Size:** smaller than the main keyboard, so it fits inside the panel. The layout is hardcoded and does not follow the active layout or language.
-- **Validation:** the field takes at most 256 characters, as many as `config.json` accepts. An invalid value keeps the popup open with a short reason in red. A valid address outside the local network shows an amber warning that speech would cross the internet unencrypted. Private and link-local IPv4 and IPv6, loopback, Tailscale (`100.64.0.0/10`, `*.ts.net`), single-label names and the `.local`, `.lan`, `.home`, `.home.arpa` and `.internal` suffixes count as local.
+- **Validation:** the field takes at most 256 characters, as many as `config.json` accepts. An invalid value keeps the popup open with a short reason in red. Addresses cannot contain credentials, query strings or fragments. For addresses outside the local network, an amber warning reminds you that HTTP sends speech unencrypted. Private and link-local IPv4 and IPv6, loopback, Tailscale (`100.64.0.0/10`, `*.ts.net`), single-label names and the `.local`, `.lan`, `.home`, `.home.arpa` and `.internal` suffixes count as local.
 - **Recent servers:** up to five servers that passed Test, newest first, are offered as chips under the field; one press fills the field. They are saved as `dictation_recent_servers`.
 
 `dictation_server` can also be edited in `config.json`, over SSH or in Desktop Mode, like every other setting.
 
-Full Keyboard does not scan the network. It uses the configured address or provider URL. A **Test** checks the pending address or the configured URL. Queued speech keeps its original destination.
+Full Keyboard does not scan the network. It uses the saved server address. **Test** checks the pending address. Queued speech keeps its original destination.
 
 ### Mic key visibility
 
 The mic requires a language profile with a `dictation` object. It is unavailable in fields marked as a password or PIN. A model transfer temporarily blocks new recordings in either mode, including starts requested by a shell.
 
 - **On device** requires an executable Whisper runner and a file of the expected size for the selected Whisper format. Whisper alone is enough. Nano alone is insufficient.
-- **Self-hosted:** a server address, or `dictation_url`, is set.
+- **Self-hosted:** a server address is set.
 
 ## On-device recognition
 
@@ -321,37 +330,25 @@ The following comparisons cover Whisper small only. The **Format** setting chang
 
 ### Protocol
 
-For a server entered as `host:port`, the keyboard sends a complete phrase in a plain HTTP request using the OpenAI-style transcription format. [Live words](#type-as-i-speak) can also send partial audio before the phrase ends.
+The keyboard sends each complete phrase using the OpenAI-style transcription format over the [selected protocol](#entering-the-server-address). [Live words](#type-as-i-speak) can also send partial audio before the phrase ends.
 
-- `POST http://<host>:<port>/v1/audio/transcriptions` as `multipart/form-data`, with these fields:
+- `POST /v1/audio/transcriptions` by default, as `multipart/form-data`, with these fields:
   - `file`: the phrase as a 16 kHz mono 16-bit WAV, always named `phrase.wav`;
   - `language`: the Whisper code from the language profile;
   - `prompt`, when present, contains the profile's script hint and any permitted context. A server chosen by a shell receives only the profile hint.
   - `response_format=json` and `temperature=0`.
 - The reply is JSON with a `text` field.
-- **Path fallback:** if the server answers 404 on `/v1/audio/transcriptions`, the keyboard tries whisper.cpp's default `/inference` once, with the same fields, and remembers which path worked. A `whisper-server` started without `--inference-path` therefore works too.
+- **Custom path:** a path ending in `/v1` or `/v1/` is a base URL. The helper appends `/audio/transcriptions`, including after a prefix such as `/openai/v1`. Other non-root paths are exact endpoints.
+- **Path fallback:** with no path or just `/`, if the server answers 404 on `/v1/audio/transcriptions`, the keyboard tries whisper.cpp's default `/inference` once, with the same fields, and remembers which path worked. A `whisper-server` started without `--inference-path` therefore works too.
 - **Model name:** sent as `model` only when `dictation_model` is set in `config.json`. Some servers need it, for example Speaches unless a default model is configured; `whisper-server` ignores it.
 - **Server-side configuration:** the model, GPU, threads and decoding options belong to the server's own configuration.
-- **Timeout:** 3 s to connect and 10 s per phrase. A refused connection is retried once; that is safe because nothing is typed before the text returns. A connection that timed out is not retried, since it already took the whole 3 s.
+- **Timeout:** 3 s to connect and 10 s per phrase. The helper retries a refused connection once after 200 ms, even if it also needs to switch from HTTPS to HTTP. Both steps happen before the upload. A TCP connection timeout ends the attempt. A server that accepts TCP but ignores the TLS handshake can take up to 3 s before HTTP is tried.
 - **One recognition request at a time.** The keyboard supplies the prompt when the helper reaches a phrase. It can include the preceding phrase as inserted or edited. With live words, the first partial request and the final request share the same prompt.
 - **Reply limits:** a reply larger than 64 KB is rejected before it is parsed, and only the `text` field is read.
-- **API key:** when a key file exists, it is sent as `Authorization: Bearer <key>`, only over HTTPS, and only to the host of the configured URL. Redirects are never followed. A rejected key (HTTP 401 or 403) and a rate limit (HTTP 429) get their own error messages.
-- **Test:** sends half a second of silence and expects a valid reply. A reply with empty or invented text passes: any valid reply with a `text` field shows the server is reachable and speaks the protocol.
+- **Server access.** Use a server you control that accepts transcription requests without sign-in. The keyboard sends no credentials and does not follow redirects. HTTP 429 means the server is rate limiting requests.
+- **Test:** sends half a second of silence and expects a valid reply. The server must return UTF-8 JSON with a decodable `text` string. Empty text is valid for silence. A binary response fails the check and does not add the server to Recents.
 
 The server needs no session state between requests. A second of uncompressed speech takes about 32 KB. Live previews send the growing phrase repeatedly.
-
-### Hosted providers
-
-There are no provider presets in Settings. A hosted provider is set up in `config.json`:
-
-- **`dictation_url`:** a full base URL such as `https://api.groq.com/openai/v1`. It takes the place of `dictation_server`, and the keyboard appends `/audio/transcriptions`. Only `http` and `https` are accepted. While it is set, the Dictation card's **Test** checks this URL rather than the Server address field.
-- **`dictation_model`:** the provider's model name, for example `whisper-large-v3-turbo` on Groq.
-- **Key file:** `~/.config/framekeyboard/dictation-key`, readable only by the user, holding the API key on one line.
-  - The user fills it in Desktop Mode, by pasting into a text editor, or over SSH. Full Keyboard never reads the clipboard.
-  - The key is never written to `config.json`, which users share in bug reports, and never appears in logs, arguments or the environment. The helper reads the file itself.
-  - `uninstall.sh --purge` removes it with the other settings.
-- **Providers known to speak the protocol:** Groq, OpenAI and Mistral, each at `/v1/audio/transcriptions` (Groq under `/openai/v1`). Their prices and models change; the setup guide points to them without promising either.
-- **Not supported:** providers with their own protocols, such as Deepgram and ElevenLabs.
 
 ### Reference server
 
@@ -403,12 +400,8 @@ The repository ships instructions only, no server code; they are in [speech serv
 - **When audio leaves the Frame.** Only **Self-hosted** sends speech to the configured endpoint. It can send live previews, complete phrases and queued speech after capture stops. The prompt can include text from the editor or prior phrases. **Test** sends synthetic silence. Audio captured during local fallback stays local, including any part of the next phrase that was already buffered.
 - **On the Frame:** audio and editor text stay in memory only. No audio, transcript or editor text is logged or written to disk; the log records only lengths, codes and why a session stopped. The helper inherits no output, sends fixed error codes, and puts no text or audio into arguments, the environment or files. Neither the helper nor the engine can dump core.
 - **Clipboard:** the keyboard never reads the clipboard. It writes it only when Send, or KDE Desktop Unicode on the Typing card, is set to Paste, and when it types characters beyond ASCII into Moonlight ([streamed games](streamed-games.md#through-moonlight)); it then holds just that text.
-- **Plain HTTP on the local network:** host and port only means no encryption or authentication. Anyone on the local network can reach the server, and audio and text cross the network unencrypted. Therefore:
-  - hosts are not restricted, so hosted providers can be used. When an address is not on the local network (RFC 1918, link-local, loopback, IPv6 unique-local or link-local) or Tailscale (`100.64.0.0/10`, `*.ts.net`, encrypted by WireGuard), Settings warns that it is not local, and for plain HTTP that the traffic is unencrypted;
-  - the setup guide recommends binding the server to the LAN and firewalling it;
-  - plain HTTP to a local server is accepted without any notice.
-- **HTTPS:** an `https` address is verified against the system's certificates, which covers hosted providers. Self-signed certificates get no special handling; users who want encryption on their own network can put a reverse proxy with a real certificate in front of the server.
-- **Hosted providers:** audio goes to that company under its terms. API keys go only over HTTPS to the configured host (see [hosted providers](#hosted-providers)).
+- **Plain HTTP** sends audio and text unencrypted. A bare address allows HTTP fallback. Use it only on a trusted network and restrict server access to the Frame using the [firewall instructions](speech-server.md). Settings warns about addresses outside the local network.
+- **HTTPS:** an `https` address is verified against the system's certificates. Self-signed certificates get no special handling; users who want encryption on their own network can put a reverse proxy with a real certificate in front of the server.
 - **Other voices:** the microphone picks up nearby speech, and dictation transcribes it like the user's own.
 - **Server logs:** whether the server logs is up to its configuration; the setup guide points this out.
 - **Replies are untrusted input:** they are validated and cleaned as described under [joining and cleanup](#joining-and-cleanup), and in dictation mode they only reach the editor until Send.
@@ -438,11 +431,11 @@ Keyboard to helper:
 
 | Packet | Meaning |
 | --- | --- |
-| `{"op":"configure","server":"host:port"}` or `{"op":"configure","url":"https://…/v1"}`, or `{"op":"configure","device":"<model file>"}`, with optional `"model"`, `"language"`, `"script"`, `"turkic"`, `"live"`, `"device_prompt"` and `"withhold_context"`, and, with a server, `"device"`, `"fallback"` and `"route_id"` | Recognition target for the following session. `server` defaults to port 8031 and path `/v1`, and may fall back to `/inference`; `url` is used as given. |
+| `{"op":"configure","server":"host:port"}` or `{"op":"configure","device":"<model file>"}`, with optional `"model"`, `"language"`, `"script"`, `"turkic"`, `"live"`, `"device_prompt"` and `"withhold_context"`, and, with a server, `"device"`, `"fallback"` and `"route_id"` | Recognition target for the following session. `server` follows the [address rules](#entering-the-server-address). |
 | `{"op":"capture","on":true}` / `{"op":"capture","on":false}` | Start or resume capture, or pause it. Pausing ends the phrase being spoken, which is still recognized. |
 | `{"op":"prompt","id":N,"text":"…"}` | The prompt for phrase N, sent in answer to `ready`: the profile's script prompt, then the context, at most 200 code points in all. |
-| `{"op":"cancel"}` | Stop capture and drop every pending phrase. The helper answers `cancelled`. |
-| `{"op":"test"}`, optionally with `"server"` or `"url"`, `"model"` and `"language"` | Send half a second of silence to the configured target, or to the one given, such as an address not yet applied; phrases still waiting keep the configured target. |
+| `{"op":"cancel"}` | Stop capture and drop every pending phrase. A server test already in progress continues independently. The helper answers `cancelled`. |
+| `{"op":"test"}`, optionally with `"server"`, `"model"` and `"language"` | Send half a second of silence to the configured target, or to the one given, such as an address not yet applied; phrases still waiting keep the configured target. |
 | `{"op":"download","model":M,"directory":"…"}` / `{"op":"download-cancel"}` | Download missing files for Whisper format M and Nano into that absolute directory, or stop the download. |
 | `{"op":"alive"}` | Sent every 0.25 s while capturing, while phrases or a Test are pending, and for 5 s after. Without one for 2 s while it captures or has phrases, the helper stops capture and drops pending phrases. Idle, neither process wakes for it. |
 
@@ -465,7 +458,7 @@ Helper to keyboard:
 | `{"op":"test","ok":true}` / `{"op":"test","ok":false,"reason":R}` | The Test result. |
 | `{"op":"download","state":S,…}` | Download state: `progress` with `done` and `total` bytes, at most once per percent; `quantizing`; `ready`; or `failed` with a reason. |
 
-Error codes: `no-microphone`, `capture-stopped`, `not-configured`, `unreachable`, `timeout` (server), `model-missing`, `device-failed`, `device-timeout` (including local fallback), `server-error`, `bad-reply`, `key-rejected`, `rate-limited`, `backlog-full`, `keyboard-stalled`, `invalid-command`.
+Error codes: `no-microphone`, `capture-stopped`, `not-configured`, `unreachable`, `timeout` (server), `model-missing`, `device-failed`, `device-timeout` (including local fallback), `server-error`, `bad-reply`, `rate-limited`, `backlog-full`, `keyboard-stalled`, `invalid-command`.
 
 - **Timing.** Phrase detection counts samples, so a test recorder can stream a recording at full speed. The helper uses monotonic time for watchdogs, request limits, retry intervals and idle unloading.
 - **Backlog:** at most 8 phrases and 120 s of audio wait for recognition. Beyond that, the helper reports `backlog-full`.

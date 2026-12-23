@@ -163,26 +163,45 @@ void settings_tests() {
                 settings.dictation_server == "speech.local:8031",
             "dictation settings load");
     write_config(directory.path,
-                 R"(,"hide_numpad":true,"dictation":"server","dictation_url":"ftp://x")");
+                 R"(,"hide_numpad":true,"dictation":"server","dictation_server":"ftp://x")");
     settings = load_settings(directory.path, errors);
-    require(errors.size() == 1 && settings.dictation == "off" && settings.dictation_url.empty(),
-            "an invalid dictation field turns dictation off with an error");
+    require(errors.size() == 1 && settings.dictation == "off" && settings.dictation_server.empty(),
+            "an invalid server address blocks recognition");
     require(settings.hide_numpad && settings.active.layout == "en-us-full",
             "an invalid dictation field leaves every other setting alone");
-    for (const auto* server : {"host", "host:8031", "192.168.1.20", "[fd00::1]:9000", "a-b.local"}) {
+    for (const auto* server : {"host", "host:8031", "192.168.1.20", "[fd00::1]:9000", "a-b.local",
+                               "http://host", "https://speech.local:8443/v1", "desk/inference",
+                               "https://[fd00::1]/openai/v1/audio/transcriptions"}) {
         require(valid_dictation_server(server), "valid server addresses pass");
     }
-    for (const auto* server : {"", "host:", "host:99999", "a b", "[fd00::1", "http://host"}) {
+    for (const auto* server : {"", "host:", "host:99999", "a b", "[fd00::1", "http://", "https:///path",
+                               "ftp://desk", "http://user:pw@host", "desk/q?key=x", "desk/#x"}) {
         require(!valid_dictation_server(server), "invalid server addresses fail");
+    }
+    for (const auto* host : {"[fe80::1%wlan0]", "[fe80::1%WiFi.2]", "[fe80::1%2]", "[::1]"}) {
+        const auto server = std::string(host) + ":8031/v1";
+        require(valid_dictation_server(server) && valid_dictation_server("https://" + server) &&
+                    local_dictation_server(server),
+                "bare and explicit IPv6 addresses accept the same interface scopes");
+    }
+    for (const auto* host :
+         {"[fe80::1%]", "[fe80::1%a%b]", "[fe80::1%..]", "[fe80::1%a b]", "[fe80::1%abcdefghijklmnop]",
+          "[fe80::1%a@b]", "[abc%lo]", "[fe80:::1%lo]"}) {
+        require(!valid_dictation_server(host) && !valid_dictation_server("https://" + std::string(host)),
+                "malformed IPv6 addresses and scopes are rejected by both fields");
     }
     for (const auto* local : {"192.168.1.20:8031", "10.1.2.3", "172.20.0.1", "127.0.0.1", "100.100.1.2",
                               "169.254.1.1", "[fd00::1]:9000", "[::1]", "speech", "speech.local",
                               "box.lan", "pc.tail1234.ts.net", "nas.home.arpa"}) {
-        require(local_dictation_server(local), "private, Tailscale and local names count as local");
+        require(local_dictation_server(local) &&
+                    local_dictation_server("https://" + std::string(local) + "/v1"),
+                "private, Tailscale and local names count as local");
     }
     for (const auto* remote :
          {"8.8.8.8", "172.32.0.1", "100.128.0.1", "speech.example.com", "[2001:db8::1]:8031"}) {
-        require(!local_dictation_server(remote), "public addresses do not");
+        require(!local_dictation_server(remote) &&
+                    !local_dictation_server("http://" + std::string(remote) + "/speech.local"),
+                "a public address stays public regardless of its path");
     }
     write_config(directory.path,
                  R"(,"dictation_recent_servers":["a.local","bad host",7,"b.local:9","c","d","e","f"])");
@@ -190,9 +209,6 @@ void settings_tests() {
     require(settings.dictation_recent_servers ==
                 std::vector<std::string>{"a.local", "b.local:9", "c", "d", "e"},
             "recent servers keep five valid entries");
-    require(valid_dictation_url("https://api.example.com/openai/v1") &&
-                !valid_dictation_url("https://u@x/v1") && !valid_dictation_url("https://x/v1?key=1"),
-            "dictation URLs");
     const auto profiles = load_profiles({}, {});
     const auto& languages = profiles.languages;
     require(languages.at("en-us").dictation_language == "en" &&
@@ -409,6 +425,9 @@ while True:
                 while not os.path.exists(release):
                     time.sleep(0.01)
             sys.exit(0)  # gone before answering
+        if scenario in ("busytest", "badreply"):
+            send(op="test", ok=False, reason="busy" if scenario == "busytest" else "bad-reply")
+            continue
         if scenario == "slowtest":
             import time
             time.sleep(0.5)  # the address is edited before the answer comes
@@ -4127,7 +4146,7 @@ void fallback_tests() {
 }
 
 void fallback_route_tests() {
-    for (const std::string change : {"expiry", "endpoint", "provider"}) {
+    for (const std::string change : {"expiry", "endpoint", "path"}) {
         TemporaryDirectory directory;
         Options options;
         options.config_dir = directory.path;
@@ -4148,10 +4167,10 @@ void fallback_route_tests() {
         if (change == "endpoint") {
             auto address = json_ptr(json_tokener_parse(R"({"dictation_server":"new"})"));
             require(app.host_settings_set(address.get(), 1).first.empty(), "change server");
-        } else if (change == "provider") {
+        } else if (change == "path") {
             write_config(
                 directory.path,
-                R"(,"dictation":"server","dictation_url":"https://speech.example/v1","dictation_fallback":true)");
+                R"(,"dictation":"server","dictation_server":"https://old/v1","dictation_fallback":true)");
             app.reload();
         }
         std::ofstream(directory.path / "release-sleep-phrase").close();
@@ -4160,8 +4179,8 @@ void fallback_route_tests() {
             require(app.view().dictation_where == Icon::Headset, "active retry reports the headset");
             app.tick(10000000001.0);
         }
-        const auto expected = change == "provider" ? Icon::Cloud : Icon::Computer;
-        require(app.view().dictation_where == expected && app.view().dictation->where == expected,
+        require(app.view().dictation_where == Icon::Computer &&
+                    app.view().dictation->where == Icon::Computer,
                 "an expired or superseded route cannot label a remote capture as local");
     }
 }
@@ -5992,6 +6011,80 @@ void shell_server_tests() {
     });
 }
 
+void repeated_server_test_results() {
+    for (const auto& [scenario, expected] :
+         std::map<std::string, std::string>{{"default", "reachable"},
+                                            {"fail", "unreachable"},
+                                            {"busytest", "busy"},
+                                            {"badreply", "bad_reply"}}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        options.hosted_fd = 99;
+        use_fake_helper(options, directory.path, scenario.c_str());
+        write_config(directory.path, R"(,"dictation":"off")");
+        Sink sink;
+        ShellRouter router(sink);
+        options.shell_router = &router;
+        App app(options, router);
+        app.set_interaction_active(true);
+        auto values = json_ptr(
+            json_tokener_parse(R"({"dictation":"server","dictation_server":"https://desk/v1"})"));
+        require(app.host_settings_set(values.get(), 1).first.empty(), "shell sets the test endpoint");
+        int results = 0;
+        auto collect = [&] {
+            for (const auto& event : app.take_host_events()) {
+                json_object* test = nullptr;
+                if (event.name == "dictation" &&
+                    json_object_object_get_ex(event.fields.get(), "test", &test)) {
+                    require(json_object_get_string(test) == expected,
+                            "each test reports the correct fixed code");
+                    ++results;
+                }
+            }
+        };
+        for (int i = 1; i <= 2; ++i) {
+            require(app.host_dictation_request("dictation.test_server", nullptr).first.empty(),
+                    "repeat the same shell test");
+            wait_until(app, [&] {
+                collect();
+                return results >= i;
+            });
+            require(results == i, "each accepted Test emits one completion");
+        }
+        if (expected == "busy") {
+            open_settings(app);
+            require(field_label(app, "Busy, retry") && control_enabled(app, "dictation-test"),
+                    "a busy recognizer allows retry without reporting a network error");
+        }
+        if (expected == "reachable" || expected == "bad_reply") {
+            app.flush_settings();
+            std::vector<std::string> errors;
+            require(load_settings(directory.path, errors).dictation_server_by_shell,
+                    "shell checks do not adopt the address");
+            open_settings(app);
+            click(app, "dictation-test");
+            wait_until(app, [&] {
+                collect();
+                return results >= 3;
+            });
+            app.flush_settings();
+            const auto saved = load_settings(directory.path, errors);
+            require(results == 3 && errors.empty(), "the card reports its own result");
+            if (expected == "bad_reply") {
+                require(field_label(app, "Bad reply") && saved.dictation_server_by_shell &&
+                            saved.dictation_recent_servers.empty(),
+                        "an invalid reply cannot adopt a shell address or add it to Recents");
+            } else {
+                require(!saved.dictation_server_by_shell, "a successful card Test adopts the server");
+            }
+        }
+    }
+}
+
 // Correcting dictated text uses the layout's dead accents, as the keyboard does.
 void accent_tests() {
     TemporaryDirectory directory;
@@ -6251,6 +6344,43 @@ void card_tests() {
     const auto recent = load_settings(directory.path, errors).dictation_recent_servers;
     require(recent == std::vector<std::string>{"speech.example.local:8031", "127.0.0.1"},
             "recent servers are saved, newest first");
+
+    open_settings(app);
+    click(app, "dictation-server");
+    click(app, "address-clear");
+    const std::string endpoint =
+        "https://speech.local:8443/long-server-prefix/recognition/service/v1/audio/transcriptions";
+    type(endpoint);
+    require(app.view().address->text == endpoint &&
+                app.view().address->tone != PanelView::AddressView::Tone::Warning,
+            "the on-screen slash key types a full local endpoint");
+    click(app, "address-key-enter");
+    click(app, "dictation-test");
+    wait_until(app, [&] { return field_label(app, "Reachable"); });
+    app.back();
+    open_settings(app);
+    require(field_label(app, "Not tested"),
+            "Back restores the saved address without the discarded URL's result");
+    click(app, "dictation-server");
+    require(app.view().address->text == "speech.example.local:8031", "Back restored the saved server");
+    click(app, "address-recent-0");
+    require(app.view().address->text == endpoint, "discarded but tested URL stays in recents");
+    click(app, "address-key-enter");
+    click(app, "apply");
+    app.flush_settings();
+    const auto with_path = load_settings(directory.path, errors);
+    require(errors.empty() && with_path.dictation_server == endpoint &&
+                !with_path.dictation_recent_servers.empty() &&
+                with_path.dictation_recent_servers.front() == endpoint && sink.text.empty() &&
+                sink.keys.empty(),
+            "Test, recent servers and Apply preserve the self-hosted address locally");
+    open_settings(app);
+    require(field_label(app, "Reachable"), "Apply retains the result for the tested URL");
+    click(app, "dictation-server");
+    click(app, "address-clear");
+    click(app, "address-recent-0");
+    require(app.view().address->text == endpoint && app.view().address->cursor == endpoint.size(),
+            "a shortened recent address restores the entire URL");
 }
 
 void send_tests() {
@@ -7005,15 +7135,8 @@ void reload_tests() {
     app.tick(clock += .02);
     require(app.dictation_open() && label() == "Quit",
             "after Reload the open editor's keys follow the edited layout");
-    // Reload also takes the config-only dictation URL edited by hand: the
-    // editor's place icon turns from the user's computer to a hosted service.
-    require(app.view().dictation->where == Icon::Computer, "a self-hosted server first");
-    write_config(directory.path,
-                 R"(,"dictation":"server","dictation_server":"127.0.0.1",)"
-                 R"("dictation_url":"https://speech.example/v1","dictation_model":"whisper-1")");
-    app.reload();
-    app.tick(clock += .02);
-    require(app.view().dictation->where == Icon::Cloud, "after Reload the edited URL is used");
+    require(app.view().dictation->where == Icon::Computer,
+            "the self-hosted server indicator stays visible");
 }
 
 // Reload can change where phrases go and with which model, but only a new
@@ -7034,9 +7157,9 @@ void reload_pauses_capture() {
     wait_until(app, [&] { return !configures(directory.path).empty(); });
     app.flush_settings();
     require(app.view().dictation && app.view().dictation->capturing, "listening before Reload");
-    write_config(directory.path,
-                 R"(,"dictation":"server","dictation_server":"127.0.0.1",)"
-                 R"("dictation_url":"https://speech.example/v1","dictation_model":"whisper-1")");
+    write_config(
+        directory.path,
+        R"(,"dictation":"server","dictation_server":"https://speech.example/v1","dictation_model":"whisper-1")");
     app.reload();
     app.tick(clock += .02);
     require(!app.view().dictation->capturing, "Reload pauses listening");
@@ -7047,31 +7170,91 @@ void reload_pauses_capture() {
             "listening again sends the reloaded URL to the helper");
 }
 
-// A hosted URL from config.json is where phrases go, so the card's Test
-// checks it rather than the Server field.
-void url_test_tests() {
+void pending_phrase_on_server_removal() {
+    for (bool keep_server : {true, false}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        use_fake_helper(options, directory.path, "sleepwait");
+        const std::string server = R"(,"dictation":"server","dictation_server":"127.0.0.1")";
+        write_config(directory.path, server);
+        Sink sink;
+        App app(options, sink);
+        press(app, "Dictation");
+        press(app, "Dictation");
+        wait_until(app, [&] { return !prompts_sent(directory.path).empty(); });
+        app.flush_settings();
+        const auto before = configures(directory.path);
+        write_config(directory.path, (keep_server ? server : R"(,"dictation":"server")") +
+                                         R"(,"dictation_url":"https://desk:80310/v1")");
+        app.reload();
+        app.tick(clock += .02);
+        require(app.dictation_open() && !app.view().dictation_available &&
+                    app.view().disabled_keys.contains("Dictation"),
+                "a missing server blocks the mic but keeps the editor");
+        std::ofstream(directory.path / "release-sleep-phrase").close();
+        wait_until(app, [&] { return editor_text(app) == "Hello there."; });
+        require(!app.listening() && configures(directory.path) == before && sink.text.empty(),
+                "the previous phrase arrived once without starting a new capture");
+    }
+}
+
+// A previously overridden address must not silently become the new upload
+// destination. Selection, Test and Apply all work in the card after upgrading.
+void retired_destination_tests() {
     TemporaryDirectory directory;
     Options options;
     options.config_dir = directory.path;
     options.mode = Mode::Vr;
     options.input = InputBackend::Ei;
     options.start_enabled = true;
-    write_config(directory.path, R"(,"dictation":"server","dictation_server":"127.0.0.1",)"
-                                 R"("dictation_url":"https://speech.example/v1")");
     use_fake_helper(options, directory.path, "silent");
+    write_config(directory.path, R"(,"dictation":"server","dictation_server":"old.local",)"
+                                 R"("dictation_url":"https://retired.example/v1")");
     Sink sink;
     App app(options, sink);
+    require(!app.view().dictation_available && !app.listening() &&
+                app.host_dictation_request("dictation.start", nullptr).first == "unavailable" &&
+                app.host_dictation_request("dictation.test_server", nullptr).first == "unavailable",
+            "upgrading does not activate a dormant server");
     open_settings(app);
+    require(field_label(app, "No server set") && !control_enabled(app, "dictation-test"),
+            "the server card waits for an explicit address");
+    click(app, "dictation-server");
+    require(app.view().address->text.empty(), "neither old destination is preselected");
+    const std::string address = "https://desk.local:8031/v1";
+    for (char c : address) {
+        click(app, std::string("address-key-") + c);
+    }
+    click(app, "address-key-enter");
     click(app, "dictation-test");
     wait_until(app, [&] { return field_label(app, "Reachable"); });
+    app.flush_settings();
+    std::vector<std::string> errors;
+    require(load_settings(directory.path, errors).dictation_server.empty(),
+            "a successful Test alone does not enable the server");
+    click(app, "apply");
+    app.flush_settings();
+    app.reload();
+    const auto settings = load_settings(directory.path, errors);
+    require(errors.empty() && settings.dictation_server == address &&
+                settings.dictation_recent_servers == std::vector<std::string>{address},
+            "only the chosen self-hosted server survives Apply and Reload");
+    press(app, "Dictation");
+    wait_until(app, [&] { return !configures(directory.path).empty(); });
     std::ifstream log(directory.path / "tests");
-    std::string line, last;
-    while (std::getline(log, line)) {
-        last = line;
+    std::string line;
+    std::getline(log, line);
+    const auto configured = configures(directory.path);
+    for (const auto& packet : {line, configured}) {
+        require(packet.find(address) != std::string::npos &&
+                    packet.find("old.local") == std::string::npos &&
+                    packet.find("retired.example") == std::string::npos,
+                "Test and the next capture use the same explicitly chosen server");
     }
-    require(last.find(R"("url": "https://speech.example/v1")") != std::string::npos &&
-                last.find(R"("server")") == std::string::npos,
-            "Test checks the configured URL, not the Server field");
 }
 
 void selection_tests() {
@@ -7315,7 +7498,8 @@ int main(int argc, char** argv) {
         suspend_input_tests();
         reload_tests();
         reload_pauses_capture();
-        url_test_tests();
+        pending_phrase_on_server_removal();
+        retired_destination_tests();
         selection_tests();
         scroll_tests();
         paste_tests();
@@ -7358,6 +7542,7 @@ int main(int argc, char** argv) {
         hosted_direct_target_tests();
         hosted_sink_direct_tests();
         shell_server_tests();
+        repeated_server_test_results();
         hosted_capture_changes();
         hosted_start_during_download_tests();
         hosted_start_modal_tests();

@@ -634,7 +634,7 @@ struct PanelView {
     // segment circles the mic key's border, at 30 fps, until their text is back.
     bool dictation_recognizing{};
     // Where speech is recognized, a small icon in the mic key's corner on
-    // the keyboard: the headset, the user's computer or a hosted provider.
+    // the keyboard: the headset or the user's server.
     Icon dictation_where{Icon::None};
     // A speech model download, 0–1, or below 0 while it is prepared: the mic
     // key shows, disabled, with the progress along its foot.

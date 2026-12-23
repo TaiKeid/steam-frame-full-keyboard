@@ -22,11 +22,12 @@ json_object* string_array(const std::vector<std::string>& values) {
     }
     return array;
 }
-// The Dictation card's Test answers, kept by key (App::dictation_test_), as
+// The Dictation card's Test answers, kept by key (App::server_test_.result), as
 // fixed protocol codes.
 std::string test_code(const std::string& key) {
     static const std::map<std::string, std::string> codes{
         {"setting.dictation-test.reachable", "reachable"},
+        {"setting.dictation-test.busy", "busy"},
         {"setting.dictation-test.unreachable", "unreachable"},
         {"setting.dictation-test.no-answer", "no_answer"},
         {"setting.dictation-test.server-error", "server_error"},
@@ -701,6 +702,20 @@ JsonPtr App::host_theme() const {
     return object;
 }
 
+// Test completions are events, even when two consecutive answers match.
+void App::host_test_finished() {
+    if (!hosted()) {
+        return;
+    }
+    const auto dictation = host_dictation();
+    auto fields = json_ptr(json_object_new_object());
+    json_object_object_add(fields.get(), "state",
+                           json_object_get(json_object_object_get(dictation.get(), "state")));
+    json_object_object_add(fields.get(), "test",
+                           json_object_new_string(test_code(server_test_.result).c_str()));
+    host_event("dictation", std::move(fields));
+}
+
 void App::host_download_finished(const char* outcome) {
     if (!hosted()) {
         return;
@@ -781,18 +796,17 @@ std::pair<std::string, JsonPtr> App::host_dictation_request(const std::string& o
         return {std::string{}, std::move(none)};
     }
     if (op == "dictation.test_server") {
-        if (settings_.dictation_server.empty() && settings_.dictation_url.empty()) {
+        if (settings_.dictation_server.empty()) {
             return {"unavailable", std::move(none)};
         }
         // A helper still cleaning up cannot take a test yet; answering ok then
         // would leave the shell waiting for a result that never comes.
-        if (testing_server_ || (dictation_ && !dictation_->ready_to_start()) ||
+        if (server_test_.pending() || (dictation_ && !dictation_->ready_to_start()) ||
             (settings_open_ && pending_dictation_server_ != settings_.dictation_server)) {
             return {"busy", std::move(none)};
         }
         pending_dictation_server_ = settings_.dictation_server;
-        host_.test_by_shell = true;
-        test_dictation_server();
+        test_dictation_server(true);
         return {std::string{}, std::move(none)};
     }
     if (op == "dictation.model") {
@@ -884,7 +898,7 @@ void App::activate_update() {
 
 void App::host_settings_changed(const Settings& before, const char* source) {
     route_desktop_text(); // every saved settings change passes here
-    if (before.dictation != settings_.dictation || before.dictation_url != settings_.dictation_url ||
+    if (before.dictation != settings_.dictation ||
         before.dictation_server != settings_.dictation_server ||
         before.dictation_fallback != settings_.dictation_fallback ||
         before.dictation_device_model != settings_.dictation_device_model) {
@@ -982,18 +996,6 @@ void App::host_tick(double now) {
         json_object_object_add(fields.get(), "download",
                                json_object_get(json_object_object_get(dictation.get(), "download")));
         host_event("dictation", std::move(fields), true);
-    }
-    // A Test's answer, as a fixed code.
-    if (!testing_server_ && host_.test_reported != dictation_test_) {
-        host_.test_reported = dictation_test_;
-        if (const auto code = test_code(dictation_test_);
-            !code.empty() && dictation_test_ != "setting.dictation-test.testing") {
-            auto fields = json_ptr(json_object_new_object());
-            json_object_object_add(fields.get(), "state", json_object_new_string(current.c_str()));
-            json_object_object_add(fields.get(), "test", json_object_new_string(code.c_str()));
-            host_event("dictation", std::move(fields));
-        }
-        host_.test_by_shell = false;
     }
 }
 } // namespace framekeyboard

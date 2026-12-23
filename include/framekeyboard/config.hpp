@@ -199,16 +199,14 @@ struct Settings {
     // SteamOS's Desktop: non-ASCII text is pasted instead of typed as Unicode entry.
     bool desktop_unicode_paste{};
     // Dictation (docs/dictation.md). The Dictation card in Settings edits the
-    // mode and server; the URL and model are kept as they are in the file. An
-    // invalid field falls back on its own; a bad mode turns dictation off.
+    // mode and server. An optional self-hosted model name stays in the file.
     // "off", "server" or "device"; on device by default, which needs the
     // model downloaded first (owner, 2026-10-27).
     std::string dictation{"device"};
-    std::string dictation_server; // host[:port]
+    std::string dictation_server; // [http[s]://]host[:port][/path]
     // A shell set dictation_server over the protocol (docs/integration.md,
     // Dictation): its phrases go without the editor's text as context.
     bool dictation_server_by_shell{};
-    std::string dictation_url; // or a full base URL
     std::string dictation_model;
     // Milliseconds between characters while Send types: 20, 30 or 40. Slower
     // keeps their order under heavy load (docs/dictation.md, Send).
@@ -249,7 +247,6 @@ int device_model_kept_bytes(const std::string& model);
 // names, single-label names and the local suffixes. Others get a warning,
 // as speech to them would cross the internet unencrypted.
 bool local_dictation_server(const std::string& server);
-bool valid_dictation_url(const std::string& url);
 
 fs::path default_config_dir();
 // Defaults are embedded. Reload may retain a previous valid user override on errors.

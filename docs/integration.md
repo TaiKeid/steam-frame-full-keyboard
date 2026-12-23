@@ -225,11 +225,11 @@ Settings written over the protocol persist, exactly like the same change in Sett
 | `haptic_effect` | `a` to `f` |
 | `haptic_volume` | 25, 50, 75 or 100 (percent) |
 | `dictation` | `off`, `server`, `device` |
-| `dictation_server` | `host[:port]`, validated like the Dictation card; see [Dictation](#dictation) |
+| `dictation_server` | [Server address](dictation.md#entering-the-server-address) with an optional scheme, port and path, validated like the Dictation card |
 | `dictation_send_gap` | 10, 20, 30 or 40 (ms) |
 | `dictation_send_paste`, `dictation_direct`, `dictation_fallback` | boolean |
 
-Not writable: `replace_native_keyboard`, `start_with_steamos` and `streaming_support` (standalone-only, see [modes](#standalone-and-hosted-modes)), `developer_options`, `dictation_device_model`, `dictation_url`, `dictation_model`, and favorites (read-only in protocol 1). Any key not in the table above returns `invalid_setting`. Like operations and fields, keys may be added within protocol 1 (`vibration` came after 0.16.0): `settings.get` returns the keys this release supports, so a shell ignores keys it does not know and checks one it needs before writing it.
+Not writable: `replace_native_keyboard`, `start_with_steamos` and `streaming_support` (standalone-only, see [modes](#standalone-and-hosted-modes)), `developer_options`, `dictation_device_model`, `dictation_model`, and favorites (read-only in protocol 1). Any key not in the table above returns `invalid_setting`. Like operations and fields, keys may be added within protocol 1 (`vibration` came after 0.16.0): `settings.get` returns the keys this release supports, so a shell ignores keys it does not know and checks one it needs before writing it.
 
 - `settings.set` is all-or-nothing: one invalid value rejects the request with `invalid_setting` and the key name.
 - `ok` means validated and applied. Saving is asynchronous and the writer coalesces snapshots, so the save result comes later as a `saved` event listing the `requests` (their `id`s) it covers, with `ok` true or false.
@@ -243,12 +243,13 @@ Not writable: `replace_native_keyboard`, `start_with_steamos` and `streaming_sup
 | --- | --- |
 | `dictation.start` | Opens dictation the same way the mic key does. Returns `unavailable` while speech models download and `busy` if a dialog or pending Settings decision would be displaced. Without Type as I speak, capture requires an open editor. |
 | `dictation.stop` | Stops capture; recognized text stays in the dictation editor |
-| `dictation.test_server` | Tests `dictation_server`, or `dictation_url` when `config.json` sets one, like the card's Test; `busy` while a test runs, the previous dictation helper is still shutting down, or Settings holds an unapplied server address |
+| `dictation.test_server` | Tests the saved `dictation_server`. Returns `busy` while a test runs, the previous dictation helper is still shutting down, or Settings holds an unapplied server address |
 | `dictation.model` | `action`: `status` or `download`. A download request returns `busy` if it would replace a Settings dialog, an open picker or an unapplied format choice. |
 
 - The dictation editor stays inside the keyboard. Its text reaches the target only through the user's Send, or per phrase with Type as I speak, and so through the normal output path or the sink.
 - Words that Type as I speak has already typed are commits. Its partial hypotheses are never sent.
-- `dictation` events report only `state` (`off`, `idle`, `listening`, `recognizing`, `paused`, `error`), the microphone level (0–100, at most 10 per second), error codes, download progress in bytes, `model_ready` (whether on-device recognition is usable) and `download_result` (`ready`, `cancelled` or `failed`) when a download ends, even before its first progress update, and `test` with a Test's result (`reachable`, `unreachable`, `no_answer`, `server_error`, `bad_reply`, `helper_stopped`). They never contain partial, phrase or editor text.
+- Each accepted server test produces its own `dictation` event for subscribers, even when consecutive results match.
+- `dictation` events report only `state` (`off`, `idle`, `listening`, `recognizing`, `paused`, `error`), the microphone level (0–100, at most 10 per second), error codes, download progress in bytes, `model_ready` (whether on-device recognition is usable) and `download_result` (`ready`, `cancelled` or `failed`) when a download ends, even before its first progress update, and `test` with a Test's result (`reachable`, `unreachable`, `busy` when recognition prevented the check, `no_answer`, `server_error`, `bad_reply`, `helper_stopped`). They never contain partial, phrase or editor text.
 - `dictation.model` with `action: "status"` returns the selected Whisper format in `model`, plus `ready`, `downloading` and `megabytes`. Both `ready` and the event field `model_ready` mean that the Whisper runner and the selected file are usable. A Whisper-only installation can report `ready: true` and `megabytes: 323` when Nano is available to download.
 - `download` requests one confirmation on the panel for all missing or incomplete files. A failed or cancelled Nano transfer can leave Whisper ready. Use `download_result` to check the transfer outcome. During any transfer, `dictation.start` is unavailable even when `ready` is true.
 

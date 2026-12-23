@@ -593,12 +593,18 @@ std::vector<Control> App::controls() const {
             double x = panel.x + 30;
             const auto& recent = settings_.dictation_recent_servers;
             for (std::size_t i = 0; i < recent.size(); ++i) {
-                const double width = 32 + 11.5 * static_cast<double>(recent[i].size());
+                // Keep long URLs selectable without crowding out the whole row.
+                const auto& address = recent[i];
+                const auto label = address.size() <= 48 ? address
+                                                        : address.substr(0, 32) + "…" +
+                                                              address.substr(address.size() - 15);
+                const double width =
+                    32 + 11.5 * static_cast<double>(std::min<std::size_t>(48, address.size()));
                 if (x + width > panel.x + panel.width - 30) {
                     break;
                 }
-                add({ControlKind::AddressRecent, 0, recent[i]},
-                    {"address-recent-" + std::to_string(i), recent[i], {x, panel.y + 172, width, 40}});
+                add({ControlKind::AddressRecent, 0, address},
+                    {"address-recent-" + std::to_string(i), label, {x, panel.y + 172, width, 40}});
                 x += width + 10;
             }
             add({ControlKind::AddressKey, 0, "clear"},
@@ -612,13 +618,13 @@ std::vector<Control> App::controls() const {
                 {"esc", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "backspace"},
                 {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "-", "."},
                 {"a", "s", "d", "f", "g", "h", "j", "k", "l", ":", "[", "]"},
-                {"z", "x", "c", "v", "b", "n", "m", "left", "right", "enter"}};
+                {"z", "x", "c", "v", "b", "n", "m", "/", "left", "right", "enter"}};
             constexpr double key = 70, height = 56, gap = 8;
             for (std::size_t r = 0; r < rows.size(); ++r) {
                 double left = panel.x + (panel.width - (12 * (key + gap) - gap)) / 2;
                 const double top = panel.y + 230 + static_cast<double>(r) * (height + gap);
                 for (const auto& value : rows[r]) {
-                    const double width = value == "enter" ? 3 * key + 2 * gap : key;
+                    const double width = value == "enter" ? 2 * key + gap : key;
                     Control control{"address-key-" + value,
                                     value == "esc"     ? "Esc"
                                     : value == "left"  ? "←"
@@ -948,11 +954,16 @@ void App::update_settings_ui() {
     auto test = field(ControlKind::DictationTest,
                       SettingField{"dictation-test", tr("setting.dictation-test"),
                                    tr("button.dictation-test"), ControlStyle::Button});
-    test.note = tr(!dictation_test_.empty() ? dictation_test_
-                   : test_address().empty() ? "setting.dictation-test.no-server"
-                                            : "setting.dictation-test.not-tested");
+    const auto& address = pending_dictation_server_;
+    if (address.empty()) {
+        test.note = tr("setting.dictation-test.no-server");
+    } else if (address != server_test_.address) {
+        test.note = tr("setting.dictation-test.not-tested");
+    } else {
+        test.note = tr(server_test_.pending() ? "setting.dictation-test.testing" : server_test_.result);
+    }
     test.enabled =
-        !test_address().empty() && !testing_server_ && (!dictation_ || dictation_->ready_to_start());
+        !address.empty() && !server_test_.pending() && (!dictation_ || dictation_->ready_to_start());
     // On device (docs/dictation.md, On-device recognition): the model's row
     // and its development format.
     std::vector<SettingField> dictation_fields{field(
@@ -1723,7 +1734,8 @@ PanelView App::build_view(bool picker) const {
                                 {{"percent", static_cast<long long>(*v.dictation_download * 100)}});
         }
     }
-    if (direct_ && (direct_blocked_ || output_.retry_available())) {
+    if ((direct_ && (direct_blocked_ || output_.retry_available())) ||
+        (dictation_open_ && settings_.dictation == "server" && settings_.dictation_server.empty())) {
         v.disabled_keys.insert("Dictation");
     }
     v.dictation_levels = mic_levels_;
@@ -3874,7 +3886,6 @@ void App::reload() {
         settings_.dictation_direct = updated_settings.dictation_direct;
         settings_.dictation = updated_settings.dictation;
         settings_.dictation_server = updated_settings.dictation_server;
-        settings_.dictation_url = updated_settings.dictation_url;
         settings_.dictation_model = updated_settings.dictation_model;
         settings_.dictation_recent_servers = updated_settings.dictation_recent_servers;
         settings_.dictation_server_by_shell = updated_settings.dictation_server_by_shell;
@@ -9501,8 +9512,12 @@ bool App::dictation_available(bool keep_editor) const {
     if (settings_.dictation == "device") {
         return model_ready(settings_.dictation_device_model);
     }
-    return settings_.dictation == "server" &&
-           (!settings_.dictation_server.empty() || !settings_.dictation_url.empty());
+    if (settings_.dictation != "server") {
+        return false;
+    }
+    // Losing the server address on Reload blocks new audio, not replies
+    // for phrases that were already recorded.
+    return keep_editor || !settings_.dictation_server.empty();
 }
 
 void App::open_dictation() {
@@ -10066,7 +10081,8 @@ bool App::start_capture() {
         dictation_message(tr("dictation.problem.device-failed"), true);
         return false;
     }
-    if (download_ || capturing_ || sending_ || send_wait_since_) {
+    if (download_ || capturing_ || sending_ || send_wait_since_ ||
+        (settings_.dictation != "device" && settings_.dictation_server.empty())) {
         return false;
     }
     if (dictation_open_ && !editor_.can_dictate()) {
@@ -10082,11 +10098,9 @@ bool App::start_capture() {
     if (settings_.dictation == "device") {
         target.device = model_path(settings_.dictation_device_model).string();
     } else {
-        // A URL from config.json replaces the server address.
-        (settings_.dictation_url.empty() ? target.server : target.url) =
-            settings_.dictation_url.empty() ? settings_.dictation_server : settings_.dictation_url;
+        target.server = settings_.dictation_server;
         target.model = settings_.dictation_model;
-        target.withhold_context = settings_.dictation_server_by_shell && settings_.dictation_url.empty();
+        target.withhold_context = settings_.dictation_server_by_shell;
         target.live = !dictation_open_; // Type as I speak types words as they settle
         if (settings_.dictation_fallback && model_ready(settings_.dictation_device_model)) {
             target.device = model_path(settings_.dictation_device_model).string();
@@ -10104,8 +10118,7 @@ bool App::start_capture() {
     }
     // Use the configured route, including fallback only when it is available.
     constexpr double local = 30, server = 10, margin = 5;
-    capture_limit_ = margin + (target.device.empty() ? 0 : local) +
-                     (target.server.empty() && target.url.empty() ? 0 : server);
+    capture_limit_ = margin + (target.device.empty() ? 0 : local) + (target.server.empty() ? 0 : server);
     // Listening again before the last session's phrases are typed continues
     // that session, its spacing and context included.
     const bool new_session = !dictation_open_ && !direct_active();
@@ -10234,7 +10247,7 @@ Icon App::recognition_place() const {
     if (settings_.dictation_fallback && fallback_until_ > 0) {
         return Icon::Headset;
     }
-    return settings_.dictation_url.empty() ? Icon::Computer : Icon::Cloud;
+    return Icon::Computer;
 }
 
 bool App::recognizing() const {
@@ -10828,7 +10841,6 @@ const char* dictation_problem(const std::string& reason) {
         {"device-timeout", "dictation.problem.device-timeout"},
         {"server-error", "dictation.problem.server-error"},
         {"bad-reply", "dictation.problem.bad-reply"},
-        {"key-rejected", "dictation.problem.key-rejected"},
         {"rate-limited", "dictation.problem.rate-limited"},
         {"backlog-full", "dictation.problem.backlog-full"},
         {"keyboard-stalled", "dictation.problem.keyboard-stalled"},
@@ -10985,11 +10997,9 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         if (event.reason == "helper-exited") {
             invalidate_dictation_route();
         }
-        if (event.reason == "helper-exited" && testing_server_) {
+        if (event.reason == "helper-exited" && server_test_.pending()) {
             // No answer will come; Test can start a new helper.
-            testing_server_.reset();
-            dictation_test_ = "setting.dictation-test.helper-stopped";
-            update_settings_ui();
+            finish_server_test("setting.dictation-test.helper-stopped");
         }
         if (event.reason == "helper-exited" && download_) {
             // Nothing will report on the download; the mic key and Settings
@@ -11055,12 +11065,12 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         dirty = true;
         break;
     case Kind::Test:
-        // Only the Dictation card's Test asks. The line under the row label is
-        // narrow, so the answer is a word or two.
         {
-            const auto tested = testing_server_.value_or(pending_dictation_server_);
-            testing_server_.reset();
-            if (event.ok && !host_.test_by_shell && tested == settings_.dictation_server &&
+            if (!server_test_.pending()) {
+                break;
+            }
+            const auto& tested = server_test_.address;
+            if (event.ok && !server_test_.by_shell && tested == settings_.dictation_server &&
                 settings_.dictation_server_by_shell) {
                 settings_.dictation_server_by_shell = false; // tested in the card: the user's now
             }
@@ -11072,21 +11082,15 @@ void App::dictation_event(const Dictation::Event& event, double now) {
                 recent.resize(std::min<std::size_t>(recent.size(), 5));
                 save();
             }
-            if (tested != test_address()) {
-                // The address changed while it ran: the new one is still untested.
-                update_settings_ui();
-                dirty = true;
-                break;
-            }
-            dictation_test_ = event.ok                          ? "setting.dictation-test.reachable"
-                              : event.reason == "timeout"       ? "setting.dictation-test.no-answer"
-                              : event.reason == "server-error"  ? "setting.dictation-test.server-error"
-                              : event.reason == "bad-reply"     ? "setting.dictation-test.bad-reply"
-                              : event.reason == "helper-exited" ? "setting.dictation-test.helper-stopped"
-                              : event.reason == "not-configured" ? "setting.dictation-test.no-server"
-                                                                 : "setting.dictation-test.unreachable";
-            update_settings_ui();
-            dirty = true;
+            finish_server_test(
+                event.ok                           ? "setting.dictation-test.reachable"
+                : event.reason == "busy"           ? "setting.dictation-test.busy"
+                : event.reason == "timeout"        ? "setting.dictation-test.no-answer"
+                : event.reason == "server-error"   ? "setting.dictation-test.server-error"
+                : event.reason == "bad-reply"      ? "setting.dictation-test.bad-reply"
+                : event.reason == "helper-exited"  ? "setting.dictation-test.helper-stopped"
+                : event.reason == "not-configured" ? "setting.dictation-test.no-server"
+                                                   : "setting.dictation-test.unreachable");
             break;
         }
     }
@@ -11171,10 +11175,7 @@ void App::address_key(const std::string& key) {
         } else if (!valid_dictation_server(entry.text)) {
             entry.error = "dictation.server.invalid";
         } else {
-            if (entry.text != pending_dictation_server_) {
-                pending_dictation_server_ = entry.text;
-                dictation_test_.clear();
-            }
+            pending_dictation_server_ = entry.text;
             address_.reset();
             update_settings_ui();
         }
@@ -11191,7 +11192,7 @@ void App::address_key(const std::string& key) {
         entry.cursor = std::min(entry.cursor + 1, entry.text.size());
     } else if (key.size() == 1 && entry.text.size() < 256) { // config.json's text limit
         // Only the popup's own characters ever arrive: lowercase letters,
-        // digits and . - : [ ].
+        // digits and . - : / [ ].
         entry.text.insert(entry.cursor++, key);
         entry.error.clear();
     }
@@ -11200,8 +11201,7 @@ void App::address_key(const std::string& key) {
 Dictation& App::dictation() {
     if (!dictation_) {
         dictation_ =
-            std::make_unique<Dictation>(options_.config_dir / "dictation-key", options_.dictation_helper,
-                                        options_.dictation_arguments);
+            std::make_unique<Dictation>(options_.dictation_helper, options_.dictation_arguments);
     }
     return *dictation_;
 }
@@ -11310,30 +11310,30 @@ void App::delete_model(const std::string& model) {
     dirty = true;
 }
 
-// What Test checks: a hosted URL from config.json, where phrases then go, or
-// else the Server field as edited, before Apply.
-std::string App::test_address() const {
-    return settings_.dictation_url.empty() ? pending_dictation_server_ : settings_.dictation_url;
-}
-
-void App::test_dictation_server() {
-    const auto address = test_address();
-    if (address.empty() || testing_server_ || (dictation_ && !dictation_->ready_to_start())) {
+void App::test_dictation_server(bool by_shell) {
+    const auto& address = pending_dictation_server_;
+    if (address.empty() || server_test_.pending() || (dictation_ && !dictation_->ready_to_start())) {
         return;
     }
     pause_capture();
     dictation();
     // Phrases still waiting keep the target they were spoken for.
     Dictation::Target target;
-    (settings_.dictation_url.empty() ? target.server : target.url) = address;
+    target.server = address;
     target.model = settings_.dictation_model;
     target.language = profiles_.languages.at(settings_.active.language).dictation_language;
-    if (dictation_->test(target)) {
-        testing_server_ = address;
-        dictation_test_ = "setting.dictation-test.testing";
-    } else {
-        dictation_test_ = "setting.dictation-test.helper-stopped";
+    server_test_ = {address, by_shell, {}};
+    if (!dictation_->test(target)) {
+        finish_server_test("setting.dictation-test.helper-stopped");
+        return;
     }
+    update_settings_ui();
+    dirty = true;
+}
+
+void App::finish_server_test(const char* result) {
+    server_test_.result = result;
+    host_test_finished();
     update_settings_ui();
     dirty = true;
 }
@@ -11346,7 +11346,7 @@ bool App::tick_dictation(double now) {
     // The helper watches for the keep-alive only while it captures or has
     // phrases or a test in hand; otherwise neither process needs to wake. It
     // goes on a few seconds longer, so no transition can miss it.
-    if (capturing_ || phrases_pending() || send_wait_since_ || testing_server_) {
+    if (capturing_ || phrases_pending() || send_wait_since_ || server_test_.pending()) {
         alive_until_ = now + 5;
     }
     const bool helper_ready = dictation_->ready_to_start();
@@ -11365,7 +11365,7 @@ bool App::tick_dictation(double now) {
     // where Test may still use it, has closed and nothing it does is under
     // way. The next use starts it again.
     if (settings_.dictation == "off" && dictation_->running() && !settings_open_ && !capturing_ &&
-        !phrases_pending() && !send_wait_since_ && !testing_server_ && !download_ && !direct_) {
+        !phrases_pending() && !send_wait_since_ && !server_test_.pending() && !download_ && !direct_) {
         std::cout << "Dictation is off: stopping its helper.\n" << std::flush;
         dictation_->stop();
     }

@@ -110,12 +110,10 @@ void scripted_protocol(const fs::path& directory) {
     const auto script = directory / "fake_helper.py";
     std::ofstream(script) << fake_helper;
     const auto log = directory / "received.log";
-    Dictation dictation(directory / "dictation-key", script,
-                        {"--scenario", "main", "--log", log.string()});
+    Dictation dictation(script, {"--scenario", "main", "--log", log.string()});
     require(!dictation.running(), "the helper starts only when needed");
-    require(!dictation.configure({}), "a target needs a server or a URL");
-    require(!dictation.configure({"host", "https://x/v1", "", ""}), "not both a server and a URL");
-    require(dictation.configure({"127.0.0.1:8031", "", "", "en"}) && dictation.running(),
+    require(!dictation.configure({}), "a target needs a server or a local model");
+    require(dictation.configure({"127.0.0.1:8031", "", "en"}) && dictation.running(),
             "configure starts the helper");
 
     std::vector<Dictation::Event> seen;
@@ -176,9 +174,8 @@ void scripted_protocol(const fs::path& directory) {
 
 void exit_is_reported(const fs::path& directory) {
     const auto script = directory / "fake_helper.py";
-    Dictation dictation(directory / "dictation-key", script,
-                        {"--scenario", "exit", "--log", (directory / "exit.log").string()});
-    require(dictation.configure({"host", "", "", ""}), "configure starts the helper");
+    Dictation dictation(script, {"--scenario", "exit", "--log", (directory / "exit.log").string()});
+    require(dictation.configure({"host", "", ""}), "configure starts the helper");
     require(wait_for(dictation, Dictation::Event::Kind::Error).reason == "helper-exited",
             "a helper that exits is reported");
     require(!dictation.running(), "a lost helper is no longer running");
@@ -186,9 +183,8 @@ void exit_is_reported(const fs::path& directory) {
 
 void deliberate_stop_is_quiet(const fs::path& directory) {
     const auto script = directory / "fake_helper.py";
-    Dictation dictation(directory / "dictation-key", script,
-                        {"--scenario", "main", "--log", (directory / "stop.log").string()});
-    require(dictation.configure({"host", "", "", ""}), "configure starts the helper");
+    Dictation dictation(script, {"--scenario", "main", "--log", (directory / "stop.log").string()});
+    require(dictation.configure({"host", "", ""}), "configure starts the helper");
     dictation.stop();
     require(!dictation.running() && dictation.wait_stopped(5), "stop ends the helper");
     dictation.tick(now());
@@ -220,10 +216,10 @@ void children_stop_with_the_helper(const fs::path& directory) {
     const auto script = directory / "fake_helper.py";
     for (const std::string scenario : {"orphan", "stuck"}) {
         const auto pid_file = directory / (scenario + ".pid");
-        Dictation dictation(directory / "dictation-key", script,
+        Dictation dictation(script,
                             {"--scenario", scenario, "--log", (directory / (scenario + ".log")).string(),
                              "--pid", pid_file.string()});
-        require(dictation.configure({"host", "", "", ""}), "configure starts the helper");
+        require(dictation.configure({"host", "", ""}), "configure starts the helper");
         pid_t child = 0;
         for (int i = 0; i < 500 && !child; ++i) {
             std::ifstream input(pid_file);
@@ -251,8 +247,8 @@ void real_helper(const fs::path& directory, const fs::path& helper) {
             "pick a free local port");
     close(probe);
     const auto port = ntohs(address.sin_port);
-    Dictation dictation(directory / "dictation-key", helper);
-    require(dictation.configure({"127.0.0.1:" + std::to_string(port), "", "", "en"}),
+    Dictation dictation(helper);
+    require(dictation.configure({"127.0.0.1:" + std::to_string(port), "", "en"}),
             "start the real helper");
     require(dictation.test(), "send a test");
     const auto result = wait_for(dictation, Dictation::Event::Kind::Test);
