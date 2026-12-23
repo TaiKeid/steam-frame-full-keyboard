@@ -672,10 +672,16 @@ class App {
         unsigned pointer;
         OutputFocus destination;
         std::string id, action;
-        bool matches(const Key& key) const {
-            return key.action_kind == ActionKind::Dictation && id == key.id && action == key.action;
+        std::uint64_t route;
+        bool was_listening;
+        bool matches(const Key& key, const App& app) const {
+            // A mic gesture belongs to the capture state and destination at
+            // press time. A pause before release must never turn Stop into Start.
+            return key.action_kind == ActionKind::Dictation && id == key.id && action == key.action &&
+                   (action != "mic" || (route == app.route_id_ && was_listening == app.capturing_));
         }
     };
+    DictationPress snapshot_dictation_press(unsigned pointer, const Key& key) const;
     struct HeldInput {
         enum class Kind { Key, Pick, Down, Move, Up, Cancel, Control, Shortcut, ShortcutStop } kind{};
         Key key;

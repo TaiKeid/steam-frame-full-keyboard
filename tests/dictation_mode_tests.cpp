@@ -5951,6 +5951,29 @@ void hosted_capture_changes() {
                         app.listening(),
                     "host starts capture");
         };
+        const auto hold_mic = [&](auto while_held) {
+            const auto [x, y] = key_center(app, "Dictation");
+            app.down(0, x, y, clock);
+            while_held();
+            app.up(0, x, y);
+            app.tick(clock += .01);
+        };
+        const auto change_server = [&](const char* address) {
+            auto values = json_ptr(json_object_new_object());
+            json_object_object_add(values.get(), "dictation_server", json_object_new_string(address));
+            require(app.host_settings_set(values.get(), 4).first.empty() && !app.listening(),
+                    "changing the server pauses the current capture");
+        };
+        hold_mic([&] { change_server("http://desk/first"); });
+        require(!app.listening() && !app.dictation_helper_running(),
+                "a stale Start cannot record on a replacement server");
+        start();
+        hold_mic([&] { change_server("http://desk/other"); });
+        require(!app.listening(), "releasing Stop after a route change cannot start recording again");
+        press(app, "Dictation");
+        require(app.listening(), "a fresh gesture can start recording on the new server");
+        hold_mic([&] { app.host_dictation_request("dictation.stop", nullptr); });
+        require(!app.listening(), "Stop stays stopped after a pause on the same route");
         start();
         auto change = json_ptr(json_tokener_parse(R"({"dictation":"device"})"));
         require(app.host_settings_set(change.get(), 1).first.empty() && !app.listening(),

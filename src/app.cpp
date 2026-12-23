@@ -2824,7 +2824,7 @@ bool App::up(unsigned pointer, double x, double y) {
         const auto view = input_view();
         const auto key =
             std::find_if(view.layout->keys.begin(), view.layout->keys.end(),
-                         [&](const Key& k) { return k.id == hovered.id && press->matches(k); });
+                         [&](const Key& k) { return k.id == hovered.id && press->matches(k, *this); });
         if (hovered.kind == HoverTarget::Kind::Key && key != view.layout->keys.end() &&
             !view.disabled_keys.contains(key->id)) {
             dictation_key_up(*key, press->destination);
@@ -4407,7 +4407,7 @@ bool App::hold_press(unsigned pointer, double x, double y, double now) {
         if (replaying_input_) {
             input.dictation = replay_dictation_;
         } else {
-            input.dictation = DictationPress{pointer, output_.focus(), key->id, key->action};
+            input.dictation = snapshot_dictation_press(pointer, *key);
         }
     }
     hold_input(std::move(input));
@@ -9974,18 +9974,22 @@ void App::clear_editor_error() {
     }
 }
 
+App::DictationPress App::snapshot_dictation_press(unsigned pointer, const Key& key) const {
+    return {pointer, output_.focus(), key.id, key.action, route_id_, capturing_};
+}
+
 bool App::dictation_key_down(unsigned pointer, const Key& key, double now) {
     // Coordinates alone cannot authorize a different action on replay or
     // release. Keep a value snapshot because the layout can be rebuilt.
-    if (replaying_input_ && (!replay_dictation_ || !replay_dictation_->matches(key))) {
+    if (replaying_input_ && (!replay_dictation_ || !replay_dictation_->matches(key, *this))) {
         return false;
     }
     if (dictation_press_ || keyboard_.pointer_pressed(pointer) ||
         !keyboard_.down(pointer, key, now, true, 0)) {
         return false;
     }
-    dictation_press_ = replaying_input_ ? std::move(*replay_dictation_)
-                                        : DictationPress{pointer, output_.focus(), key.id, key.action};
+    dictation_press_ =
+        replaying_input_ ? std::move(*replay_dictation_) : snapshot_dictation_press(pointer, key);
     dirty = true;
     return true;
 }
