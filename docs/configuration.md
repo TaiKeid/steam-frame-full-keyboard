@@ -191,7 +191,7 @@ Dictation was released in 0.11.0; the design is in [dictation](dictation.md). Th
 - `developer_options`: `true` shows development-only rows in Settings, such as the Whisper model's format.
 - `dictation_server`: a [self-hosted address](dictation.md#entering-the-server-address) with an optional port and path. A bare host tries HTTPS first, then HTTP on the same port (default 8031). Explicit `https://` or `http://` fixes the protocol (default port 443 or 80). Server addresses accept bracketed IPv6 with an optional interface name or index, for example `[fe80::1%wlan0]:8031`. The interface is local to the headset and is omitted from the HTTP Host header and certificate check.
 - `dictation_server_source`: `"shell"` when a shell set the server over the [integration protocol](integration.md#dictation), which keeps the editor's text out of its prompts; absent when the user chose it. Choosing or testing a server in the Dictation card removes it.
-- `dictation_model`: the optional model name for a self-hosted server that requires it.
+- `dictation_model`: the optional model name for a self-hosted server that requires it, up to 256 UTF-8 bytes.
 - `dictation_send_gap_ms`: how many milliseconds Send waits between characters, `10`, `20` (the default), `30` or `40`. Slower keeps characters in order when the Frame is busy.
 - `dictation_send_paste`: `true` makes Send, and Type as I speak for each phrase, paste through the clipboard instead of typing; the keyboard writes the clipboard but never reads it.
 - `dictation_direct`: `true` turns on Type as I speak: the mic key listens on the normal keyboard, and each phrase is typed into the focused application as soon as it is recognized, without the editor.

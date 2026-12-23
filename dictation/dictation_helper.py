@@ -371,8 +371,15 @@ class Target:
         self.selected_https = self.https  # Only the worker resolves a bare address.
         if not 0 < self.port < 65536:
             raise Failure("not-configured")
-        if model is not None and (not isinstance(model, str) or len(model) > 128):
-            raise Failure("not-configured")
+        # Match config.cpp's text limit in UTF-8 bytes, including non-ASCII model paths.
+        if model is not None:
+            if not isinstance(model, str) or any(ord(c) < 32 for c in model):
+                raise Failure("not-configured")
+            try:
+                if len(model.encode("utf-8")) > 256:
+                    raise Failure("not-configured")
+            except UnicodeEncodeError:
+                raise Failure("not-configured") from None
         self.model, self.language = model, language
         self.path_index = 0  # advanced, by the worker only, once a fallback path worked
 

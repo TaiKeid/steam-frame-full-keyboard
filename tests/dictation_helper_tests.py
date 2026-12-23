@@ -538,6 +538,16 @@ class Requests(unittest.TestCase):
         self.assertEqual(fields["model"], b"whisper-large-v3-turbo")
         self.assertNotIn("Authorization", headers)
 
+    def test_model_limit_matches_config_bytes(self):
+        address = f"http://127.0.0.1:{self.server.port}"
+        for model in ("a" * 128, "a" * 129, "é" * 128):
+            with self.subTest(size=len(model.encode())):
+                self.assertEqual(self.recognize(d.Target(server=address, model=model)), ("text", "hello"))
+                self.assertEqual(self.server.requests[-1][2]["model"], model.encode())
+        for model in ("é" * 128 + "a", "a" * 257, "bad\nname", "\ud800"):
+            with self.assertRaises(d.Failure):
+                d.Target(server=address, model=model)
+
     def test_automatic_protocol_and_explicit_addresses(self):
         address = f"127.0.0.1:{self.server.port}"
         connects = []

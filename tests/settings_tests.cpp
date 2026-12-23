@@ -943,6 +943,22 @@ void dictation_field_fallbacks() {
                 loaded.dictation_send_gap == 20,
             "saving and reloading retain valid dictation fields");
 
+    const auto model_config = [&](const std::string& model) {
+        write(R"("dictation":"server","dictation_server":"desk","dictation_model":")" + model + R"(")");
+        field_errors.clear();
+        return load_settings(config, errors, &field_errors);
+    };
+    for (auto length : {128, 129, 256}) {
+        const std::string model(length, 'a');
+        require(model_config(model).dictation_model == model && field_errors.empty(),
+                "the self-hosted model name reaches the helper intact");
+    }
+    loaded = model_config(std::string(255, 'a') + "é");
+    require(loaded.dictation_model.empty() && loaded.dictation_server == "desk" &&
+                field_errors.size() == 1 &&
+                field_errors.front().find("dictation_model") != std::string::npos,
+            "an oversized UTF-8 model name reports its own error without losing the server");
+
     for (const auto& key : {"dictation", "dictation_server", "dictation_model", "dictation_device_model",
                             "dictation_fallback", "dictation_server_source", "dictation_send_gap_ms",
                             "dictation_send_paste", "dictation_direct", "dictation_recent_servers"}) {
