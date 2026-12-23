@@ -957,10 +957,7 @@ void dictation_field_fallbacks() {
         require(errors.empty() && field_errors.size() == 1 &&
                     field_errors.front().find(key) != std::string::npos,
                 "a malformed dictation field reports only its own fallback");
-        require(loaded.dictation ==
-                        (std::string(key) == "dictation" || std::string(key) == "dictation_server"
-                             ? "off"
-                             : "server") &&
+        require(loaded.dictation == (std::string(key) == "dictation" ? "off" : "server") &&
                     loaded.dictation_device_model ==
                         (std::string(key) == "dictation_device_model" ? "small-q8_0" : "small-q4_0") &&
                     loaded.dictation_fallback == (std::string(key) != "dictation_fallback") &&

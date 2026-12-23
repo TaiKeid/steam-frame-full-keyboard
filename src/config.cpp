@@ -877,7 +877,9 @@ Settings load_settings(const fs::path& user_dir, std::vector<std::string>& error
                 "must be \"off\", \"server\" or \"device\"; dictation is off")) {
             settings.dictation = "off";
         }
-        const bool server_valid = optional_text(
+        // An unusable address blocks new requests like an empty one. Keep
+        // the mode so Reload can finish a phrase already in the editor.
+        optional_text(
             "dictation_server", settings.dictation_server,
             [](const auto& value) { return value.empty() || valid_dictation_server(value); },
             "expected a host, IP address or HTTP(S) server URL");
@@ -894,8 +896,6 @@ Settings load_settings(const fs::path& user_dir, std::vector<std::string>& error
         if (has_retired_destination(document.get())) {
             settings.dictation_server.clear();
             settings.dictation_server_by_shell = false;
-        } else if (!server_valid && settings.dictation == "server") {
-            settings.dictation = "off";
         }
         try {
             // A bad value fails on its own, leaving the case visible.

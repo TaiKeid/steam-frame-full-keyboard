@@ -165,8 +165,8 @@ void settings_tests() {
     write_config(directory.path,
                  R"(,"hide_numpad":true,"dictation":"server","dictation_server":"ftp://x")");
     settings = load_settings(directory.path, errors);
-    require(errors.size() == 1 && settings.dictation == "off" && settings.dictation_server.empty(),
-            "an invalid server address blocks recognition");
+    require(errors.size() == 1 && settings.dictation == "server" && settings.dictation_server.empty(),
+            "an invalid address is unset without turning off the editor");
     require(settings.hide_numpad && settings.active.layout == "en-us-full",
             "an invalid dictation field leaves every other setting alone");
     for (const auto* server : {"host", "host:8031", "192.168.1.20", "[fd00::1]:9000", "a-b.local",
@@ -7171,7 +7171,10 @@ void reload_pauses_capture() {
 }
 
 void pending_phrase_on_server_removal() {
-    for (bool keep_server : {true, false}) {
+    for (const auto* replacement :
+         {R"(,"dictation_server":"https://desk:80310/v1")", R"(,"dictation_server":"")",
+          R"(,"dictation_url":"https://desk:80310/v1")",
+          R"(,"dictation_server":"old","dictation_url":"https://desk:80310/v1")"}) {
         TemporaryDirectory directory;
         Options options;
         options.config_dir = directory.path;
@@ -7188,13 +7191,15 @@ void pending_phrase_on_server_removal() {
         wait_until(app, [&] { return !prompts_sent(directory.path).empty(); });
         app.flush_settings();
         const auto before = configures(directory.path);
-        write_config(directory.path, (keep_server ? server : R"(,"dictation":"server")") +
-                                         R"(,"dictation_url":"https://desk:80310/v1")");
+        write_config(directory.path, std::string(R"(,"dictation":"server")") + replacement);
         app.reload();
         app.tick(clock += .02);
         require(app.dictation_open() && !app.view().dictation_available &&
                     app.view().disabled_keys.contains("Dictation"),
                 "a missing server blocks the mic but keeps the editor");
+        require(app.host_dictation_request("dictation.start", nullptr).first == "unavailable" &&
+                    app.host_dictation_request("dictation.test_server", nullptr).first == "unavailable",
+                "a missing or invalid replacement cannot start another upload");
         std::ofstream(directory.path / "release-sleep-phrase").close();
         wait_until(app, [&] { return editor_text(app) == "Hello there."; });
         require(!app.listening() && configures(directory.path) == before && sink.text.empty(),
