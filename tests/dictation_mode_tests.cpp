@@ -5964,10 +5964,28 @@ void hosted_capture_changes() {
             require(app.host_settings_set(values.get(), 4).first.empty() && !app.listening(),
                     "changing the server pauses the current capture");
         };
+        const auto set_direct = [&](bool enabled) {
+            auto values = json_ptr(json_object_new_object());
+            json_object_object_add(values.get(), "dictation_direct", json_object_new_boolean(enabled));
+            require(app.host_settings_set(values.get(), 5).first.empty(),
+                    "shell sets the delivery mode");
+        };
+        hold_mic([&] { set_direct(!direct); });
+        require(!app.listening() && !app.dictation_open() && !app.dictation_helper_running(),
+                "a held mic cannot start in a different delivery mode");
+        hold_mic([&] {
+            set_direct(direct);
+            set_direct(!direct);
+        });
+        require(!app.listening() && !app.dictation_helper_running(),
+                "changing back before release cannot revive a cancelled mic press");
+        set_direct(direct);
         hold_mic([&] { change_server("http://desk/first"); });
         require(!app.listening() && !app.dictation_helper_running(),
                 "a stale Start cannot record on a replacement server");
-        start();
+        hold_mic([&] { set_direct(direct); });
+        require(app.listening() && app.dictation_open() == !direct,
+                "a fresh press survives an unchanged setting and starts in the chosen mode");
         hold_mic([&] { change_server("http://desk/other"); });
         require(!app.listening(), "releasing Stop after a route change cannot start recording again");
         press(app, "Dictation");

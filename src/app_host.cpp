@@ -898,6 +898,11 @@ void App::activate_update() {
 
 void App::host_settings_changed(const Settings& before, const char* source) {
     route_desktop_text(); // every saved settings change passes here
+    if (before.dictation_direct != settings_.dictation_direct) {
+        // Switching between the editor and direct typing needs a fresh mic
+        // press even when the recognition server and listening state match.
+        cancel_dictation_press("mic");
+    }
     if (before.dictation != settings_.dictation ||
         before.dictation_server != settings_.dictation_server ||
         before.dictation_fallback != settings_.dictation_fallback ||

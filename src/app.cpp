@@ -9978,6 +9978,21 @@ App::DictationPress App::snapshot_dictation_press(unsigned pointer, const Key& k
     return {pointer, output_.focus(), key.id, key.action, route_id_, capturing_};
 }
 
+void App::cancel_dictation_press(std::string_view action) {
+    // Leave pointer releases in place. A press waiting on conversion must
+    // lose its authority to act on replay as well as on physical release.
+    const auto cancel_press = [action](std::optional<DictationPress>& press) {
+        if (press && press->action == action) {
+            press.reset();
+        }
+    };
+    cancel_press(dictation_press_);
+    cancel_press(replay_dictation_);
+    for (auto& input : held_input_) {
+        cancel_press(input.dictation);
+    }
+}
+
 bool App::dictation_key_down(unsigned pointer, const Key& key, double now) {
     // Coordinates alone cannot authorize a different action on replay or
     // release. Keep a value snapshot because the layout can be rebuilt.
@@ -10950,19 +10965,8 @@ void App::dictation_event(const Dictation::Event& event, double now) {
         if (!editor_.can_dictate()) {
             pause_capture();
             if (clipped) {
-                // Require a new Send press after the warning. Drop the action,
-                // not the pointer's release, even if conversion deferred the press.
                 send_wait_since_.reset();
-                const auto cancel_send = [](std::optional<DictationPress>& press) {
-                    if (press && press->action == "send") {
-                        press.reset();
-                    }
-                };
-                cancel_send(dictation_press_);
-                cancel_send(replay_dictation_);
-                for (auto& input : held_input_) {
-                    cancel_send(input.dictation);
-                }
+                cancel_dictation_press("send");
                 dictation_message(tr("dictation.speech-cut-off"), true);
             }
         }

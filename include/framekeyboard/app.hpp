@@ -682,6 +682,7 @@ class App {
         }
     };
     DictationPress snapshot_dictation_press(unsigned pointer, const Key& key) const;
+    void cancel_dictation_press(std::string_view action);
     struct HeldInput {
         enum class Kind { Key, Pick, Down, Move, Up, Cancel, Control, Shortcut, ShortcutStop } kind{};
         Key key;
