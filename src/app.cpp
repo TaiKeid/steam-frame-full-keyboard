@@ -955,6 +955,9 @@ void App::update_settings_ui() {
                       SettingField{"dictation-test", tr("setting.dictation-test"),
                                    tr("button.dictation-test"), ControlStyle::Button});
     const auto& address = pending_dictation_server_;
+    // A successful card Test can authorize editor context. Bind that
+    // permission to the address visible when the user pressed the button.
+    test.action.value = address;
     if (address.empty()) {
         test.note = tr("setting.dictation-test.no-server");
     } else if (address != server_test_.address) {
@@ -6904,7 +6907,9 @@ void App::action(const ControlAction& command) {
         settings_ui_.close_popup();
         update_settings_ui();
     } else if (kind == ControlKind::DictationTest) {
-        test_dictation_server();
+        if (command.value == pending_dictation_server_) {
+            test_dictation_server();
+        }
     } else if (kind == ControlKind::DictationServer) {
         settings_ui_.close_popup();
         address_ = AddressEntry{pending_dictation_server_, pending_dictation_server_.size(), {}};

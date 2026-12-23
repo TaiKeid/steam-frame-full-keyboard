@@ -6020,6 +6020,46 @@ void shell_server_tests() {
     });
 }
 
+void held_server_test() {
+    TemporaryDirectory directory;
+    Options options;
+    options.config_dir = directory.path;
+    options.mode = Mode::Vr;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    options.hosted_fd = 99;
+    use_fake_helper(options, directory.path, "silent");
+    write_config(directory.path,
+                 R"(,"dictation":"server","dictation_server":"http://desk.local/first")");
+    Sink sink;
+    ShellRouter router(sink);
+    options.shell_router = &router;
+    App app(options, router);
+    app.set_interaction_active(true);
+    open_settings(app);
+    const auto view = app.view();
+    const auto test = std::find_if(view.controls.begin(), view.controls.end(),
+                                   [](const Control& c) { return c.id == "dictation-test"; });
+    require(test != view.controls.end() && test->enabled, "Test is available for the first server");
+    const auto& r = test->bounds;
+    const double x = r.x + r.width / 2, y = r.y + r.height / 2;
+    app.down(0, x, y, clock);
+    auto replace = json_ptr(json_tokener_parse(R"({"dictation_server":"http://desk.local/other"})"));
+    require(app.host_settings_set(replace.get(), 1).first.empty(), "server changes before Test release");
+    app.up(0, x, y);
+    app.tick(clock += .01);
+    app.flush_settings();
+    std::vector<std::string> errors;
+    require(!app.dictation_helper_running() && field_label(app, "Not tested") &&
+                load_settings(directory.path, errors).dictation_server_by_shell,
+            "a stale press cannot test or adopt the replacement server");
+    click(app, "dictation-test");
+    wait_until(app, [&] { return field_label(app, "Reachable"); });
+    app.flush_settings();
+    require(!load_settings(directory.path, errors).dictation_server_by_shell && errors.empty(),
+            "a fresh Test can adopt the displayed server");
+}
+
 void repeated_server_test_results() {
     for (const auto& [scenario, expected] :
          std::map<std::string, std::string>{{"default", "reachable"},
@@ -7556,6 +7596,7 @@ int main(int argc, char** argv) {
         hosted_direct_target_tests();
         hosted_sink_direct_tests();
         shell_server_tests();
+        held_server_test();
         repeated_server_test_results();
         hosted_capture_changes();
         hosted_start_during_download_tests();
