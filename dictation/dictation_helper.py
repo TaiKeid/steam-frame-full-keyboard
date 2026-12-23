@@ -367,6 +367,17 @@ class Target:
                 raise Failure("not-configured") from None
             if zone in (".", ".."):
                 raise Failure("not-configured")
+        elif address[0].isdigit() or address.startswith("."):
+            # inet_aton also accepts octal, hex and abbreviated IPv4. Never
+            # let those reach the resolver under a misleading spelling.
+            try:
+                numeric = socket.inet_aton(address)
+            except OSError:
+                if re.fullmatch(r"[0-9.]+", address):
+                    raise Failure("not-configured") from None
+            else:
+                if socket.inet_ntoa(numeric) != address:
+                    raise Failure("not-configured")
         self.host = address.lower() + separator + zone
         self.selected_https = self.https  # Only the worker resolves a bare address.
         if not 0 < self.port < 65536:

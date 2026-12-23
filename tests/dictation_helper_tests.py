@@ -168,6 +168,15 @@ class Targets(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(d.Failure):
                 d.Target(**bad)
 
+    def test_ambiguous_numeric_hosts_never_reach_the_resolver(self):
+        for host in ("127.0.0.010", "010.0.0.1", "192.168.001.8", "10.0.0.08", "127.1",
+                     "0x7f000001", "127.0x0.0.1", "2130706433", "256.0.0.1", "10.0.0.1."):
+            for address in (host, f"http://{host}:8031/v1", f"https://{host}/inference"):
+                with self.subTest(address=address), self.assertRaises(d.Failure):
+                    d.Target(server=address)
+        for host in ("127.0.0.10", "010.speech.local", "10.0.0.1", "0xbox"):
+            self.assertEqual(d.Target(server=host).host, host)
+
     def test_scoped_ipv6_addresses(self):
         for host in ("fe80::1%wlan0", "fe80::1%WiFi.2", "fe80::1%2", "::1"):
             for target in (d.Target(server=f"[{host}]:8031/v1"), d.Target(server=f"https://[{host}]:8031/v1")):

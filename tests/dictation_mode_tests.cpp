@@ -178,6 +178,15 @@ void settings_tests() {
                                "ftp://desk", "http://user:pw@host", "desk/q?key=x", "desk/#x"}) {
         require(!valid_dictation_server(server), "invalid server addresses fail");
     }
+    for (const auto* host : {"127.0.0.010", "010.0.0.1", "192.168.001.8", "10.0.0.08", "127.1",
+                             "0x7f000001", "127.0x0.0.1", "2130706433", "256.0.0.1", "10.0.0.1."}) {
+        for (const auto& address : {std::string(host), "http://" + std::string(host) + ":8031/v1"}) {
+            require(!valid_dictation_server(address) && !local_dictation_server(address),
+                    "ambiguous numeric hosts cannot be used or reported as local");
+        }
+    }
+    require(valid_dictation_server("010.speech.local") && valid_dictation_server("127.0.0.10:8031"),
+            "a numeric DNS label and an unpadded IPv4 literal remain valid");
     for (const auto* host : {"[fe80::1%wlan0]", "[fe80::1%WiFi.2]", "[fe80::1%2]", "[::1]"}) {
         const auto server = std::string(host) + ":8031/v1";
         require(valid_dictation_server(server) && valid_dictation_server("https://" + server) &&

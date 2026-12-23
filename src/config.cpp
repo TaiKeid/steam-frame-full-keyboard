@@ -3,8 +3,8 @@
 #include "framekeyboard/input.hpp"
 
 #include <algorithm>
+#include <arpa/inet.h>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -688,6 +688,16 @@ std::string_view server_without_scheme(std::string_view address) {
     }
     return address.starts_with("http://") ? address.substr(7) : address;
 }
+// Only accept ordinary dotted decimal when the resolver could interpret a
+// host as an IPv4 number. Legacy forms include octal, hex and shortened IPs.
+bool valid_ipv4_or_name(const std::string& host) {
+    in_addr address{};
+    if (inet_pton(AF_INET, host.c_str(), &address) == 1) {
+        return true;
+    }
+    return host.find_first_not_of("0123456789.") != std::string::npos &&
+           !inet_aton(host.c_str(), &address);
+}
 bool valid_server_authority(const std::string& server) {
     std::string host = server, port;
     if (server.starts_with('[')) {
@@ -724,9 +734,9 @@ bool valid_server_authority(const std::string& server) {
                 return false;
             }
         }
-        if (host.empty() || host.size() > 253 || !std::all_of(host.begin(), host.end(), [](char c) {
-                return g_ascii_isalnum(c) || c == '.' || c == '-';
-            })) {
+        if (host.empty() || host.size() > 253 || !valid_ipv4_or_name(host) ||
+            !std::all_of(host.begin(), host.end(),
+                         [](char c) { return g_ascii_isalnum(c) || c == '.' || c == '-'; })) {
             return false;
         }
     }
@@ -773,13 +783,14 @@ bool local_dictation_server(const std::string& server) {
                host.starts_with("fe8") || host.starts_with("fe9") || host.starts_with("fea") ||
                host.starts_with("feb");
     }
-    int octets[4]{};
-    char tail = 0;
-    if (std::sscanf(host.c_str(), "%d.%d.%d.%d%c", &octets[0], &octets[1], &octets[2], &octets[3],
-                    &tail) == 4) {
+    unsigned char octets[4]{};
+    if (inet_pton(AF_INET, host.c_str(), octets) == 1) {
         const int a = octets[0], b = octets[1];
         return a == 10 || a == 127 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31) ||
                (a == 169 && b == 254) || (a == 100 && b >= 64 && b <= 127);
+    }
+    if (!valid_ipv4_or_name(host)) {
+        return false;
     }
     if (host.find('.') == std::string::npos) {
         return true; // a single-label name only resolves locally
