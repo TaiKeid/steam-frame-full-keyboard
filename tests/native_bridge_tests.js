@@ -604,8 +604,8 @@ for (const statusOnly of [true, false]) for (const closed of [false, true]) {
 }
 // The 0.22.0 watcher updates its shared record directly, so its callback
 // cannot be redirected.
-function legacyHandoff() {
-    const f = fixture(false, false, false, true, false, false, 0, null, true);
+function legacyHandoff(external = false) {
+    const f = fixture(false, false, external, true, false, false, 0, null, true);
     owned(f);
     f.bridge.dispose();
     const key = "__fullKeyboardNativeStatusV1";
@@ -1131,6 +1131,54 @@ for (const key of ["valve.steam.desktopgame.", "valve.steam.desktopgame.12a", "v
     assert.equal(f.bridge.send(s.request, "VKClose", true), true, "the close key ends the stream session");
     s = f.step();
     assert(!s.stream && !s.eligible, "the session has ended");
+    f.bridge.dispose();
+}
+// An outgoing bridge can miss Steam's reopen or transfer a listener with
+// the reopen still queued. A stream click cannot confirm that Steam closed.
+for (const mode of ["legacy", "legacy retry", "queued"]) {
+    let f;
+    if (mode !== "queued") {
+        const handoff = legacyHandoff(true);
+        f = handoff.f;
+        f.root[handoff.key].open = false;
+    } else {
+        f = fixture(false, false, true, false, false, false, 0, null, true);
+        owned(f);
+        f.perSubscriber(true);
+        f.bridge.dispose();
+        f.perSubscriber(false);
+    }
+    f.successor(3000);
+    if (mode === "legacy retry") {
+        f.bridge.dispose();
+        f.advance(5000, false);
+        f.successor(3000);
+    }
+    assert.equal(f.step().steam, null);
+    const click = () => f.step(0, true, false, true, {streamClick: true, shown: true});
+    const start = f.calls.length;
+    const s = click();
+    f.api.ShowWindow();
+    assert(s.steam === null && !s.stream && !s.eligible && f.nativeOpen() && !f.nodes.size &&
+        !f.calls.slice(start).includes("native-hide") && f.calls.at(-1) === "window-show",
+        `keep Steam visible during an uncertain handoff (${mode})`);
+    if (mode === "queued") f.deliver(true);
+    f.status({bIsOpen: false});
+    const next = click();
+    assert(next.stream && f.step(next.request).active, "a click after a confirmed close follows the stream");
+    f.bridge.dispose();
+}
+// No notification yet is normal at startup without a handed-back keyboard.
+for (const mode of ["cold", "no record", "idle update"]) {
+    const f = fixture(false, false, true, false, false, false, mode === "no record" ? 3000 : 0, null, true);
+    if (mode === "idle update") {
+        f.status({bIsOpen: false});
+        f.bridge.dispose();
+        f.successor(3000);
+    }
+    assert.equal(f.step().steam, null);
+    const s = f.step(0, true, false, true, {streamClick: true, shown: true});
+    assert(s.stream && f.step(s.request).active, `stream clicks work without a pending reopen (${mode})`);
     f.bridge.dispose();
 }
 // Clicking the streamed game sends no keyboard request. With our panel showing, the helper reports the

@@ -118,6 +118,9 @@
             }
         }
     }
+    // An old watcher cannot tell us whether its closed snapshot predates
+    // a reopen. New watchers distinguish a hand-back from an idle update.
+    const mayReopen = !!legacyWatcher || inheritedListener?.reopening === true;
     function nativeStatus() {
         // VRKeyboardStatus also contains initial text. Read only these raw metadata fields.
         if (testStore) {
@@ -515,6 +518,9 @@
     // for that click, and with its own keyboard closed nothing follows SteamVR's focus either, so
     // typing follows the click here. A hidden panel is never opened this way.
     function followStream() {
+        // Starting a stream session suppresses Steam's window. Wait for
+        // confirmation when its native input surface may still be open.
+        if (mayReopen && statusUnknown()) return;
         if (!externalSupported || typeof externalHide !== "function" || !fresh() || native.open ||
             closingNative || restoringUntil || restoringOwner || handoff || logical?.owner.stream) return;
         if (logical) releaseLogical(false, false, "owner-changed");
@@ -821,6 +827,7 @@
             (updateSuperseded || (!status.open && !statusUnknown()));
         const entry = reuse ? inheritedListener : {};
         Object.assign(entry, status, {at: now(), observed: false,
+            reopening: ownerKey != null || (mayReopen && statusUnknown()),
             superseded: cancelled || (status.open && ownerKey != null && status.key !== ownerKey)});
         const withdraw = () => retireWatcher(entry);
         try {
