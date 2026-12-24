@@ -1,9 +1,12 @@
 # Languages and system keyboard settings
 
 The typing language is an app setting, separate from SteamOS's interface locale.
-A fresh installation starts in English US. After Apply and save, the keyboard
-reopens with the last saved language, layout and theme. A Russian system locale
-does not automatically select Russian. Updating the app preserves your selection.
+A fresh installation starts in US English. By default, Full Keyboard starts with
+the main language and layout you saved in Settings. To start with a different
+keyboard without changing the main one, turn on
+[Remember last language](configuration.md#additional-languages), press
+**Apply and save**, then switch languages on the toolbar. The toolbar choice
+includes the layout and keeps your current theme.
 
 ## Included profiles
 
@@ -125,8 +128,8 @@ launch flag, or restart the app. Shift, Caps Lock, AltGr, dead-key accents and
 numpad digits are resolved locally. Legend overrides remain display-only; the
 profile's XKB mapping determines the characters.
 
-A Russian system locale still does not choose the initial app language. A fresh
-install starts in English; subsequent launches restore your saved selection.
+Changing SteamOS to Russian, for example, does not switch the keyboard to Russian.
+Updating Full Keyboard preserves your selection.
 With several system layouts installed, Full Keyboard continues using its own
 selected language. System layout-switch hotkeys do not change our selection.
 
@@ -328,10 +331,10 @@ the composition before admission, the preedit stays visible and the forwarding
 action is blocked. An admitted long batch uses the output retry behavior above.
 The toolbar's language button commits the current reading before switching;
 if the field refuses it, the reading and language stay. With
-[Remember last language](configuration.md#additional-languages) enabled, only
-a successful toolbar switch changes the choice for next launch. Applying a different
-profile in Settings or closing the keyboard discards unfinished input. Hiding
-the standalone keyboard also discards it. In [hosted mode](integration.md#presentation),
+[Remember last language](configuration.md#additional-languages) enabled, Pinyin
+and Zhuyin become the startup choice once their model loads successfully.
+Applying a different profile in Settings, closing the keyboard or hiding the
+standalone keyboard discards unfinished input. In [hosted mode](integration.md#presentation),
 hiding pauses ranking and preserves the reading for the same field. Changing
 fields discards it. Moving, resizing, pinning and recentring the panel, and
 opening Settings, keep the reading. A held Backspace repeats on the preedit after 0.5 s, every 40 ms. With Chinese it stops once the preedit is empty; the press stays local, so it never goes on to delete the target's text. Korean's goes on, as on a PC: at the open syllable's end it pauses for a fresh 0.5 s, then deletes in the field every 40 ms until you let go. Other composition keys do not repeat.

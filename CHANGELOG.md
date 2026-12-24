@@ -8,12 +8,14 @@
 
 ### Languages
 
-- Turn on **Remember last language** in **Settings → Languages and Layouts** to reopen with the [layout and language you last chose on the toolbar](docs/configuration.md#additional-languages). It’s off by default. Thanks to @jlsalvador for proposing the feature and testing the original idea on Steam Frame ([#26](https://github.com/TaiKeid/steam-frame-full-keyboard/pull/26)).
+- **Remember last language** is off by default. Turn it on in **Settings → Languages and Layouts**, press **Apply and save**, then switch languages on the toolbar. Full Keyboard will [reopen with that layout and language](docs/configuration.md#additional-languages) while keeping your main keyboard and cycle order. Thanks to @jlsalvador for proposing the feature and testing the original idea on Steam Frame ([#26](https://github.com/TaiKeid/steam-frame-full-keyboard/pull/26)).
+- A [shell](docs/integration.md#settings) or the [desktop simulator](docs/simulator.md#options) can specify just a layout or language. Both use the main keyboard for the omitted setting. The simulator can also pick a compatible layout when a language needs one.
 
-### Longer dictation drafts
+### Longer drafts and interrupted dictation
 
 - You can type up to 4,000 characters in the [dictation editor](docs/dictation.md#editor) and dictate up to 5,000. If the last phrase doesn't fit, the keyboard warns you and pauses any pending **Send** so you can review the draft.
 - Long drafts scroll and update more efficiently while words appear.
+- An interrupted **Send** or **Type as I speak** retry skips text the field has confirmed. If the window changes, check the last input before continuing. When **Type as I speak** pauses, select a field and press **Enter** to send the rest, or **Esc** to discard it. Switching back alone won’t resume typing.
 
 ### Offline dictation
 
@@ -25,10 +27,8 @@
 ### Dictation with a server
 
 - Network dictation now uses only the self-hosted **Server** field. If you used a hosted service, choose your own server in Settings before dictating again. Existing self-hosted addresses keep working. Full Keyboard no longer reads or sends API keys.
-
-- The [server address keyboard](docs/dictation.md#entering-the-server-address) now has a `/` key for URLs and paths. A bare address tries HTTPS first, then HTTP on the same port. Include `https://` or `http://` to use only that protocol.
-
-- Existing speech servers keep the same setup. With **Fall back to on device** enabled, the headset uses the same automatic model selection when the server is unreachable or times out. The mic icon shows when fresh speech can go to the server again. Audio recorded during local fallback stays on the headset, even if the server recovers before recognition finishes.
+- The [server address keyboard](docs/dictation.md#entering-the-server-address) now has a `/` key for URLs and paths ([#29](https://github.com/TaiKeid/steam-frame-full-keyboard/issues/29)). A bare address tries HTTPS first and can switch to HTTP on the same port if the server speaks plain HTTP. A certificate error stops the connection. Include `https://` or `http://` to use only that protocol.
+- With **Fall back to on device** enabled, the headset uses the same automatic model selection when the server is unreachable or times out. The mic icon shows when fresh speech can go to the server again. Audio recorded during local fallback stays on the headset, even if the server recovers before recognition finishes.
 - Changing languages or servers while a phrase is waiting preserves its original destination, language, spacing and capitalization rules.
 
 ## 0.21.0: Offline Chinese input and Quick English

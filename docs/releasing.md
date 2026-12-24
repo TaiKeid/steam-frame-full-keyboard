@@ -5,6 +5,7 @@ The public name is **Full Keyboard for Steam Frame**; the launcher label is **Fu
 ## Prepare
 
 - Resolve independent-review findings and update the changelog.
+- Check all eight READMEs for features marked as unreleased or limited to development builds. Remove those labels for features included in the release and keep any upgrade instructions that still apply.
 - Run the [upkeep checklist](upkeep.md): `tools/check-upstream.sh`, and the private-behavior checks after any SteamOS or Steam update since the last release.
 - The project owner sets the version in `CMakeLists.txt` and updates README archive examples in every README. Contributors must leave release versions unchanged; see [version ownership](../CONTRIBUTING.md#version-ownership).
 - Check the latest [public model release](https://github.com/TaiKeid/steam-frame-full-keyboard-models/releases). Record the selected tag and both archive hashes from the [official build](building.md#offline-chinese-models) with the release notes. The model release and keyboard release have separate versions.

@@ -48,6 +48,9 @@ Test a form that submits on Enter and a multiline field that inserts a newline. 
 - Check non-Latin font fallback and shaping in the renderer separately from actual language input support.
 - Test dead keys, Compose, right-to-left text and IME composition for every profile that advertises them. Unsupported methods must be identified before activation.
 - Reload edited profiles and simulate an unwritable settings directory. Preserve the usable runtime state and report failed persistence.
+- In a temporary simulator profile with English as main and German remembered on International, launch with `--layout en-us-full` and check that English opens. Restore the fixture before each run. Check that `--layout international-full` keeps English, `--language en-us` keeps US QWERTY and `--theme midnight` keeps the remembered German keyboard. Verify the saved settings after exit.
+- In a hosted session, repeat the main layout with a layout-only `select` while a French field hint covers remembered German. Check that leaving the field restores German and restarting keeps English as main. A request that changes only the layout should keep the main language when compatible.
+- Choose Pinyin in a hosted private field with remembering enabled. Reload unchanged settings, leave the field and check that the new pair is saved once the model is ready. Repeat with remembering disabled on disk before Reload and check that it stays disabled.
 
 ## Quick English
 
