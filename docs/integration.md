@@ -217,6 +217,8 @@ Hiding chrome hides only those controls. The Settings view is still reachable th
 
 Settings written over the protocol persist, exactly like the same change in Settings, through the same writer and validator.
 
+For a partial `select`, the omitted layout or language comes from the main keyboard. A temporary field hint or a remembered toolbar choice never supplies the missing value. If the resulting pair is incompatible, the request fails with `bad_request`. Repeating the main layout or language alone preserves the current typing choice. Supplying both fields or a favorite explicitly selects that keyboard. When a request includes a favorite, explicit fields override the corresponding parts of that favorite.
+
 | Key | Type and range |
 | --- | --- |
 | `swipe_typing`, `typing_suggestions`, `swipe_switch`, `haptic_sounds_switch`, `num_lock`, `hide_numpad`, `use_drag_to_move`, `auto_leveling`, `vibration`, `pinned`, `emoji_close_on_select`, `desktop_unicode_paste` | boolean |

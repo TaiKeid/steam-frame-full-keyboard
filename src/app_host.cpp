@@ -522,7 +522,9 @@ std::pair<std::string, std::string> App::host_settings_set(json_object* values, 
 
 std::string App::host_select(const std::string& layout, const std::string& language,
                              const std::string& favorite, std::int64_t request) {
-    Selection selection = settings_.active;
+    // The typing keyboard can be a restored favorite or a field hint.
+    // Only the main keyboard supplies omitted parts of a persistent edit.
+    auto selection = main_selection();
     if (selection.theme == shell_theme_id) {
         selection.theme = host_.theme_before;
     }
@@ -547,8 +549,18 @@ std::string App::host_select(const std::string& layout, const std::string& langu
     }
     const auto before = settings_;
     const bool custom = settings_.active.theme == shell_theme_id;
+    const bool set_layout = !layout.empty() || !favorite.empty();
+    const bool set_language = !language.empty() || !favorite.empty();
+    auto pending = pending_;
     try {
-        apply(selection); // persists, as Settings → Apply does
+        if ((!set_layout || !set_language) && selection.layout == default_.layout &&
+            selection.language == default_.language) {
+            // A repeated field still gets a saved event. Leave the current
+            // hint, reading and toolbar choice in place.
+            save();
+        } else {
+            apply(selection);
+        }
     } catch (const std::exception& error) {
         status_ = tr(error);
         return "failed";
@@ -558,9 +570,21 @@ std::string App::host_select(const std::string& layout, const std::string& langu
         pending_.theme = shell_theme_id;
     }
     if (settings_open_) {
-        // Activation leaves pending edits alone for field hints. An explicit
-        // select replaces the main pair, so publish its rows and choices now.
+        // Apply replaces the whole pending selection. Keep compatible edits
+        // to fields the shell didn't write, including an uncommitted theme.
+        if (set_layout) {
+            pending.layout = selection.layout;
+        }
+        if (set_language) {
+            pending.language = selection.language;
+        }
+        if (!fits(profiles_, pending)) {
+            pending.layout = selection.layout;
+            pending.language = selection.language;
+        }
+        pending_ = std::move(pending);
         update_settings_ui();
+        dirty = true;
     }
     host_.unsaved_requests.push_back(request);
     host_settings_changed(before, "shell");

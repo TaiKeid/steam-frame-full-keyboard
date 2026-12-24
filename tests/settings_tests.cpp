@@ -2950,6 +2950,87 @@ void toolbar_language_hints() {
     }
 }
 
+void partial_shell_selection() {
+    TemporaryDirectory directory;
+    Options options;
+    options.mode = Mode::Vr;
+    options.hosted_fd = 99;
+    options.config_dir = directory.path;
+    CaptureSink sink;
+    Settings prefs;
+    const Selection german{"international-full", "de-de", "graphite"};
+    const Selection french{"international-full", "fr-fr", "graphite"};
+    prefs.favorites = {{"de", "German", german}, {"fr", "French", french}};
+    prefs.remember_last_language = true;
+    prefs.remembered_language = LanguagePair{german.layout, german.language};
+    App::HostHints field;
+    field.language = french.language;
+
+    // All three keyboards share the layout. Neither repeating the layout
+    // nor repeating the main language should commit the typing keyboard.
+    prefs.active.layout = "international-full";
+    save_settings(directory.path, prefs);
+    {
+        App app(options, sink);
+        app.set_interaction_active(true);
+        app.set_context("one", field);
+        require(app.host_select(prefs.active.layout, "", "", 1).empty() &&
+                    app.host_select("", prefs.active.language, "", 2).empty() &&
+                    app.selection() == french,
+                "partial no-ops leave the hint in place");
+        app.set_context(std::nullopt);
+        const auto stored = saved(app);
+        require(app.selection() == german && stored.active == prefs.active &&
+                    stored.remembered_language == prefs.remembered_language,
+                "partial no-ops preserve the main and remembered pair after blur");
+        const auto events = app.take_host_events();
+        require(
+            std::any_of(events.begin(), events.end(), [](const auto& e) { return e.name == "saved"; }),
+            "a repeated selection still acknowledges persistence");
+    }
+    prefs.active = {};
+    struct Request {
+        std::string layout, language, favorite;
+        Selection expected;
+    };
+    const Request cases[] = {
+        {"international-full", "", "", {"international-full", "en-us", "graphite"}},
+        {"", "en-us-dvorak", "", {"en-us-full", "en-us-dvorak", "graphite"}},
+        {"", "", "de", german},
+        {"", "fr-fr", "de", french},
+        {"en-us-full", "en-us", "", prefs.active},
+    };
+    for (const auto& request : cases) {
+        save_settings(directory.path, prefs);
+        {
+            App app(options, sink);
+            app.set_interaction_active(true);
+            app.set_context("one", field);
+            require(app.host_select("", "de-de", "", 1) == "bad_request" && app.selection() == french,
+                    "an incompatible main layout cannot be borrowed from a hint");
+            require(app.host_select(request.layout, request.language, request.favorite, 2).empty(),
+                    "the shell accepts a compatible selection");
+            app.set_context(std::nullopt);
+            const auto stored = saved(app);
+            require(stored.active == request.expected && app.selection() == request.expected &&
+                        !stored.remembered_language,
+                    "only requested fields or a favorite change main");
+        }
+        App restarted(options, sink);
+        require(restarted.selection() == request.expected, "the requested pair survives restart");
+    }
+    save_settings(directory.path, prefs);
+    App app(options, sink);
+    app.set_interaction_active(true);
+    app.show_settings();
+    select(app, "language", "en-us-dvorak");
+    require(app.host_select("international-full", "", "", 1).empty() &&
+                control(app.view(), "language").label == "English Dvorak" &&
+                saved(app).active.language == "en-us",
+            "layout selection respects an uncommitted compatible language edit");
+    click(app, "apply");
+    require(saved(app).active.language == "en-us-dvorak", "Apply commits the pending edit");
+}
 void toolbar_language_reload() {
     for (const std::string_view scenario : {"intact", "favorite", "hint", "hint-over-main"}) {
         TemporaryDirectory directory;
@@ -8483,6 +8564,7 @@ int main() {
         main_language_stays();
         toolbar_language_preference();
         toolbar_language_hints();
+        partial_shell_selection();
         toolbar_language_reload();
         toolbar_language_warning();
         toolbar_language_recovery();
