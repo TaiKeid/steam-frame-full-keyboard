@@ -603,8 +603,8 @@ for (const statusOnly of [true, false]) for (const closed of [false, true]) {
     f.bridge.dispose();
 }
 // The 0.22.0 watcher updates its shared record directly, so its callback
-// cannot be redirected. Queue a new owner for that listener alone.
-for (const change of ["none", "before", "queued", "closed", "live", "retry"]) {
+// cannot be redirected.
+function legacyHandoff() {
     const f = fixture(false, false, false, true, false, false, 0, null, true);
     owned(f);
     f.bridge.dispose();
@@ -615,6 +615,10 @@ for (const change of ["none", "before", "queued", "closed", "live", "retry"]) {
     old.subscription = f.keyboard.RegisterForStatus((open, flags, _text, _app, dispatch, owner) => {
         if (f.root[key] === old) Object.assign(old, {open, flags, dispatch, key: owner});
     });
+    return {f, key};
+}
+for (const change of ["none", "before", "queued", "closed", "live", "retry"]) {
+    const {f, key} = legacyHandoff();
     const start = f.calls.length;
     if (change !== "none") {
         f.perSubscriber(change !== "before");
@@ -642,6 +646,34 @@ for (const change of ["none", "before", "queued", "closed", "live", "retry"]) {
     }
     assert.equal(f.subscribers(), 1, "the legacy watcher retires at takeover");
     assert.equal(f.root[key], undefined);
+    f.bridge.dispose();
+}
+// The first helper sees a new Show on the same overlay but fails before
+// Steam delivers its status. The legacy watcher cannot tell the two Shows apart.
+for (const change of ["unchanged", "no route", "new field"]) {
+    const {f, key} = legacyHandoff();
+    f.successor(3000);
+    if (change !== "unchanged") {
+        if (change === "new field") f.newTarget();
+        else f.manager.m_ActiveElementProps = null;
+        f.perSubscriber(true);
+        f.manager.SetVirtualKeyboardShownInternal(true);
+        f.perSubscriber(false);
+    }
+    const start = f.calls.length;
+    f.bridge.dispose();
+    f.deliver(true);
+    f.advance(5000, false);
+    f.successor(3000);
+    const s = f.step();
+    if (change === "unchanged") {
+        assert(s.eligible && !f.nativeOpen(), "a retry can adopt the original legacy request");
+    } else {
+        assert(s.steam && !s.eligible && f.nativeOpen() && !f.nodes.size &&
+            !f.calls.slice(start).includes("native-hide"), `a retry must leave a newer Show native (${change})`);
+    }
+    assert.equal(f.root[key], undefined);
+    assert.equal(f.subscribers(), 1);
     f.bridge.dispose();
 }
 for (const statusOnly of [true, false]) for (const closed of [true, false]) {

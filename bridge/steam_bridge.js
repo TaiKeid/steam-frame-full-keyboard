@@ -763,7 +763,9 @@
         // be the only recipient of a queued change. Leave it for the retry.
         const pendingLegacy = legacyWatcher && root[HANDOFF] === legacyWatcher;
         if (pendingLegacy) {
-            if (native.open) legacyWatcher.retryOwner ??= native.key;
+            // An explicit field request can supersede the handoff without
+            // changing the overlay key the legacy watcher will report.
+            if (native.open && !updateSuperseded) legacyWatcher.retryOwner ??= native.key;
             else legacyWatcher.superseded = true;
             legacyWatcher = null;
         }
