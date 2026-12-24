@@ -11,7 +11,7 @@ The running version shows in faint text beside the button.
 ## Upgrading from 0.16.0
 
 The updater in 0.16.0 accepts archives up to 64 MiB. The bundled Chinese
-models bring 0.21.0 above that limit. Use the [latest installer](../README.md#quick-install)
+models put 0.21.0 and 0.22.0 above that limit. Use the [latest installer](../README.md#quick-install)
 to upgrade directly. From 0.17.0 onward the updater accepts larger archives.
 
 ## Automatic checks

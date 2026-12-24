@@ -70,14 +70,14 @@ Chaque version passe des séries de tests automatisés sur l'ordinateur de déve
 
 Le paquet de version ne demande ni outils d'IA, ni compilation, ni `sudo`, ni accès en écriture à SteamOS.
 
-1. Sur la **Steam Frame**, ouvrez la [page des versions GitHub](https://github.com/TaiKeid/steam-frame-full-keyboard/releases) dans un navigateur. Téléchargez `framekeyboard-0.21.0-aarch64.tar.gz` et `SHA256SUMS` depuis les fichiers de la version dans **Téléchargements**. Ne téléchargez pas l'archive automatique du code source de GitHub pour cette installation.
+1. Sur la **Steam Frame**, ouvrez la [page des versions GitHub](https://github.com/TaiKeid/steam-frame-full-keyboard/releases) dans un navigateur. Téléchargez `framekeyboard-0.22.0-aarch64.tar.gz` et `SHA256SUMS` depuis les fichiers de la version dans **Téléchargements**. Ne téléchargez pas l'archive automatique du code source de GitHub pour cette installation.
 2. Ouvrez un terminal dans l'environnement de bureau de la Frame et lancez :
 
    ```sh
    cd ~/Downloads
    sha256sum -c SHA256SUMS
-   tar -xzf framekeyboard-0.21.0-aarch64.tar.gz
-   cd framekeyboard-0.21.0-aarch64
+   tar -xzf framekeyboard-0.22.0-aarch64.tar.gz
+   cd framekeyboard-0.22.0-aarch64
    bash install.sh
    ```
 
@@ -124,7 +124,7 @@ Pour une mise à jour manuelle, quittez d'abord Full Keyboard. Avec le remplacem
 | Taper dans un jeu que Steam diffuse depuis votre PC | Avec **Prise en charge du streaming** activé, appuyer sur le bouton clavier de SteamOS avec le stream devant vous, ou cliquer sur le jeu pendant que le clavier est affiché |
 | Ajouter des langues entre lesquelles basculer | Ouvrir Paramètres → **Langues supplémentaires** (Additional languages), puis toucher des langues ou les faire glisser dans la liste |
 | Basculer entre vos langues | Appuyer sur le bouton de langue, le dernier des boutons de la barre d'outils |
-| Démarrer avec la dernière langue choisie dans la barre d’outils (version de développement) | Dans **Langues et dispositions**, activez **Mémoriser la dernière langue**, appuyez sur **Appliquer et enregistrer**, puis choisissez la langue voulue dans la barre d’outils |
+| Démarrer avec la dernière langue choisie dans la barre d’outils | Dans **Langues et dispositions**, activez **Mémoriser la dernière langue**, appuyez sur **Appliquer et enregistrer**, puis choisissez la langue voulue dans la barre d’outils |
 | Éloigner / rapprocher | En tenant la ligne de déplacement ou en saisissant le clavier, pousser le joystick de cette même manette vers le haut / le bas |
 | Changer la taille | Désépingler, viser avec le laser de l'une ou l'autre manette juste à l'extérieur d'un coin inférieur du clavier, puis maintenir la gâchette sur la poignée de coin qui apparaît et faire glisser. Le clavier grandit ou rétrécit autour de son centre |
 | L'incurver autour de vous | Activer **Clavier incurvé** (Curved keyboard) dans la carte de paramètres **Général** et appliquer. Désépingler, viser avec le laser de l'une ou l'autre manette juste à l'extérieur du bord gauche ou droit du clavier, puis maintenir la gâchette ou la poignée sur la barre qui apparaît et la tirer vers le haut, vers soi, ou tourner la main pour faire monter le laser ; la repousser aplatit le clavier. La courbure est conservée après un redémarrage |
@@ -170,8 +170,6 @@ Copiez un profil JSON fourni depuis `~/.local/share/framekeyboard/current/share/
 Utilisez un nouvel `id` de profil pour ajouter un choix, ou le même `id` pour remplacer un profil fourni. La [référence de configuration](docs/configuration.md) décrit les champs, les favoris, la validation et le placement enregistré.
 
 ## Dictée
-
-*Ces instructions concernent les versions compatibles avec Nano. La version 0.21.0 publiée utilise uniquement Whisper pour la dictée hors ligne.*
 
 Choisissez un mode dans Paramètres → **Dictée**, puis appuyez sur **Appliquer et enregistrer**.
 

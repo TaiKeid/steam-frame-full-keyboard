@@ -31,8 +31,9 @@ Full Keyboard for Steam Frame is an alternative keyboard for local dashboard app
 - A Curved keyboard bent at its side handles; Ctrl, Alt and Super held down while their key is held, and every sticky modifier locked by a long hold or a double tap; a theme picker with pictures of each theme, twelve more themes and swipe trails in each theme's colors (0.19.0).
 - [Offline Chinese conversion](languages.md#chinese-engines) with two [bundled models](building.md#offline-chinese-models), on-demand candidate expansion, Pinyin segment correction and Traditional personalization (0.21.0).
 - Quick English on Chinese keyboards and [physical key replay](simulator.md#replay-a-physical-key-sequence) in the desktop simulator (0.21.0).
-- Optional [Remember last language](configuration.md#additional-languages) for the layout and language last chosen on the toolbar. The main keyboard remains the default.
-- [Offline dictation](dictation.md#on-device-recognition) with one download for Cohere Transcribe 2.0 Nano and Whisper small. The active language and Chinese script select the model, including when the headset takes over from a speech server.
+- Optional [Remember last language](configuration.md#additional-languages) for the layout and language last chosen on the toolbar. The main keyboard remains the default (0.22.0).
+- [Offline dictation](dictation.md#on-device-recognition) with one download for Cohere Transcribe 2.0 Nano and Whisper small. The active language and Chinese script select the model, including when the headset takes over from a speech server (0.22.0).
+- [Longer dictation drafts](dictation.md#editor) with up to 4,000 typed characters and room for speech up to 5,000 characters. [Self-hosted dictation](dictation.md#entering-the-server-address) accepts a host, IP address or URL (0.22.0).
 
 ## Before each release
 

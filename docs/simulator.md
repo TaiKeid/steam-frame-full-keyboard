@@ -183,8 +183,8 @@ input/focus/pointer signal cannot be inferred.
 The simulator AppImage runs without installation. It includes the simulator, its libraries, both [offline Chinese model packs](building.md#offline-chinese-models) and the words and kaomoji for Japanese completion. Optional components include Mozc, swipe typing, Anthy and its dictionary, the emoji dictionary and the Cangjie and Quick tables.
 
 ```sh
-chmod +x Full_Keyboard_simulator-0.21.0-x86_64.AppImage
-./Full_Keyboard_simulator-0.21.0-x86_64.AppImage --layout ja-flick-12 --language ja-flick
+chmod +x Full_Keyboard_simulator-0.22.0-x86_64.AppImage
+./Full_Keyboard_simulator-0.22.0-x86_64.AppImage --layout ja-flick-12 --language ja-flick
 ```
 
 It takes the same options as the simulator and keeps its settings in the same folder. Without FUSE, add `--appimage-extract-and-run`. The bundled libraries need a compatible CPU and C and C++ runtime libraries at least as new as those on the build system. The build prints the glibc version it needs. Swipe typing and Mozc depend on the engines included at build time. The standard `scripts/simulator-appimage.sh` package omits the dictation helper and speech engines.

@@ -105,6 +105,12 @@ After any update above, run these in order and stop at the first failure:
 
 ## Last check
 
+2026-12-23, for 0.22.0
+
+- The upstream check matched whisper.cpp 1.9.6, OpenVR 2.18.4, the AppImage tools and the Chinese model release at v1.1.0. The simulator's optional libhangul version check needs a packaged image and was skipped in the clean source tree.
+- Kept the tested ExecuTorch 1.6.0 and simulator ibus-table-chinese 1.8.15-1. Upstream offers 1.7.0 and 1.8.16-1 respectively. Check swipe inference and table ordering before adopting those changes.
+- Mozc dictionary sources and rime-cantonese advanced, and pypinyin 0.56.0 is available. Kept the existing generated lists, character ranks and build inputs for this release. Regenerate and compare the resulting candidates together when updating those pins.
+
 2026-12-17, for 0.21.0
 
 - Updated ExecuTorch to 1.6.0 for swipe typing and the simulator's IBus library and Japanese emoji dictionary to 1.5.35-1. The Frame still uses its system IBus files.

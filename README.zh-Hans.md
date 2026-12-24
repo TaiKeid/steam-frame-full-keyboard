@@ -70,14 +70,14 @@ Full Keyboard 专为 **设备端体验** 而设计：Frame 仪表板、Steam 自
 
 安装发布包不需要任何 AI 工具、编译、`sudo` 或 SteamOS 写入权限。
 
-1. 在 **Steam Frame** 上，用浏览器打开 [GitHub 发布页面](https://github.com/TaiKeid/steam-frame-full-keyboard/releases)。从发布资源中将 `framekeyboard-0.21.0-aarch64.tar.gz` 和 `SHA256SUMS` 下载到 **Downloads**。本次安装请勿下载 GitHub 自动生成的源代码压缩包。
+1. 在 **Steam Frame** 上，用浏览器打开 [GitHub 发布页面](https://github.com/TaiKeid/steam-frame-full-keyboard/releases)。从发布资源中将 `framekeyboard-0.22.0-aarch64.tar.gz` 和 `SHA256SUMS` 下载到 **Downloads**。本次安装请勿下载 GitHub 自动生成的源代码压缩包。
 2. 在 Frame 的桌面环境中打开终端并运行：
 
    ```sh
    cd ~/Downloads
    sha256sum -c SHA256SUMS
-   tar -xzf framekeyboard-0.21.0-aarch64.tar.gz
-   cd framekeyboard-0.21.0-aarch64
+   tar -xzf framekeyboard-0.22.0-aarch64.tar.gz
+   cd framekeyboard-0.22.0-aarch64
    bash install.sh
    ```
 
@@ -124,7 +124,7 @@ Full Keyboard 专为 **设备端体验** 而设计：Frame 仪表板、Steam 自
 | 向 Steam 从您的 PC 串流的游戏输入 | 开启 **串流支持** 后，在串流画面位于前方时按 SteamOS 的键盘按钮，或在键盘显示时点击游戏 |
 | 添加要切换的语言 | 打开“设置”→ **附加语言**（Additional languages），然后点按或拖动语言到列表中 |
 | 在您的语言之间切换 | 按下语言按钮，即工具栏按钮中的最后一个 |
-| 启动时使用上次在工具栏中选择的语言（开发版） | 在 **语言和布局** 中开启 **记住上次使用的语言**，按 **应用并保存**，然后在工具栏上切换到想用的语言 |
+| 启动时使用上次在工具栏中选择的语言 | 在 **语言和布局** 中开启 **记住上次使用的语言**，按 **应用并保存**，然后在工具栏上切换到想用的语言 |
 | 移远 / 移近 | 按住移动横条或抓取时，将同一只手柄的摇杆向上 / 向下推 |
 | 调整大小 | 取消固定，用任一手柄的激光指向键盘下角外侧，然后在渐显的角落调整手柄上按住扳机并拖动。键盘会以中心为基准放大或缩小 |
 | 弯曲环绕 | 在 **常规** 设置卡片中开启 **弯曲键盘**（Curved keyboard）并应用。取消固定，用任一手柄的激光指向键盘左侧或右侧边缘外侧，在渐显的竖条上按住扳机或握把键，向上朝自己拉动，或转动手腕让激光向上移动；推回去可恢复平直。弯曲程度在重启后保留 |
@@ -170,8 +170,6 @@ Full Keyboard 专为 **设备端体验** 而设计：Frame 仪表板、Steam 自
 使用新的配置 `id` 可添加一个选项，使用相同的 `id` 则会覆盖自带的配置。[配置参考](docs/configuration.md) 介绍了各字段、收藏、验证和保存的位置。
 
 ## 语音输入
-
-*以下说明适用于支持 Nano 的版本。已发布的 0.21.0 版仅使用 Whisper 进行离线语音输入。*
 
 在“设置”→ **语音输入**（Dictation）中选择一种模式，然后按 **应用并保存**。
 

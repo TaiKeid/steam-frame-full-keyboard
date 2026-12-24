@@ -70,14 +70,14 @@ Jede Version besteht automatisierte Testreihen auf dem Entwicklungsrechner und a
 
 Für das Release-Paket sind keine KI-Werkzeuge, keine Kompilierung, kein `sudo` und kein Schreibzugriff auf SteamOS nötig.
 
-1. Öffnen Sie auf der **Steam Frame** die [GitHub-Releases-Seite](https://github.com/TaiKeid/steam-frame-full-keyboard/releases) in einem Browser. Laden Sie `framekeyboard-0.21.0-aarch64.tar.gz` und `SHA256SUMS` aus den Release-Assets in **Downloads** herunter. Laden Sie für diese Installation nicht das automatische Quellcode-Archiv von GitHub herunter.
+1. Öffnen Sie auf der **Steam Frame** die [GitHub-Releases-Seite](https://github.com/TaiKeid/steam-frame-full-keyboard/releases) in einem Browser. Laden Sie `framekeyboard-0.22.0-aarch64.tar.gz` und `SHA256SUMS` aus den Release-Assets in **Downloads** herunter. Laden Sie für diese Installation nicht das automatische Quellcode-Archiv von GitHub herunter.
 2. Öffnen Sie ein Terminal in der Desktop-Umgebung der Frame und führen Sie aus:
 
    ```sh
    cd ~/Downloads
    sha256sum -c SHA256SUMS
-   tar -xzf framekeyboard-0.21.0-aarch64.tar.gz
-   cd framekeyboard-0.21.0-aarch64
+   tar -xzf framekeyboard-0.22.0-aarch64.tar.gz
+   cd framekeyboard-0.22.0-aarch64
    bash install.sh
    ```
 
@@ -124,7 +124,7 @@ Beenden Sie Full Keyboard vor einem manuellen Update. Bei aktiviertem nativen Er
 | In ein Spiel tippen, das Steam von Ihrem PC streamt | Bei eingeschalteter **Streaming-Unterstützung** die Tastaturtaste von SteamOS drücken, während der Stream vorne ist, oder das Spiel anklicken, während die Tastatur angezeigt wird |
 | Sprachen zum Wechseln hinzufügen | Einstellungen → **Weitere Sprachen** (Additional languages) öffnen, dann Sprachen antippen oder in die Liste ziehen |
 | Zwischen Ihren Sprachen wechseln | Den Sprachknopf drücken, den letzten Knopf der Werkzeugleiste |
-| Mit der zuletzt in der Werkzeugleiste gewählten Sprache starten (noch nicht veröffentlicht) | Unter **Sprachen und Layouts** die Option **Letzte Sprache merken** aktivieren, **Übernehmen und speichern** drücken und dann in der Werkzeugleiste zur gewünschten Sprache wechseln |
+| Mit der zuletzt in der Werkzeugleiste gewählten Sprache starten | Unter **Sprachen und Layouts** die Option **Letzte Sprache merken** aktivieren, **Übernehmen und speichern** drücken und dann in der Werkzeugleiste zur gewünschten Sprache wechseln |
 | Weiter weg / näher heran | Beim Halten der Bewegungslinie oder beim Greifen den Thumbstick desselben Controllers nach oben / unten drücken |
 | Größe ändern | Lösen, mit dem Laser eines der beiden Controller knapp außerhalb einer unteren Ecke der Tastatur zielen, dann den Abzug auf dem eingeblendeten Eckgriff halten und ziehen. Die Tastatur wächst oder schrumpft um ihre Mitte |
 | Um sich herum biegen | **Gebogene Tastatur** (Curved keyboard) in der Einstellungskarte **Allgemein** aktivieren und übernehmen. Lösen, mit dem Laser eines der beiden Controller knapp neben den linken oder rechten Rand der Tastatur zielen, dann den Abzug oder den Griff auf der eingeblendeten Leiste halten und sie nach oben, zu sich ziehen oder die Hand drehen, sodass der Laser nach oben wandert; Zurückdrücken macht die Tastatur wieder flach. Die Biegung bleibt nach einem Neustart erhalten |
@@ -170,8 +170,6 @@ Kopieren Sie ein mitgeliefertes JSON-Profil aus `~/.local/share/framekeyboard/cu
 Nutzen Sie eine neue Profil-`id`, um eine Auswahl hinzuzufügen, oder dieselbe `id`, um ein mitgeliefertes Profil zu ersetzen. Die [Konfigurationsreferenz](docs/configuration.md) beschreibt Felder, Favoriten, Prüfung und gespeicherte Platzierung.
 
 ## Diktieren
-
-*Diese Anleitung gilt für Versionen mit Nano-Unterstützung. Die veröffentlichte Version 0.21.0 nutzt zum Offline-Diktieren ausschließlich Whisper.*
 
 Wählen Sie unter Einstellungen → **Diktieren** einen Modus und drücken Sie **Übernehmen und speichern**.
 

@@ -70,14 +70,14 @@ Cada versão passa por conjuntos de testes automáticos no computador de desenvo
 
 O pacote da versão não precisa de ferramentas de IA, compilação, `sudo` nem acesso de escrita ao SteamOS.
 
-1. No **Steam Frame**, abra a [página de versões no GitHub](https://github.com/TaiKeid/steam-frame-full-keyboard/releases) em um navegador. Baixe `framekeyboard-0.21.0-aarch64.tar.gz` e `SHA256SUMS` dos arquivos da versão para **Downloads**. Não baixe o arquivo de código-fonte gerado automaticamente pelo GitHub para esta instalação.
+1. No **Steam Frame**, abra a [página de versões no GitHub](https://github.com/TaiKeid/steam-frame-full-keyboard/releases) em um navegador. Baixe `framekeyboard-0.22.0-aarch64.tar.gz` e `SHA256SUMS` dos arquivos da versão para **Downloads**. Não baixe o arquivo de código-fonte gerado automaticamente pelo GitHub para esta instalação.
 2. Abra um terminal no ambiente de desktop do Frame e execute:
 
    ```sh
    cd ~/Downloads
    sha256sum -c SHA256SUMS
-   tar -xzf framekeyboard-0.21.0-aarch64.tar.gz
-   cd framekeyboard-0.21.0-aarch64
+   tar -xzf framekeyboard-0.22.0-aarch64.tar.gz
+   cd framekeyboard-0.22.0-aarch64
    bash install.sh
    ```
 
@@ -124,7 +124,7 @@ Para uma atualização manual, feche primeiro o Full Keyboard. Com a substituiç
 | Digitar em um jogo que o Steam transmite do seu PC | Com **Suporte a streaming** ativado, pressione o botão de teclado do SteamOS com o stream à frente, ou clique no jogo enquanto o teclado está aberto |
 | Adicionar idiomas para alternar | Abra Configurações → **Idiomas adicionais** e toque ou arraste idiomas para a lista |
 | Alternar entre seus idiomas | Pressione o botão de idioma, o último dos botões da barra de ferramentas |
-| Iniciar com o último idioma escolhido na barra de ferramentas (versão de desenvolvimento) | Ative **Lembrar último idioma** em **Idiomas e layouts**, pressione **Aplicar e salvar** e depois mude para o idioma desejado na barra de ferramentas |
+| Iniciar com o último idioma escolhido na barra de ferramentas | Ative **Lembrar último idioma** em **Idiomas e layouts**, pressione **Aplicar e salvar** e depois mude para o idioma desejado na barra de ferramentas |
 | Afastar / aproximar | Enquanto segura a linha de movimento ou agarra o teclado, empurre o direcional analógico desse mesmo controle para cima / para baixo |
 | Mudar o tamanho | Desafixe, mire o laser de qualquer controle logo fora de um canto inferior do teclado, segure o gatilho na alça de canto que aparece e arraste. O teclado cresce ou encolhe em torno do centro |
 | Curvar ao seu redor | Ative **Teclado curvo** no cartão de configurações **Geral** e aplique. Desafixe, mire o laser de qualquer controle logo fora da borda esquerda ou direita do teclado, segure o gatilho ou o grip na barra que aparece e puxe-a para cima, na sua direção, ou gire a mão para o laser subir; empurre-a de volta para deixar o teclado reto de novo. A curva continua depois de reiniciar |
@@ -170,8 +170,6 @@ Copie um perfil JSON incluído de `~/.local/share/framekeyboard/current/share/fr
 Use um `id` de perfil novo para adicionar uma opção, ou o mesmo `id` para substituir um incluído. A [referência de configuração](docs/configuration.md) cobre os campos, os favoritos, a validação e a posição salva.
 
 ## Ditado
-
-*Estas instruções valem para versões com suporte ao Nano. A versão 0.21.0 publicada usa apenas o Whisper no ditado offline.*
 
 Escolha um modo em Configurações → **Ditado** (Dictation) e pressione **Aplicar e salvar**.
 

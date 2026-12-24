@@ -70,14 +70,14 @@ Every release passes automated test suites on the development computer and on th
 
 No AI tools, compilation, `sudo`, or SteamOS write access are needed for the release package.
 
-1. On the **Steam Frame**, open the [GitHub Releases page](https://github.com/TaiKeid/steam-frame-full-keyboard/releases) in a browser. Download `framekeyboard-0.21.0-aarch64.tar.gz` and `SHA256SUMS` from the release assets into **Downloads**. Do not download GitHub's automatic source-code archive for this installation.
+1. On the **Steam Frame**, open the [GitHub Releases page](https://github.com/TaiKeid/steam-frame-full-keyboard/releases) in a browser. Download `framekeyboard-0.22.0-aarch64.tar.gz` and `SHA256SUMS` from the release assets into **Downloads**. Do not download GitHub's automatic source-code archive for this installation.
 2. Open a terminal in the Frame's desktop environment and run:
 
    ```sh
    cd ~/Downloads
    sha256sum -c SHA256SUMS
-   tar -xzf framekeyboard-0.21.0-aarch64.tar.gz
-   cd framekeyboard-0.21.0-aarch64
+   tar -xzf framekeyboard-0.22.0-aarch64.tar.gz
+   cd framekeyboard-0.22.0-aarch64
    bash install.sh
    ```
 
@@ -124,7 +124,7 @@ For a manual update, quit Full Keyboard first. With native replacement enabled, 
 | Type into a game Steam streams from your PC | With **Streaming support** on, press SteamOS's keyboard button with the stream in front, or click the game while the keyboard is showing |
 | Add languages to switch between | Open Settings → **Additional languages**, then tap or drag languages into the list |
 | Switch between your languages | Press the language button, the last of the toolbar buttons |
-| Start in the last language you chose on the toolbar (unreleased) | Turn on **Remember last language** in **Languages and Layouts**, press **Apply and save**, then switch to the language you want on the toolbar |
+| Start in the last language you chose on the toolbar | Turn on **Remember last language** in **Languages and Layouts**, press **Apply and save**, then switch to the language you want on the toolbar |
 | Move farther / closer | While holding the movement line or grabbing, push that same controller's thumbstick up / down |
 | Change size | Unpin, aim either controller's laser just outside a bottom corner of the keyboard, then hold the trigger on the corner resizer that fades in and drag. The keyboard grows or shrinks around its center |
 | Curve it around you | Turn on **Curved keyboard** in the **General** settings card and apply. Unpin, aim either controller's laser just outside the left or right edge of the keyboard, then hold the trigger or grip on the handle that fades in and pull it up, toward you, or turn your hand so its laser sweeps up; push it back to flatten the keyboard. The curve stays after a restart |
@@ -170,8 +170,6 @@ Copy a bundled JSON profile from `~/.local/share/framekeyboard/current/share/fra
 Use a new profile `id` to add a choice, or the same `id` to override a bundled one. [Configuration reference](docs/configuration.md) covers fields, favorites, validation, and saved placement.
 
 ## Dictation
-
-*These instructions cover builds with Nano support. The 0.21.0 release uses only Whisper for offline dictation.*
 
 Choose a mode in Settings → **Dictation**, then press **Apply and save**.
 

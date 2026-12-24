@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.22.0: Offline dictation with Nano and Whisper, longer drafts and remembered languages
 
 ### License
 
