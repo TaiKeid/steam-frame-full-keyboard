@@ -382,18 +382,57 @@ void incompatible_saved_language() {
         options.config_dir = directory.path;
         options.mode = Mode::Render;
         CaptureSink sink;
-        App app(options, sink);
-        require(app.selection() == Selection{} && app.view().language->required_keys.empty(),
-                "unmatchable language falls back to usable embedded English defaults");
-        require(!app.view().status.empty(), "last-resort fallback explains the saved selection failure");
-        click(app, "pin");
-        require(saved(app).active == selection && saved(app).pinned,
-                "last-resort fallback preserves saved profiles during ordinary saves");
-        std::ifstream original(path);
-        require(std::string(std::istreambuf_iterator<char>(original), {}) == json,
-                "runtime recovery never rewrites the incompatible profile file");
-        app.show_settings();
-        require(app.view().settings, "Settings remains reachable to repair the saved profile");
+        {
+            App app(options, sink);
+            require(app.selection() == Selection{} && app.view().language->required_keys.empty(),
+                    "unmatchable language falls back to usable embedded English defaults");
+            require(!app.view().status.empty(),
+                    "last-resort fallback explains the saved selection failure");
+            click(app, "pin");
+            require(saved(app).active == selection && saved(app).pinned,
+                    "last-resort fallback preserves saved profiles during ordinary saves");
+            std::ifstream original(path);
+            require(std::string(std::istreambuf_iterator<char>(original), {}) == json,
+                    "runtime recovery never rewrites the incompatible profile file");
+            app.show_settings();
+            require(app.view().settings, "Settings remains reachable to repair the saved profile");
+        }
+        Settings prefs;
+        prefs.active = selection;
+        prefs.remember_last_language = true;
+        prefs.favorites = {{"de", "German", {"international-full", "de-de", "graphite"}},
+                           {"fr", "French", {"international-full", "fr-fr", "graphite"}}};
+        prefs.remembered_language = LanguagePair{"international-full", "de-de"};
+        options.mode = Mode::Vr;
+        options.hosted_fd = 99;
+        for (bool hinted : {false, true}) {
+            save_settings(directory.path, prefs);
+            App app(options, sink);
+            app.set_interaction_active(true);
+            require(app.selection().language == "de-de" &&
+                        app.view().status == "Main keyboard unavailable. Using Deutsch QWERTZ.",
+                    "the fallback notice names the displayed keyboard");
+            click(app, "pin");
+            require(saved(app).active == selection, "Pin preserves the original main");
+            if (hinted) {
+                App::HostHints field;
+                field.language = "fr-fr";
+                app.set_context("one", field);
+                require(app.selection().language == "fr-fr", "field hint covers the restored pair");
+            }
+            app.show_settings();
+            require(control(app.view(), "language").label == "English (US)",
+                    "Settings shows the recovered main independently of the typing language");
+            click(app, "auto-leveling");
+            click(app, "apply");
+            app.set_context(std::nullopt);
+            const auto stored = saved(app);
+            require(stored.active == Selection{} && stored.favorites.size() == 2 &&
+                        stored.remembered_language &&
+                        stored.remembered_language->matches(app.selection()) &&
+                        app.selection().language == "de-de",
+                    "repairing the main preserves favorites and the restored toolbar choice");
+        }
     }
 }
 // The Korean 12-key layout (천지인) was removed; a saved one, the main

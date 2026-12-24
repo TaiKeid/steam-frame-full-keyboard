@@ -3595,25 +3595,52 @@ void App::load_startup_keyboard() {
         fallback_status(tr("status.saved-theme-unavailable"));
         settings_.active.theme = "graphite";
     }
-    if (!profiles_.languages.contains(settings_.active.language)) {
+    bool recovered_main = !profiles_.languages.contains(settings_.active.language);
+    if (recovered_main) {
         fallback_status(tr("status.saved-language-unavailable"));
         settings_.active.language = "en-us";
     }
-    if (const auto& pair = settings_.remembered_language) {
-        // The preference was checked against the additional list at load.
-        // Prepare just the requested keyboard, with the main theme. Leave
-        // the saved pair intact if its profile or engine is temporarily absent.
+    auto resolve_main = [&] {
+        const auto layout = compatible_layout(profiles_, settings_.active);
+        if (layout != settings_.active.layout) {
+            recovered_main = true;
+            fallback_status(tr("status.saved-layout-unavailable", {{"layout", layout}}));
+            settings_.active.layout = layout;
+        }
         try {
-            Selection requested{pair->layout, pair->language, settings_.active.theme};
+            validate_selection_profiles(profiles_, settings_.active);
+        } catch (const std::exception& error) {
+            profiles_.errors.push_back(error.what());
+            // Even the default IDs can have user overrides. Restore only their
+            // embedded models as a last resort, keeping other profiles and the
+            // persisted choice available for repair in Settings.
+            settings_.active = {};
+            const auto defaults = load_profiles({}, {});
+            profiles_.layouts[settings_.active.layout] = defaults.layouts.at(settings_.active.layout);
+            profiles_.languages[settings_.active.language] =
+                defaults.languages.at(settings_.active.language);
+            profiles_.themes[settings_.active.theme] = defaults.themes.at(settings_.active.theme);
+            recovered_main = true;
+            startup_status_ = tr("status.saved-selection-unavailable");
+        }
+        default_ = settings_.active;
+    };
+    resolve_main();
+    if (const auto& pair = settings_.remembered_language) {
+        // Resolve the main pair independently, but only load the engine we
+        // actually need. A temporarily absent favorite stays saved for retry.
+        try {
+            Selection requested{pair->layout, pair->language, default_.theme};
             validate_selection_profiles(profiles_, requested);
-            auto inputs = prepare_keyboard(profiles_.languages.at(requested.language));
-            default_ = settings_.active;
-            default_.layout = compatible_layout(profiles_, default_);
-            std::tie(keymap_, profile_cjk_) = std::move(inputs);
+            std::tie(keymap_, profile_cjk_) = prepare_keyboard(profiles_.languages.at(pair->language));
             settings_.active = std::move(requested);
+            if (recovered_main) {
+                startup_status_ = tr("status.main-unavailable",
+                                     {{"language", profiles_.languages.at(pair->language).native_name}});
+            }
             return;
         } catch (const std::exception&) {
-            // Use the normal startup recovery below.
+            // Prepare the recovered main below.
         }
     }
     try {
@@ -3622,31 +3649,9 @@ void App::load_startup_keyboard() {
     } catch (const std::exception& error) {
         fallback_status(tr("status.saved-language-failed", {{"error", tr(error)}}));
         settings_.active.language = "en-us";
+        resolve_main();
         keymap_ = std::make_unique<LanguageMap>(profiles_.languages.at("en-us"));
     }
-    const auto layout = compatible_layout(profiles_, settings_.active);
-    if (layout != settings_.active.layout) {
-        fallback_status(tr("status.saved-layout-unavailable", {{"layout", layout}}));
-        settings_.active.layout = layout;
-    }
-    try {
-        validate_selection_profiles(profiles_, settings_.active);
-    } catch (const std::exception& error) {
-        profiles_.errors.push_back(error.what());
-        // Even the default IDs can have user overrides. Restore only their
-        // embedded models as a last resort, keeping other profiles and the
-        // persisted choice available for repair in Settings.
-        settings_.active = {};
-        const auto defaults = load_profiles({}, {});
-        profiles_.layouts[settings_.active.layout] = defaults.layouts.at(settings_.active.layout);
-        profiles_.languages[settings_.active.language] =
-            defaults.languages.at(settings_.active.language);
-        profiles_.themes[settings_.active.theme] = defaults.themes.at(settings_.active.theme);
-        keymap_ = std::make_unique<LanguageMap>(profiles_.languages.at(settings_.active.language));
-        profile_cjk_.reset();
-        startup_status_ = tr("status.saved-selection-unavailable");
-    }
-    default_ = settings_.active;
 }
 
 void App::activate(Selection selection, bool keep_reading) {

@@ -516,6 +516,7 @@
         "status.keyboard-paused": "Keyboard paused or disconnected. Waiting for the compositor.",
         "status.learned-cleared": "Learned words cleared.",
         "status.mozc-not-cleared": "Mozc's learned words could not be cleared.",
+        "status.main-unavailable": "Main keyboard unavailable. Using {language}.",
         "status.native-grip-unavailable":
             "Native grip unavailable; use Recenter to recover the keyboard.",
         "status.no-reading": "No character has this reading. Backspace corrects it, Esc cancels it.",
