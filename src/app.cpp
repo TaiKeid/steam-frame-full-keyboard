@@ -6743,7 +6743,10 @@ void App::action(const ControlAction& command) {
                     ? 0
                     : (static_cast<std::size_t>(current - entries.begin()) + 1) % entries.size();
             std::string failure;
-            for (std::size_t offset = 0; offset < entries.size(); ++offset) {
+            // Wrapping back to the current keyboard is not a choice. Leave
+            // the saved pair and any field hint alone if all alternatives fail.
+            const auto alternatives = entries.size() - (current != entries.end());
+            for (std::size_t offset = 0; offset < alternatives; ++offset) {
                 auto candidate = entries[(index + offset) % entries.size()];
                 candidate.theme = settings_.active.theme;
                 try {

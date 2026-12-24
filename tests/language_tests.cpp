@@ -1777,6 +1777,36 @@ void app_composition(const Profiles& profiles, const std::string& group = "") {
             click(restored, "KeyA");
             require(sink.events == std::vector<std::string>{"a"},
                     "startup fallback can still type English");
+            Settings prefs;
+            prefs.remember_last_language = true;
+            prefs.favorites = {{"missing", "Missing engine", {"en-us-full", id, "graphite"}}};
+            prefs.remembered_language = LanguagePair{"en-us-full", id};
+            for (bool another : {false, true}) {
+                if (another) {
+                    prefs.favorites.push_back(
+                        {"de", "German", {"international-full", "de-de", "graphite"}});
+                }
+                save_settings(path, prefs);
+                App fallback(options, sink);
+                require(fallback.selection() == prefs.active, "missing favorite starts at main");
+                const auto controls = fallback.view().controls;
+                const auto cycle = std::find_if(controls.begin(), controls.end(),
+                                                [](const auto& c) { return c.id == "language-cycle"; });
+                require(cycle != controls.end(), "configured pair offers a cycle");
+                const auto x = cycle->bounds.x + cycle->bounds.width / 2;
+                const auto y = cycle->bounds.y + cycle->bounds.height / 2;
+                fallback.down(0, x, y, 1);
+                fallback.up(0, x, y);
+                fallback.flush_settings();
+                const auto stored = load_settings(path, errors);
+                require(stored.remembered_language &&
+                            stored.remembered_language->matches(prefs.favorites.back().selection),
+                        "only a successful switch replaces the remembered language");
+                require(another
+                            ? fallback.selection().language == "de-de"
+                            : fallback.selection() == prefs.active && !fallback.view().status.empty(),
+                        "cycle skips missing engines or reports failure without switching");
+            }
             fs::remove(path / "config.json");
             continue;
         }
