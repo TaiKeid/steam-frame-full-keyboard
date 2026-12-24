@@ -602,6 +602,48 @@ for (const statusOnly of [true, false]) for (const closed of [false, true]) {
         "queued close and reopen for the same owner end adoption");
     f.bridge.dispose();
 }
+// The 0.22.0 watcher updates its shared record directly, so its callback
+// cannot be redirected. Queue a new owner for that listener alone.
+for (const change of ["none", "before", "queued", "closed", "live", "retry"]) {
+    const f = fixture(false, false, false, true, false, false, 0, null, true);
+    owned(f);
+    f.bridge.dispose();
+    const key = "__fullKeyboardNativeStatusV1";
+    f.root[key].subscription.unregister();
+    const old = {open: true, key: MAIN, flags: 13, dispatch: false, at: f.now()};
+    f.root[key] = old;
+    old.subscription = f.keyboard.RegisterForStatus((open, flags, _text, _app, dispatch, owner) => {
+        if (f.root[key] === old) Object.assign(old, {open, flags, dispatch, key: owner});
+    });
+    const start = f.calls.length;
+    if (change !== "none") {
+        f.perSubscriber(change !== "before");
+        f.status({bIsOpen: change !== "closed",
+            sOverlayKey: change === "retry" ? "valve.steam.gamepadui.barpopup" : "other.overlay"});
+        f.perSubscriber(false);
+    }
+    f.successor(3000);
+    f.step(0, false);
+    if (change === "retry") {
+        f.bridge.dispose();
+        f.deliver(true);
+        f.advance(5000, false);
+        f.successor(3000);
+    }
+    if (change === "live") f.status({bIsOpen: true, sOverlayKey: "newer.overlay"});
+    f.deliver(true);
+    const s = f.step();
+    const hides = f.calls.slice(start).filter(c => c === "native-hide").length;
+    if (change === "none") {
+        assert(s.eligible && !f.nativeOpen() && hides === 1, "a valid legacy handoff still works");
+    } else {
+        assert(!s.eligible && !hides && (change === "closed" || (f.nativeOpen() && !f.nodes.size)),
+            "a legacy update must not close a changed owner");
+    }
+    assert.equal(f.subscribers(), 1, "the legacy watcher retires at takeover");
+    assert.equal(f.root[key], undefined);
+    f.bridge.dispose();
+}
 for (const statusOnly of [true, false]) for (const closed of [true, false]) {
     const {f, successor} = handedOver(statusOnly, statusOnly);
     if (closed) f.status({bIsOpen: false});

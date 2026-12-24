@@ -73,13 +73,20 @@
     // On the notification path, reuse the gap listener itself. Steam may
     // have queued a newer status for exactly that listener at installation.
     const updateLaunch = Number.isFinite(adoptOpenMs) && adoptOpenMs > 0;
-    let subscription, inheritedListener, updateSuperseded = false;
+    let subscription, inheritedListener, legacyWatcher, updateSuperseded = false;
+    function retireWatcher(entry) {
+        if (root[HANDOFF] === entry) delete root[HANDOFF];
+        const watcher = entry?.subscription;
+        if (entry && typeof entry === "object") entry.subscription = null;
+        try {
+            if (typeof watcher === "function") watcher();
+            else watcher?.unregister?.();
+        } catch (_) { /* A retired watcher no longer owns the shared record. */ }
+    }
     {
         const handed = root[HANDOFF];
         if (handed !== undefined) {
-            delete root[HANDOFF];
             const watcher = handed?.subscription;
-            if (handed && typeof handed === "object") handed.subscription = null;
             const age = Number.isFinite(handed?.at) ? now() - handed.at : NaN;
             // Older bridges could snapshot "closed" before the queued reopen
             // reached them. Only a close observed by the gap watcher can
@@ -87,16 +94,17 @@
             const known = handed?.open === true || (handed?.open === false && handed.observed === true);
             const updating = updateLaunch && age >= 0 && age <= HANDOFF_MS;
             if (updating && !fromStore && watcher && typeof handed.receive === "function") {
+                delete root[HANDOFF];
+                handed.subscription = null;
                 inheritedListener = handed;
                 handed.receive = onStatus;
                 subscription = watcher;
                 root.clearTimeout(handed.timer);
-            } else {
-                try {
-                    if (typeof watcher === "function") watcher();
-                    else if (typeof watcher?.unregister === "function") watcher.unregister();
-                } catch (_) { /* An unsubscribed watcher changes nothing. */ }
-            }
+            } else if (updating && !fromStore && watcher && typeof handed.open === "boolean") {
+                // Older callbacks write only while this record is published.
+                // Keep it through installation, until our first status or ready frame.
+                legacyWatcher = handed;
+            } else retireWatcher(handed);
             if (updating) {
                 if (!fromStore && known)
                     mirroredStatus = {open: handed.open, flags: handed.flags, dispatch: handed.dispatch, key: handed.key};
@@ -104,6 +112,7 @@
                 // ends this handoff, just as it would after installation.
                 const live = fromStore ? nativeStatus() : null;
                 updateSuperseded = handed.superseded === true ||
+                    (handed.retryOwner != null && (!handed.open || handed.key !== handed.retryOwner)) ||
                     (fromStore && handed.open === true && (!live.open || live.key !== handed.key));
             }
         }
@@ -186,6 +195,19 @@
         updateCloseKey = null;
         updateCloseSeen = updateSuperseded = true;
         handedBack = false;
+    }
+    function finishLegacyWatch() {
+        if (!legacyWatcher) return;
+        const entry = legacyWatcher;
+        legacyWatcher = null;
+        if (root[HANDOFF] === entry && entry.open === true) {
+            if (!mirroredStatus?.open || entry.key !== mirroredStatus.key) {
+                supersedeUpdatePresentation();
+                ignoreOpen = true;
+            }
+            mirroredStatus = {open: true, flags: entry.flags, dispatch: entry.dispatch, key: entry.key};
+        } else mirroredStatus = null;
+        retireWatcher(entry);
     }
     let restoringOwner = null, restoreTimer;
     let logical = null, closingNative = false, deadline = 0, request = 1, acknowledged = 0;
@@ -702,6 +724,9 @@
         if (logical || updateCloseKey == null || !native.open || native.key !== updateCloseKey ||
             !fresh() || typeof externalHide !== "function") return;
         updateCloseKey = null;
+        // A legacy handoff may already describe a different overlay. Only
+        // close a presentation from a provider we can still identify.
+        if (!owners.some(owner => owner.key === native.key) && !externalTarget(native)) return;
         if (passwordRequest(native.key)) return; // Even an update leaves this keyboard with Steam.
         handedBack = false;
         ignoreOpen = true;
@@ -733,6 +758,14 @@
     }
     function dispose(restore = true) {
         if (disposed) return;
+        // Before a first status or ready frame, the old listener can still
+        // be the only recipient of a queued change. Leave it for the retry.
+        const pendingLegacy = legacyWatcher && root[HANDOFF] === legacyWatcher;
+        if (pendingLegacy) {
+            if (native.open) legacyWatcher.retryOwner ??= native.key;
+            else legacyWatcher.superseded = true;
+            legacyWatcher = null;
+        }
         lease = 0;
         const ownerKey = logical?.owner.key ?? (handedBack ? native.key : undefined);
         try {
@@ -747,7 +780,7 @@
             }
             // Show can queue a notification for just the listeners present
             // at the call. Subscribe before giving the request back to Steam.
-            if (!fromStore) handOver(ownerKey);
+            if (!fromStore && !pendingLegacy) handOver(ownerKey);
             releaseLogical(restore !== false, closeNative);
             restoreWindow();
         } finally {
@@ -781,19 +814,12 @@
         if (typeof keyboardApi?.RegisterForStatus !== "function" || typeof status.open !== "boolean") return;
         // A failed install can be retried before any request was acquired.
         // Keep its cancellation until we have a new session of our own.
-        const cancelled = updateLaunch && updateSuperseded && ownerKey == null;
+        const cancelled = updateLaunch && ownerKey == null &&
+            (updateSuperseded || (!status.open && !statusUnknown()));
         const entry = reuse ? inheritedListener : {};
         Object.assign(entry, status, {at: now(), observed: false,
             superseded: cancelled || (status.open && ownerKey != null && status.key !== ownerKey)});
-        const withdraw = () => {
-            if (root[HANDOFF] === entry) delete root[HANDOFF];
-            const watcher = entry.subscription;
-            entry.subscription = null;
-            try {
-                if (typeof watcher === "function") watcher();
-                else watcher?.unregister?.();
-            } catch (_) { /* Nothing more to stop. */ }
-        };
+        const withdraw = () => retireWatcher(entry);
         try {
             entry.receive = status => {
                 if (root[HANDOFF] !== entry || typeof status.open !== "boolean") { withdraw(); return; }
@@ -933,6 +959,10 @@
             {open: args[0], flags: args[1], dispatch: args[4], key: args[5]}, args.length));
     }
     function onStatus(status, count) {
+        if (legacyWatcher) {
+            retireWatcher(legacyWatcher);
+            legacyWatcher = null;
+        }
         // Diagnostics, without values: an argument count other than six,
         // a value of an unexpected type, by field and type name, and, where
         // the old interface's store exists, a field that still differs from
@@ -1046,6 +1076,7 @@
             if (disposed) return {version: VERSION, unavailable: true};
             lastStep = now();
             try {
+                if (frame.ready) finishLegacyWatch();
                 if (Number.isSafeInteger(frame.progress) && frame.progress > progress) {
                     progress = frame.progress;
                     lease = frame.ready ? now() + LEASE_MS : 0;
