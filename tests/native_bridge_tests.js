@@ -187,7 +187,7 @@ function fixture(open = false, production = false, external = false, sharedApi =
                 status.bDispatchEventsToSteamVR, status.sOverlayKey];
             // Per subscriber, Steam's handler takes every notification first
             // and ours follow later, each with the values it was sent with.
-            if (queueing) queued.push(args);
+            if (queueing) queued.push({args, listeners: subscribers.slice()});
             else { observer(...args); tick?.(); }
         }
     }
@@ -326,7 +326,16 @@ function fixture(open = false, production = false, external = false, sharedApi =
         perSubscriber(on) { queueing = on; },
         // Delivery with our callback first, then Steam's handler and reactions.
         bridgeFirst(on) { bridgeFirst = on; },
-        deliver() { while (queued.length) { observer(...queued.shift()); tick?.(); } checkOwnership(); },
+        deliver(originalListeners = false) {
+            while (queued.length) {
+                const {args, listeners} = queued.shift();
+                if (originalListeners) {
+                    for (const {fn} of listeners) fn(...args);
+                } else observer(...args);
+                tick?.();
+            }
+            checkOwnership();
+        },
         notify(open, flags, dispatch, key, count = 6) {
             const args = [open, flags, initialText, 0, dispatch, key, ...Array(Math.max(0, count - 6)).fill(0)];
             observer(...args.slice(0, count)); tick?.(); checkOwnership();
@@ -509,6 +518,62 @@ for (const [statusOnly, successorNotification, name] of [[true, true, "notificat
 function newTargetAfterHandBack(f) {
     // Steam's handed-back field: the hand-back restored it.
     if (!f.manager.m_ActiveElementProps) f.newTarget();
+}
+// The provider can queue the reopened status for the subscribers present
+// at Show. By the time their callbacks run the outgoing bridge is disposed.
+for (const originalListeners of [true, false]) {
+    const f = fixture(false, false, false, false, false, false, 0, null, true);
+    owned(f);
+    f.perSubscriber(true);
+    f.bridge.dispose();
+    assert(f.nativeOpen(), "Steam reopened during disposal");
+    f.perSubscriber(false);
+    f.deliver(originalListeners);
+    assert.equal(f.root.__fullKeyboardNativeStatusV1.open, true, "the watcher caught the queued reopen");
+    f.advance(1400, false);
+    const start = f.calls.length;
+    f.successor(3000);
+    newTargetAfterHandBack(f);
+    const next = f.step();
+    assert.equal(f.calls.slice(start).filter(c => c === "native-hide").length, 1,
+        "the successor closes the native scene exactly once");
+    assert(!f.nativeOpen() && next.eligible && f.step(next.request).active,
+        "the successor takes over without a second button press");
+    assert.equal(f.subscribers(), 1, "only the successor remains subscribed");
+    f.bridge.dispose();
+}
+// An older notification-only bridge could miss the reopen and hand over
+// its earlier closed snapshot. It is unsafe to hide the native window then.
+{
+    const {f, successor} = handedOver(true, true);
+    const handed = f.root.__fullKeyboardNativeStatusV1;
+    handed.open = false;
+    delete handed.observed;
+    const start = f.calls.length;
+    successor(3000);
+    const s = f.step();
+    f.api.ShowWindow();
+    assert(s.steam === null && f.nativeOpen() && !s.eligible && f.nodes.size === 0 &&
+        !f.calls.slice(start).includes("native-hide") && f.calls.at(-1) === "window-show",
+        "an unconfirmed close leaves the stock keyboard visible and usable");
+    f.status({bIsOpen: false});
+    assert.equal(f.step().steam, false, "a real close resolves the unknown status");
+    owned(f);
+    f.bridge.dispose();
+}
+// A later request is not the keyboard that the old bridge restored, even
+// when the same owner opens again before the new bridge attaches.
+for (const statusOnly of [true, false]) for (const closed of [true, false]) {
+    const {f, successor} = handedOver(statusOnly, statusOnly);
+    if (closed) f.status({bIsOpen: false});
+    f.status({bIsOpen: true, sOverlayKey: closed ? MAIN : "other.overlay"});
+    f.advance(1000, false);
+    const start = f.calls.length;
+    successor(3000);
+    const s = f.step();
+    assert(f.nativeOpen() && !s.eligible && f.nodes.size === 0 &&
+        !f.calls.slice(start).includes("native-hide"), "a superseding request stays native");
+    f.bridge.dispose();
 }
 // Steam's keyboard changes while no bridge is installed: the watcher keeps the
 // hand-off current, so a keyboard dismissed in the gap is not adopted.

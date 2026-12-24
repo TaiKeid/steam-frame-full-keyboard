@@ -71,9 +71,8 @@
     // Unknown until Steam's first notification on the notification path.
     const statusUnknown = () => !fromStore && mirroredStatus === null;
     // A status handed over by an outgoing bridge: always taken out of the
-    // shared context, with its watcher unsubscribed, but used only in an
-    // update's adopt window and only where there is no store to read. Like a
-    // notification, it counts only with a boolean open flag.
+    // shared context, with its watcher unsubscribed. Only an update can
+    // adopt it, and a live store always supplies its own status.
     {
         const handed = root[HANDOFF];
         if (handed !== undefined) {
@@ -85,9 +84,17 @@
                 else if (typeof watcher?.unregister === "function") watcher.unregister();
             } catch (_) { /* An unsubscribed watcher changes nothing. */ }
             const age = Number.isFinite(handed?.at) ? now() - handed.at : NaN;
-            if (!fromStore && Number.isFinite(adoptOpenMs) && adoptOpenMs > 0 && typeof handed?.open === "boolean" &&
-                age >= 0 && age <= HANDOFF_MS)
-                mirroredStatus = {open: handed.open, flags: handed.flags, dispatch: handed.dispatch, key: handed.key};
+            // Older bridges could snapshot "closed" before the queued reopen
+            // reached them. Only a close observed by the gap watcher can
+            // authorize suppression. Otherwise wait for Steam's next status.
+            const known = handed?.open === true || (handed?.open === false && handed.observed === true);
+            if (Number.isFinite(adoptOpenMs) && adoptOpenMs > 0 && known && age >= 0 && age <= HANDOFF_MS) {
+                if (!fromStore)
+                    mirroredStatus = {open: handed.open, flags: handed.flags, dispatch: handed.dispatch, key: handed.key};
+                // A close or owner change while neither bridge was active
+                // ends this handoff, just as it would after installation.
+                if (handed.superseded === true) adoptOpenMs = 0;
+            }
         }
     }
     function nativeStatus() {
@@ -712,6 +719,7 @@
     function dispose(restore = true) {
         if (disposed) return;
         lease = 0;
+        const ownerKey = logical?.owner.key;
         try {
             let closeNative = true;
             if (restore === false) {
@@ -722,6 +730,9 @@
                     closeNative = !current.open || current.key === logical?.owner.key;
                 } catch (_) { closeNative = false; }
             }
+            // Show can queue a notification for just the listeners present
+            // at the call. Subscribe before giving the request back to Steam.
+            if (!fromStore) handOver(ownerKey);
             releaseLogical(restore !== false, closeNative);
             restoreWindow();
         } finally {
@@ -732,7 +743,8 @@
             // bridge can take it over and close native again.
             if (!restoringOwner) unsubscribe();
             else if (!subscription) checkRestore(true);
-            handOver();
+            // The store can be sampled directly after the provider call.
+            if (fromStore) handOver(ownerKey);
             for (const owner of owners) undoAll(owner.hooks);
             for (const shared of apis.values()) undoAll(shared.hooks);
             undoAll(hooks);
@@ -742,7 +754,7 @@
     // which would otherwise not know a keyboard handed back to Steam is open.
     // A watcher keeps it current while no bridge is subscribed; the successor
     // or the HANDOFF_MS timer ends it. Nothing is left without a known status.
-    function handOver() {
+    function handOver(ownerKey) {
         let status;
         try {
             if (statusUnknown()) return;
@@ -750,7 +762,7 @@
         } catch (_) { return; }
         if (typeof keyboardApi?.RegisterForStatus !== "function" || typeof status.open !== "boolean") return;
         const entry = {open: status.open, flags: status.flags, dispatch: status.dispatch, key: status.key, at: now(),
-            subscription: null};
+            superseded: status.open && ownerKey != null && status.key !== ownerKey, subscription: null};
         const withdraw = () => {
             if (root[HANDOFF] === entry) delete root[HANDOFF];
             const watcher = entry.subscription;
@@ -764,7 +776,10 @@
             // Indices 2 and 3, the initial text and app ID, are never touched.
             entry.subscription = keyboardApi.RegisterForStatus((...args) => {
                 if (root[HANDOFF] !== entry || typeof args[0] !== "boolean") { withdraw(); return; }
-                Object.assign(entry, {open: args[0], flags: args[1], dispatch: args[4], key: args[5], at: now()});
+                if ((entry.open && !args[0]) || (args[0] && ownerKey != null && args[5] !== ownerKey))
+                    entry.superseded = true;
+                Object.assign(entry, {open: args[0], flags: args[1], dispatch: args[4], key: args[5],
+                    at: now(), observed: true});
             });
             root[HANDOFF] = entry;
             root.setTimeout(withdraw, HANDOFF_MS);

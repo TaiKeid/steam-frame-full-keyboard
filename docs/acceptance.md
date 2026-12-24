@@ -191,6 +191,7 @@ See [emoji picker](emoji.md#acceptance) for the full list. In the headset:
 
 ## Resident native replacement
 
+- Start an in-app update with replacement enabled and the keyboard open. Before dismissing anything, verify that the laser reaches the keys and no detached Steam handle remains. Repeat from 0.22.0. If the old bridge cannot confirm the handoff, Steam’s keyboard must remain visible and usable until dismissed. Check that the next summon opens Full Keyboard.
 - With **Replace native keyboard** on, focus a Steam password field using dummy input. Confirm the stock keyboard opens and accepts controller typing. Repeat with a Steam text field that becomes a password field while Full Keyboard is open, then return to an ordinary field and check that Full Keyboard takes over again.
 - Invoke the native keyboard button, then repeatedly click/type on our panel. Native keys, collision and move line must remain absent; neither panel may loop open/closed. X must dismiss ours and keep both panels dismissed. The native button must then reopen ours, and another press must dismiss it. Repeat with automatic Steam field focus and field Enter/close handling. External requests lacking an exact restorable owner must remain native.
 - Enable replacement and Apply. Hold keys with both pointers, then X. All owned input releases, our panel hides, the process remains and native does not reappear for that dismissed session.
