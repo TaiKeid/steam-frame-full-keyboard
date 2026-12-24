@@ -529,7 +529,9 @@ class ModelEngine final : public CjkEngine, private ReadingState {
             }
             if (empty_reading()) {
                 release_model();
-                return false;
+                // Report a successful warm-up even before the first key. The
+                // app can now finish startup recovery for this keyboard.
+                return true;
             }
             if (std::exchange(restoring_, false)) {
                 pending_ = false;

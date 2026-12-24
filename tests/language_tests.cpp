@@ -1329,6 +1329,63 @@ void chinese_delivered_context() {
     for (const auto* key : {"KeyS","KeyH","KeyI","Space"}) click(app,key);
     require(sink.events.back()=="是","a new destination starts with empty Chinese context");
 }
+void missing_restored_pack() {
+    const auto path = fs::temp_directory_path() / ("framekeyboard-restore-" + std::to_string(getpid()));
+    fs::create_directories(path);
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{path};
+    Options options;
+    options.config_dir = path;
+    options.mode = Mode::Vr;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    options.background_chinese = true;
+    Settings prefs;
+    prefs.remember_last_language = true;
+    const Selection pinyin{"en-us-full", "zh-cn-pinyin", "graphite"};
+    prefs.favorites = {{"cn", "Pinyin", pinyin}};
+    prefs.remembered_language = LanguagePair{pinyin.layout, pinyin.language};
+    for (const std::string_view scenario : {"idle", "queued", "hint"}) {
+        options.hosted_fd = scenario == "hint" ? 99 : -1;
+        save_settings(path, prefs);
+        Sink sink;
+        App app(options, sink);
+        app.set_interaction_active(true);
+        require(app.selection() == pinyin, "the module opens before the pack is ready");
+        if (scenario == "queued") {
+            click(app, "KeyN");
+            click(app, "Digit2");
+        } else if (scenario == "hint") {
+            App::HostHints field;
+            field.language = "zh-tw-pinyin";
+            app.set_context("new", field);
+        }
+        const auto selected = app.selection();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (app.selection() == selected && app.view().status.empty() &&
+               std::chrono::steady_clock::now() < deadline) {
+            app.tick(monotonic_seconds());
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        }
+        app.tick(monotonic_seconds());
+        if (scenario == "hint") {
+            require(app.selection().language == "zh-tw-pinyin" && !app.view().status.empty(),
+                    "startup recovery cannot override a later field hint");
+            continue;
+        }
+        require(app.selection() == prefs.active && app.view().preedit.empty() && sink.events.empty(),
+                "missing data restores the main keyboard without replaying queued input");
+        click(app, "KeyA");
+        require(sink.events == std::vector<std::string>{"a"}, "the recovered main is usable");
+        app.flush_settings();
+        std::vector<std::string> errors;
+        const auto saved = load_settings(path, errors);
+        require(saved.remembered_language && saved.remembered_language->matches(pinyin),
+                "an unavailable pack leaves the remembered pair for another launch");
+    }
+}
 // A quick selection and the next word can arrive before neural ranking returns.
 void chinese_background_input() {
     Options options;
@@ -2135,6 +2192,10 @@ int main(int argc, char** argv) {
         const auto profiles = load_profiles({}, {});
         traditional_legends(profiles);
         const std::string group = argc > 1 ? argv[1] : "";
+        if (group == "--missing-pack") {
+            missing_restored_pack();
+            return 0;
+        }
         if (group == "--zhuyin-overflow") {
             chinese_pending_front();
             return 0;

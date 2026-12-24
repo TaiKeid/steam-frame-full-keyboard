@@ -1450,6 +1450,8 @@ class App {
     // it back while its start is typed again (JapaneseComposer::set_learned).
     NextWords japanese_completions_;
     std::unique_ptr<CjkComposer> profile_cjk_;
+    // Only the initially restored composer may fall back on its first load.
+    bool awaiting_restored_model_{};
     // Private fields use the layout's direct keys. Keep the profile's engine loaded.
     CjkComposer* cjk_{};
     void select_field_composer();

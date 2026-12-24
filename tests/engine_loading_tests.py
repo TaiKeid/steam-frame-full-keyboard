@@ -19,6 +19,14 @@ with tempfile.TemporaryDirectory(prefix="full-keyboard-engines-") as directory:
     subprocess.run([str(probe), "--without-engines"], check=True)
     modules = binary.parent / "engines"
     if modules.is_dir():
+        model = modules / "framekeyboard-models.so"
+        if model.is_file():
+            # Exercise asynchronous startup with the module but no model data.
+            isolated = root / "missing-pack"
+            (isolated / "engines").mkdir(parents=True)
+            shutil.copy2(model, isolated / "engines")
+            shutil.copy2(binary, isolated)
+            subprocess.run([str(isolated / binary.name), "--missing-pack"], check=True)
         shutil.copytree(modules, probe.parent / "engines")
         # Stale aliases must not restore a removed fallback or accept a
         # retired override. Use real retained modules, so the fixtures would

@@ -3175,6 +3175,7 @@ bool App::tick(double now) {
     try {
         if (cjk_ && !cjk_latin_ && options_.background_chinese &&
             !(candidate_list_ && candidates_.pressing()) && cjk_->poll_ranking(&page_unavailable)) {
+            awaiting_restored_model_ = false;
             if (page_unavailable && chinese_wait_) {
                 // The queued keys were addressed to another page. Keep the reading
                 // editable instead of applying those keys to the first five.
@@ -3187,6 +3188,22 @@ bool App::tick(double now) {
         // as plain input. A later reading may retry the local model.
         drop_held_input(true, false);
         status_ = tr(error);
+        if (std::exchange(awaiting_restored_model_, false) &&
+            error.message().key == "ime.engine-unavailable" && !same_pair(default_, settings_.active)) {
+            // Discard held gestures too. An automatic switch must not finish
+            // a tap or flick aimed at the unavailable composer.
+            key_flick_.reset();
+            flick_track_.reset();
+            swipe_track_.reset();
+            try {
+                auto main = default_;
+                main.theme = settings_.active.theme;
+                activate(std::move(main));
+                startup_status_.clear();
+            } catch (const std::exception& failure) {
+                status_ = tr(failure);
+            }
+        }
         dirty = true;
     }
     if (pinyin_swipe_pending_ && cjk_ && !cjk_->ranking_pending()) {
@@ -3634,6 +3651,7 @@ void App::load_startup_keyboard() {
             validate_selection_profiles(profiles_, requested);
             std::tie(keymap_, profile_cjk_) = prepare_keyboard(profiles_.languages.at(pair->language));
             settings_.active = std::move(requested);
+            awaiting_restored_model_ = options_.background_chinese && chinese_models_.loader;
             if (recovered_main) {
                 startup_status_ = tr("status.main-unavailable",
                                      {{"language", profiles_.languages.at(pair->language).native_name}});
@@ -3669,6 +3687,8 @@ void App::activate(Selection selection, bool keep_reading) {
     punctuation_turns_.clear();
     if (keep_reading && profile_cjk_) {
         cjk = std::move(profile_cjk_); // The same language's composer, with its reading.
+    } else {
+        awaiting_restored_model_ = false;
     }
     japanese_latin_ = false;
     flick_digits_ = false;
@@ -3882,6 +3902,7 @@ void App::reload() {
     // phrase being spoken and those already captured finish where they began.
     pause_capture();
     profile_cjk_ = std::move(cjk);
+    awaiting_restored_model_ = false;
     select_field_composer();
     profiles_ = std::move(candidate);
     // The edited profile may have no 한/영 key left to switch back with.
