@@ -1130,7 +1130,8 @@ class App {
     // Only explicit Apply changes the saved choice. Startup fallback and
     // favorite cycling affect the runtime selection/default independently.
     Selection persisted_active_;
-    std::string startup_status_;
+    std::string startup_theme_warning_, startup_keyboard_warning_;
+    std::string startup_warning() const;
     bool main_unavailable_{};
     void refresh_main_warning();
     std::vector<Selection> cycle_entries_;

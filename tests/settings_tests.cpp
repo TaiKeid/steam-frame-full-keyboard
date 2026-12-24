@@ -365,6 +365,60 @@ void startup_profile_fallback() {
         require(saved(app).active == app.selection(), "explicit Apply commits the displayed fallback");
     }
 }
+void repair_saved_theme() {
+    struct TextSink : CaptureSink {
+        bool text_available() override { return true; }
+    };
+    for (const std::string_view scenario : {"theme", "restored", "both", "save-error"}) {
+        TemporaryDirectory directory;
+        Settings prefs;
+        prefs.active.theme = "missing";
+        if (scenario == "both") {
+            prefs.active.language = "missing";
+        }
+        if (scenario == "restored") {
+            prefs.remember_last_language = true;
+            prefs.favorites = {{"de", "German", {"international-full", "de-de", "graphite"}}};
+            prefs.remembered_language = LanguagePair{"international-full", "de-de"};
+        }
+        save_settings(directory.path, prefs);
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        options.hosted_fd = 99;
+        TextSink sink;
+        App app(options, sink);
+        app.set_interaction_active(true);
+        const auto warning = "Saved theme unavailable. Using Graphite.";
+        require(app.view().status.starts_with(warning), "a missing theme explains the fallback");
+        require(!app.apply_theme("missing") && app.view().status.starts_with(warning),
+                "a rejected theme cannot resolve the warning");
+        const auto language = app.selection().language;
+        if (scenario == "save-error") {
+            std::ofstream(directory.path / "config.json") << "{broken";
+            click(app, "pin");
+            app.flush_settings();
+            const auto error = app.view().status;
+            require(error.find("not saved") != std::string::npos, "Pin reports a failed save");
+            require(app.apply_theme("midnight") && app.view().status == error,
+                    "changing the theme cannot dismiss a save failure");
+            continue;
+        }
+        require(app.host_theme_select("midnight", 1).empty(), "the shell repairs the missing theme");
+        const auto remaining = scenario == "both" ? "Saved language unavailable. Using English." : "";
+        require(app.view().status == remaining, "only the resolved theme warning is cleared");
+        click(app, "pin");
+        const auto stored = saved(app);
+        require(app.view().status == remaining && app.view().theme->id == "midnight" &&
+                    stored.active.theme == "midnight" &&
+                    stored.active.language == prefs.active.language &&
+                    app.selection().language == language &&
+                    stored.remembered_language == prefs.remembered_language,
+                "Pin keeps the repaired theme, keyboard choices and any outstanding warning");
+    }
+}
 void incompatible_saved_language() {
     for (const auto* id : {"xx-test", "en-us"}) {
         TemporaryDirectory directory;
@@ -8395,6 +8449,7 @@ int main() {
         native_num_restore();
         compact_toolbar();
         startup_profile_fallback();
+        repair_saved_theme();
         incompatible_saved_language();
         removed_korean_12key();
         missing_saved_language_status();

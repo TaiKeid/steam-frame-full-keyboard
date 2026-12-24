@@ -378,9 +378,10 @@ App::App(const Options& options, KeySink& sink, SettingsWriter::Write write_pref
     prepare_swipe();
     update_settings_ui();
     route_desktop_text();
-    status_ = !startup_status_.empty()   ? startup_status_
-              : profiles_.errors.empty() ? ""
-                                         : profiles_.errors.front();
+    status_ = startup_warning();
+    if (status_.empty() && !profiles_.errors.empty()) {
+        status_ = profiles_.errors.front();
+    }
     if (const auto target = profiles_.languages.find(options_.target_language);
         target != profiles_.languages.end()) {
         target_language_ = target->second;
@@ -1428,7 +1429,7 @@ PanelView App::build_view(bool picker) const {
                                  ? tr("status.shell-typing-unnamed")
                                  : tr("status.shell-typing", {{"client", host_.sink_client}})
                : !debug_status_.empty() ? debug_status_
-                                        : startup_status_;
+                                        : startup_warning();
     v.status_card = !v.status.empty() && v.status == send_status_;
     if (direct_focus_pause_ && direct_active()) {
         v.status = direct_pause_error_ + tr(direct_focus_pause_);
@@ -3604,11 +3605,21 @@ App::prepare_keyboard(const Language& language) {
                         options_.background_chinese ? &chinese_models_ : nullptr)};
 }
 
+std::string App::startup_warning() const {
+    if (startup_theme_warning_.empty()) {
+        return startup_keyboard_warning_;
+    }
+    if (startup_keyboard_warning_.empty()) {
+        return startup_theme_warning_;
+    }
+    return startup_theme_warning_ + " " + startup_keyboard_warning_;
+}
+
 void App::refresh_main_warning() {
     // The missing main persists until Apply. The language in use can change
     // with each toolbar switch or temporary field hint.
     if (main_unavailable_) {
-        startup_status_ =
+        startup_keyboard_warning_ =
             tr("status.main-unavailable",
                {{"language", profiles_.languages.at(settings_.active.language).native_name}});
     }
@@ -3617,13 +3628,14 @@ void App::refresh_main_warning() {
 void App::load_startup_keyboard() {
     auto fallback_status = [&](const std::string& message) {
         profiles_.errors.push_back(message);
-        if (!startup_status_.empty()) {
-            startup_status_ += " ";
+        if (!startup_keyboard_warning_.empty()) {
+            startup_keyboard_warning_ += " ";
         }
-        startup_status_ += message;
+        startup_keyboard_warning_ += message;
     };
     if (!profiles_.themes.contains(settings_.active.theme)) {
-        fallback_status(tr("status.saved-theme-unavailable"));
+        startup_theme_warning_ = tr("status.saved-theme-unavailable");
+        profiles_.errors.push_back(startup_theme_warning_);
         settings_.active.theme = "graphite";
     }
     if (!profiles_.languages.contains(settings_.active.language)) {
@@ -3652,7 +3664,7 @@ void App::load_startup_keyboard() {
                 defaults.languages.at(settings_.active.language);
             profiles_.themes[settings_.active.theme] = defaults.themes.at(settings_.active.theme);
             main_unavailable_ = true;
-            startup_status_ = tr("status.saved-selection-unavailable");
+            startup_keyboard_warning_ = tr("status.saved-selection-unavailable");
         }
         default_ = settings_.active;
     };
@@ -3824,7 +3836,8 @@ void App::apply(Selection selection) {
     pending_model_choice_ = ModelChoice::None;
     settings_.remembered_language.reset();
     main_unavailable_ = false;
-    startup_status_.clear();
+    startup_theme_warning_.clear();
+    startup_keyboard_warning_.clear();
     rebuild_cycle_entries();
     save();
     sync_mozc();
@@ -3833,6 +3846,14 @@ void App::apply(Selection selection) {
 bool App::apply_theme(const std::string& id) {
     if (id == shell_theme_id || !profiles_.themes.contains(id)) {
         return false;
+    }
+    // A theme-only repair resolves just its own warning. Leave a newer
+    // status (such as a failed save) in front of the remaining warnings.
+    if (!startup_theme_warning_.empty()) {
+        if (status_ == startup_warning()) {
+            status_ = startup_keyboard_warning_;
+        }
+        startup_theme_warning_.clear();
     }
     // Changing the theme must not promote the keyboard currently used by
     // the field or toolbar to the saved main language.
@@ -3962,7 +3983,7 @@ void App::reload() {
     main_unavailable_ = main_unavailable_ || recover_main;
     refresh_main_warning();
     if (recover_main) {
-        profiles_.errors.push_back(startup_status_);
+        profiles_.errors.push_back(startup_keyboard_warning_);
     }
     if (language_hint_in_place()) {
         auto& resume = *host_.before_language;
@@ -6646,7 +6667,8 @@ void App::apply_settings() {
     // a repaired startup fallback. The typing pair may still be different.
     default_ = persisted_active_ = main;
     main_unavailable_ = false;
-    startup_status_.clear();
+    startup_theme_warning_.clear();
+    startup_keyboard_warning_.clear();
     rebuild_cycle_entries();
     save();
     if (streaming_waits) {
