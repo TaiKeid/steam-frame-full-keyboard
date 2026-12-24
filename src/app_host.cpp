@@ -556,6 +556,11 @@ std::string App::host_select(const std::string& layout, const std::string& langu
         settings_.active.theme = shell_theme_id; // the shell's theme stays on screen
         pending_.theme = shell_theme_id;
     }
+    if (settings_open_) {
+        // Activation leaves pending edits alone for field hints. An explicit
+        // select replaces the main pair, so publish its rows and choices now.
+        update_settings_ui();
+    }
     host_.unsaved_requests.push_back(request);
     host_settings_changed(before, "shell");
     return {};

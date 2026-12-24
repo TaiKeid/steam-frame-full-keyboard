@@ -2829,9 +2829,27 @@ void toolbar_language_hints() {
     prefs.favorites = {{"de", "German", {"international-full", "de-de", "graphite"}},
                        {"fr", "French", {"international-full", "fr-fr", "graphite"}}};
     prefs.remembered_language = LanguagePair{"international-full", "de-de"};
-    save_settings(directory.path, prefs);
     App::HostHints field;
     field.language = "fr-fr";
+    {
+        save_settings(directory.path, Settings{});
+        App app(options, sink);
+        app.set_interaction_active(true);
+        app.show_settings();
+        require(!choice_enabled(app, "language", "de-de"), "German QWERTZ needs International");
+        require(app.host_select("international-full", "de-de", "", 1).empty(),
+                "the shell can select a pair with Settings open");
+        require(control(app.view(), "layout").label == "International" &&
+                    control(app.view(), "language").label == "Deutsch QWERTZ" &&
+                    choice_enabled(app, "language", "de-de") && saved(app).active == app.selection(),
+                "the open card immediately follows the shell selection");
+        select(app, "language", "en-us");
+        app.set_context("editing", field);
+        require(app.selection().language == "fr-fr" &&
+                    control(app.view(), "language").label == "English (US)",
+                "a field hint leaves pending edits visible");
+    }
+    save_settings(directory.path, prefs);
     {
         App app(options, sink);
         app.set_interaction_active(true);
