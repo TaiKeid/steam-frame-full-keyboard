@@ -852,6 +852,7 @@ Settings load_settings(const fs::path& user_dir, std::vector<std::string>& error
                 }
             });
         };
+        optional_boolean("remember_last_language", settings.remember_last_language);
         optional_boolean("pinned", settings.pinned);
         optional_boolean("passthrough", settings.passthrough);
         optional_boolean("keep_open", settings.keep_open);
@@ -1002,6 +1003,20 @@ Settings load_settings(const fs::path& user_dir, std::vector<std::string>& error
                     {identifier(item, "id"), text(item, "name"), selection(item, true)});
             }
         }
+        if (settings.remember_last_language) {
+            optional_field("remembered_language", [&] {
+                auto* item = field(document.get(), "remembered_language", json_type_object, true);
+                if (!item) {
+                    return;
+                }
+                LanguagePair pair{identifier(item, "layout"), identifier(item, "language")};
+                if (!pair.matches(settings.active) &&
+                    std::any_of(settings.favorites.begin(), settings.favorites.end(),
+                                [&](const Favorite& f) { return pair.matches(f.selection); })) {
+                    settings.remembered_language = std::move(pair);
+                }
+            });
+        }
     } catch (const std::exception& error) {
         errors.push_back("config.json: " + std::string(error.what()));
         settings = {};
@@ -1086,6 +1101,17 @@ void write_settings(const fs::path& user_dir, const Selection& s, const Settings
             json_object_array_add(favorites, item);
         }
         json_object_object_add(document.get(), "favorites", favorites);
+        json_object_object_add(document.get(), "remember_last_language",
+                               json_object_new_boolean(settings->remember_last_language));
+        if (settings->remember_last_language && settings->remembered_language) {
+            const auto& pair = *settings->remembered_language;
+            auto* item = json_object_new_object();
+            json_object_object_add(item, "layout", json_object_new_string(pair.layout.c_str()));
+            json_object_object_add(item, "language", json_object_new_string(pair.language.c_str()));
+            json_object_object_add(document.get(), "remembered_language", item);
+        } else {
+            json_object_object_del(document.get(), "remembered_language");
+        }
         json_object_object_add(document.get(), "pinned", json_object_new_boolean(settings->pinned));
         json_object_object_add(document.get(), "passthrough",
                                json_object_new_boolean(settings->passthrough));

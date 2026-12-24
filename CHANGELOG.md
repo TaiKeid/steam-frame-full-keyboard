@@ -6,6 +6,10 @@
 
 - Full Keyboard now uses a [modified MITNC license](LICENSE) that prohibits Claude-assisted project work. Earlier MIT grants and separate third-party licenses remain in effect.
 
+### Languages
+
+- Turn on **Remember last language** in **Settings → Languages and Layouts** to reopen with the [layout and language you last chose on the toolbar](docs/configuration.md#additional-languages). It’s off by default. Thanks to @jlsalvador for proposing the feature and testing the original idea on Steam Frame ([#26](https://github.com/TaiKeid/steam-frame-full-keyboard/pull/26)).
+
 ### Longer dictation drafts
 
 - You can type up to 4,000 characters in the [dictation editor](docs/dictation.md#editor) and dictate up to 5,000. If the last phrase doesn't fit, the keyboard warns you and pauses any pending **Send** so you can review the draft.

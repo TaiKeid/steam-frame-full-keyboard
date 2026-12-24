@@ -113,6 +113,7 @@ enum class ControlKind {
     // The candidate row's ∨, which opens the candidate list over the keys (∧ closes it).
     CandidateList,
     PinyinTone, // index: 1–5 tone, 0 restores the original order.
+    RememberLastLanguage,
     SwipeTyping,
     TypingSuggestions,
     TypingSuggestion,

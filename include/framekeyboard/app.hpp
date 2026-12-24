@@ -402,6 +402,7 @@ class App {
     // empty key clears it.
     void report_status(const UiText& message);
     void apply(Selection selection);
+    bool apply_theme(const std::string& id);
     // Reload immediately when storage is idle, otherwise coalesce the request
     // and complete it from tick() after the newest pending snapshot is saved.
     void reload();
@@ -447,6 +448,7 @@ class App {
     bool dirty{true};
     PanelRenderer renderer;
     const Selection& selection() const { return settings_.active; }
+    const std::vector<std::string>& profile_errors() const { return profiles_.errors; }
 
     // Shell integration (docs/integration.md), in app_host.cpp. A hosted
     // keyboard takes these from its shell; a standalone one never does.
@@ -580,10 +582,7 @@ class App {
     void end_numeric_hint();
     // The hinted layout and language are still the active ones.
     bool language_hint_in_place() const;
-    // What a save writes: a hint still in place is the field's, not the
-    // user's, so the selection before it is saved instead. A selection the
-    // user chose over the hint ends the hint.
-    Selection persisted_selection();
+    void dismiss_language_hint();
     // The shell's theme, kept under this ID while it is active; never saved.
     static constexpr const char* shell_theme_id = "shell";
     struct HostState {
@@ -1125,6 +1124,9 @@ class App {
     // settings_.active, the one being typed in. Settings edits main.
     Selection pending_, default_;
     Selection main_selection() const;
+    void load_startup_keyboard();
+    std::pair<std::unique_ptr<LanguageMap>, std::unique_ptr<CjkComposer>>
+    prepare_keyboard(const Language& language);
     // Only explicit Apply changes the saved choice. Startup fallback and
     // favorite cycling affect the runtime selection/default independently.
     Selection persisted_active_;
@@ -1161,6 +1163,7 @@ class App {
     // Leaving Settings with ← asks about changed languages first, then about
     // streaming support: the first answer waits here for the second.
     std::optional<bool> leave_saves_languages_;
+    bool pending_remember_last_language_{};
     bool pending_swipe_typing_{};
     bool pending_typing_suggestions_{true};
     bool pending_key_flicks_{};

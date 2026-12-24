@@ -152,6 +152,8 @@ See [emoji picker](emoji.md#acceptance) for the full list. In the headset:
 - Open each dropdown, scroll through all choices, also by pressing and dragging the list, select one, and verify at most five rows are visible. Click outside a list and confirm only dismissal occurs. Verify laser hit positions match menu rows, including any rows beyond the case border.
 - Edit several additional languages, leave Settings and choose Discard. Reopen and confirm edits were discarded. Repeat with Save and confirm persistence after restart. Drop a language from the list on Main and confirm the old main language becomes the first additional one.
 - Cycle the main language plus additional languages, including saved legacy favorites that repeat a pair or match the main language. Confirm the active theme stays unchanged and cycling does not replace the saved main language.
+- With English as main and German and French added, cycle to German and restart. Confirm English returns by default. Enable **Remember last language**, apply, then cycle to German and restart. Check that German types, Settings still shows English and the next toolbar press selects French. Disable the option and confirm the next launch starts in English.
+- With remembering enabled, check a temporary field hint, Pin, a theme change and an unrelated Apply. None should replace the main pair or remove a favorite. Remove the remembered pair and verify it no longer restores.
 - Hide/reopen the dashboard or disconnect a controller while a menu/scrollbar is held. Confirm captures clear and no stale release selects a new row.
 - Run the `settings` test for extra-card horizontal scrolling, independent vertical scrolling, clipping, popup overflow and cancellation. Extra test cards do not ship in the UI.
 

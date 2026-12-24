@@ -1696,7 +1696,9 @@ void setting_notes_fit_every_language() {
     const std::vector<std::string> languages{"cs", "de", "en", "es",    "es_419", "fr",
                                              "it", "ja", "ko", "pl",    "pt_BR",  "pt_PT",
                                              "ru", "tr", "uk", "zh_CN", "zh_TW"};
-    const std::vector<std::string> notes{"setting.streaming-support.note"};
+    const std::vector<std::string> notes{"setting.streaming-support.note",
+                                         "setting.remember-last-language",
+                                         "setting.remember-last-language.note"};
     const auto check = [](bool ok, const std::string& what) {
         if (!ok) {
             throw std::runtime_error(what);
@@ -2685,6 +2687,198 @@ void languages_popup() {
     require(!app.view().languages, "summoning closes the popup");
 }
 // Cycling changes the language being typed in, never what Settings calls main.
+void toolbar_language_preference() {
+    TemporaryDirectory directory;
+    Options options;
+    options.config_dir = directory.path;
+    options.mode = Mode::Render;
+    CaptureSink sink;
+    Settings initial;
+    initial.favorites = {{"de", "German", {"international-full", "de-de", "midnight"}},
+                         {"fr", "French", {"international-full", "fr-fr", "graphite"}}};
+    save_settings(directory.path, initial);
+    const auto german = initial.favorites.front().selection;
+    {
+        App app(options, sink);
+        app.show_settings();
+        require(!shown_control(app, "remember-last-language").selected, "remembering is opt-in");
+        click(app, "remember-last-language");
+        app.back();
+        click(app, "language-cycle");
+        click(app, "pin");
+        require(!saved(app).remember_last_language && !saved(app).remembered_language,
+                "Back discards the checkbox and Pin cannot save a temporary language");
+    }
+    {
+        App app(options, sink);
+        require(app.selection() == initial.active, "the default launch still starts at main");
+        app.show_settings();
+        click(app, "remember-last-language");
+        click(app, "apply");
+        click(app, "language-cycle");
+        const auto stored = saved(app);
+        require(stored.remember_last_language && stored.active == initial.active &&
+                    stored.remembered_language && stored.remembered_language->matches(german),
+                "cycling records the chosen pair apart from main");
+    }
+    {
+        App app(options, sink);
+        require(app.selection().language == "de-de" && app.selection().layout == german.layout &&
+                    app.selection().theme == "graphite",
+                "restore the pair with the main theme");
+        app.show_settings();
+        require(control(app.view(), "language").label == "English (US)" &&
+                    control(app.view(), "remember-last-language").selected,
+                "reopening keeps the main selector and the opt-in");
+        app.back();
+        click(app, "language-cycle");
+        require(app.selection().language == "fr-fr", "the cycle resumes from the restored pair");
+        click(app, "language-cycle");
+        require(app.selection() == initial.active && !saved(app).remembered_language,
+                "returning to main clears the remembered choice");
+        click(app, "language-cycle");
+        app.show_settings();
+        click(app, "remember-last-language");
+        click(app, "apply");
+        require(app.selection().language == "de-de" && !saved(app).remembered_language,
+                "turning off persistence leaves the current session alone");
+    }
+    {
+        App app(options, sink);
+        require(app.selection() == initial.active, "after disabling, the next launch uses main");
+    }
+    initial.remember_last_language = true;
+    initial.remembered_language = LanguagePair{german.layout, german.language};
+    save_settings(directory.path, initial);
+    {
+        App app(options, sink);
+        app.show_settings();
+        click(app, "additional-languages");
+        const auto row = app.view().languages->additional.front().bounds;
+        const auto x = row.x + row.width / 2, y = row.y + row.height / 2;
+        app.move(0, x, y);
+        app.down(0, x, y, 1);
+        app.move(0, 500, 300);
+        app.up(0, 500, 300);
+        click(app, "languages-close");
+        click(app, "apply");
+        require(app.selection() == initial.active && !saved(app).remembered_language,
+                "removing the remembered pair forgets it");
+    }
+    save_settings(directory.path, initial);
+    {
+        App app(options, sink);
+        app.show_settings();
+        select(app, "layout", "international-full");
+        select(app, "language", "fr-fr");
+        click(app, "apply");
+        require(saved(app).active.language == "fr-fr" && !saved(app).remembered_language,
+                "a new main pair supersedes the toolbar choice");
+    }
+    require(sink.events.empty(), "preference changes deliver no keys");
+}
+
+void toolbar_language_hints() {
+    TemporaryDirectory directory;
+    Options options;
+    options.config_dir = directory.path;
+    options.mode = Mode::Vr;
+    options.hosted_fd = 99;
+    CaptureSink sink;
+    Settings prefs;
+    prefs.remember_last_language = true;
+    prefs.favorites = {{"de", "German", {"international-full", "de-de", "graphite"}},
+                       {"fr", "French", {"international-full", "fr-fr", "graphite"}}};
+    prefs.remembered_language = LanguagePair{"international-full", "de-de"};
+    save_settings(directory.path, prefs);
+    App::HostHints field;
+    field.language = "fr-fr";
+    {
+        App app(options, sink);
+        app.set_interaction_active(true);
+        app.set_context("one", field);
+        require(app.selection().language == "fr-fr", "the field temporarily covers the remembered pair");
+        app.show_settings();
+        require(control(app.view(), "language").label == "English (US)" &&
+                    control(app.view(), "additional-languages").label == "Additional languages: 2",
+                "a hint cannot hide a favorite in Settings");
+        click(app, "auto-leveling");
+        click(app, "apply");
+        require(app.selection().language == "fr-fr", "an unrelated Apply keeps the hint");
+        app.set_context(std::nullopt);
+        require(app.selection().language == "de-de", "leaving the field restores the toolbar choice");
+        require(app.host_theme_select("midnight", 1).empty(), "the shell can select a theme");
+        const auto stored = saved(app);
+        require(stored.active.language == "en-us" && stored.active.theme == "midnight" &&
+                    stored.favorites.size() == 2 && stored.remembered_language &&
+                    stored.remembered_language->language == "de-de",
+                "theme and Apply preserve both choices");
+    }
+    {
+        App app(options, sink);
+        app.set_interaction_active(true);
+        require(app.selection().language == "de-de" && app.selection().theme == "midnight",
+                "restored language survives an unrelated Apply and shell theme change");
+        app.set_context("two", field);
+        click(app, "language-cycle");
+        require(app.selection().language == "en-us", "cycle leaves a hint");
+        app.set_context("two", field);
+        require(app.selection().language == "en-us", "repeated hint cannot reclaim an explicit choice");
+        click(app, "language-cycle");
+        click(app, "language-cycle");
+        app.set_context(std::nullopt);
+        require(app.selection().language == "fr-fr" && saved(app).remembered_language &&
+                    saved(app).remembered_language->language == "fr-fr",
+                "an explicit return to the hinted language survives blur");
+    }
+    {
+        App app(options, sink);
+        require(app.selection().language == "fr-fr", "a toolbar choice over a hint survives restart");
+        require(app.host_select("en-us-full", "en-us", "", 2).empty() && !saved(app).remembered_language,
+                "an explicit shell selection supersedes the toolbar preference");
+    }
+}
+
+void toolbar_language_recovery() {
+    TemporaryDirectory directory;
+    Options options;
+    options.config_dir = directory.path;
+    options.mode = Mode::Render;
+    CaptureSink sink;
+    Settings prefs;
+    prefs.remember_last_language = true;
+    prefs.active.language = "missing";
+    prefs.favorites = {{"us", "English", Selection{}}};
+    save_settings(directory.path, prefs);
+    {
+        App app(options, sink);
+        click(app, "pin");
+        const auto stored = saved(app);
+        require(stored.active.language == "missing" && !stored.remembered_language,
+                "Pin cannot make an automatic fallback a remembered choice");
+    }
+    prefs.active = Selection{};
+    prefs.favorites = {{"missing", "Missing", {"unknown-layout", "de-de", "graphite"}}};
+    prefs.remembered_language = LanguagePair{"unknown-layout", "de-de"};
+    save_settings(directory.path, prefs);
+    {
+        App app(options, sink);
+        require(app.selection() == prefs.active, "an unavailable remembered layout falls back to main");
+        click(app, "pin");
+        require(saved(app).remembered_language.has_value(), "a temporary failure is not a new choice");
+    }
+    prefs.favorites.clear();
+    save_settings(directory.path, prefs);
+    require(!saved(directory.path).remembered_language, "an unlisted pair is never restored");
+    std::ofstream(directory.path / "config.json")
+        << R"({"schema_version":1,"active":{"layout":"en-us-full","language":"en-us","theme":"midnight"},"remember_last_language":true,"remembered_language":{"language":"de-de"}})";
+    std::vector<std::string> errors, fields;
+    auto loaded = load_settings(directory.path, errors, &fields);
+    require(errors.empty() && fields.size() == 1 && !loaded.remembered_language &&
+                loaded.active.theme == "midnight",
+            "malformed preference leaves the main selection usable");
+}
+
 void main_language_stays() {
     TemporaryDirectory directory;
     std::ofstream(directory.path / "config.json")
@@ -8060,6 +8254,9 @@ int main() {
         languages_popup();
         language_drag_with_two_hands();
         main_language_stays();
+        toolbar_language_preference();
+        toolbar_language_hints();
+        toolbar_language_recovery();
         behavior_settings();
         auto_leveling_settings();
         hover_fade_settings();

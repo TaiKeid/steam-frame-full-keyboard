@@ -381,6 +381,8 @@
         "setting.model-action.ready": "Ready",
         "setting.model-action.size": "{download} MB",
         "setting.model-action.size-kept": "{download} → {kept} MB",
+        "setting.remember-last-language": "Remember last language",
+        "setting.remember-last-language.note": "Restore toolbar choice on startup",
         "setting.replace-native-keyboard": "Replace native keyboard",
         "setting.send-gap": "Send",
         "setting.send-gap.paste": "Paste",

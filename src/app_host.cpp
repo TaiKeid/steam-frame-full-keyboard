@@ -64,6 +64,7 @@ std::pair<std::string, std::string> App::check_hints(const HostHints& hints) con
 
 void App::set_context(std::optional<std::string> context, const HostHints& hints) {
     const bool was_private = hint_private();
+    const bool new_language_hint = context != host_.context || hints.language != host_.hints.language;
     if (context != host_.context || hints.purpose != host_.hints.purpose) {
         clear_table_context(); // Clear future context; already-presented choices stay fixed.
     }
@@ -146,7 +147,9 @@ void App::set_context(std::optional<std::string> context, const HostHints& hints
         } else {
             end_numeric_hint();
         }
-        if (!host_.hints.language.empty() && host_.hints.language != settings_.active.language) {
+        // Repeated field updates must not undo a subsequent toolbar choice.
+        if (new_language_hint && !host_.hints.language.empty() &&
+            host_.hints.language != settings_.active.language) {
             Selection selection = settings_.active;
             selection.language = host_.hints.language;
             selection.layout = compatible_layout(profiles_, selection);
@@ -192,30 +195,9 @@ bool App::language_hint_in_place() const {
            settings_.active.language == host_.hinted.language;
 }
 
-Selection App::persisted_selection() {
-    Selection persisted = settings_.active;
-    if (!host_.before_language) {
-        return persisted;
-    }
-    if (settings_.active.language == host_.hinted.language) {
-        // The language is still the field's. A layout the user chose over
-        // the hint is theirs: it is saved with their own language and stays
-        // when the hint ends, if the two fit together.
-        persisted.language = host_.before_language->language;
-        if (settings_.active.layout == host_.hinted.layout) {
-            persisted.layout = host_.before_language->layout;
-            return persisted;
-        }
-        if (fits(profiles_, persisted)) {
-            host_.before_language->layout = host_.hinted.layout = persisted.layout;
-            return persisted;
-        }
-    }
-    // The user chose a language, or a layout only the hinted language fits:
-    // the hint gives way to that choice.
+void App::dismiss_language_hint() {
     host_.before_language.reset();
     host_.hinted = {};
-    return settings_.active;
 }
 
 void App::end_language_hint() {
@@ -231,8 +213,7 @@ void App::end_language_hint() {
             status_ = tr(error);
         }
     }
-    host_.before_language.reset();
-    host_.hinted = {};
+    dismiss_language_hint();
 }
 
 void App::set_sink(bool on, const std::string& client) {
@@ -565,10 +546,6 @@ std::string App::host_select(const std::string& layout, const std::string& langu
     }
     const auto before = settings_;
     const bool custom = settings_.active.theme == shell_theme_id;
-    // An explicit choice: a hinted language gives way to it, even when the
-    // two are the same.
-    host_.before_language.reset();
-    host_.hinted = {};
     try {
         apply(selection); // persists, as Settings → Apply does
     } catch (const std::exception& error) {
@@ -623,22 +600,10 @@ JsonPtr App::host_profiles() const {
 }
 
 std::string App::host_theme_select(const std::string& id, std::int64_t request) {
-    if (id == shell_theme_id || !profiles_.themes.contains(id)) {
+    const auto before = settings_;
+    if (!apply_theme(id)) {
         return "bad_request";
     }
-    const auto before = settings_;
-    Selection selection = settings_.active;
-    selection.theme = id;
-    try {
-        apply(selection);
-    } catch (const std::exception& error) {
-        status_ = tr(error);
-        return "failed";
-    }
-    host_.theme.reset();
-    host_.theme_json.clear();
-    profiles_.themes.erase(shell_theme_id);
-    update_settings_ui();
     host_.unsaved_requests.push_back(request);
     host_settings_changed(before, "shell");
     return {};

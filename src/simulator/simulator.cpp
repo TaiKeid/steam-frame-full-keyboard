@@ -207,7 +207,11 @@ Simulator::Simulator(const Setup& setup)
     App::HostChrome chrome;
     chrome.move = chrome.resize = false;
     app_->set_chrome(chrome);
-    if (setup.layout || setup.language || setup.theme) {
+    if (setup.theme && !setup.layout && !setup.language) {
+        if (!app_->apply_theme(*setup.theme)) {
+            throw std::runtime_error("unknown theme " + *setup.theme + "; --list shows them");
+        }
+    } else if (setup.layout || setup.language) {
         auto selection = app_->selection();
         auto known = [](bool found, const std::string& kind, const std::string& id) {
             if (!found) {

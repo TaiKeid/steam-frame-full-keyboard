@@ -590,6 +590,27 @@ void typing_suggestions() {
     simulator.shutdown();
 }
 
+void theme_only_startup() {
+    Profile profile;
+    Settings prefs;
+    prefs.remember_last_language = true;
+    prefs.favorites = {{"de", "German", {"international-full", "de-de", "graphite"}}};
+    prefs.remembered_language = LanguagePair{"international-full", "de-de"};
+    save_settings(profile.path, prefs);
+    Setup theme;
+    theme.config_dir = profile.path;
+    theme.theme = "midnight";
+    Simulator simulator(theme);
+    require(simulator.app().selection() == Selection{"international-full", "de-de", "midnight"},
+            "a theme override keeps the restored keyboard");
+    simulator.shutdown();
+    std::vector<std::string> errors;
+    const auto saved = load_settings(profile.path, errors);
+    require(errors.empty() && saved.active == Selection{"en-us-full", "en-us", "midnight"} &&
+                saved.remembered_language && saved.remembered_language->language == "de-de",
+            "a theme override preserves the main keyboard and toolbar preference");
+}
+
 void bad_selection() {
     Profile profile;
     auto unknown = setup(profile, "en-us-full", "xx-none", false);
@@ -830,6 +851,7 @@ int main() {
         english();
         typing_suggestions();
         bad_selection();
+        theme_only_startup();
         shortcut_bar();
         shortcut_editor();
         app_button();

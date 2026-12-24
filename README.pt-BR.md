@@ -124,6 +124,7 @@ Para uma atualização manual, feche primeiro o Full Keyboard. Com a substituiç
 | Digitar em um jogo que o Steam transmite do seu PC | Com **Suporte a streaming** ativado, pressione o botão de teclado do SteamOS com o stream à frente, ou clique no jogo enquanto o teclado está aberto |
 | Adicionar idiomas para alternar | Abra Configurações → **Idiomas adicionais** e toque ou arraste idiomas para a lista |
 | Alternar entre seus idiomas | Pressione o botão de idioma, o último dos botões da barra de ferramentas |
+| Iniciar com o último idioma escolhido na barra de ferramentas | Ative **Lembrar último idioma** em **Idiomas e layouts** e aplique as alterações |
 | Afastar / aproximar | Enquanto segura a linha de movimento ou agarra o teclado, empurre o direcional analógico desse mesmo controle para cima / para baixo |
 | Mudar o tamanho | Desafixe, mire o laser de qualquer controle logo fora de um canto inferior do teclado, segure o gatilho na alça de canto que aparece e arraste. O teclado cresce ou encolhe em torno do centro |
 | Curvar ao seu redor | Ative **Teclado curvo** no cartão de configurações **Geral** e aplique. Desafixe, mire o laser de qualquer controle logo fora da borda esquerda ou direita do teclado, segure o gatilho ou o grip na barra que aparece e puxe-a para cima, na sua direção, ou gire a mão para o laser subir; empurre-a de volta para deixar o teclado reto de novo. A curva continua depois de reiniciar |

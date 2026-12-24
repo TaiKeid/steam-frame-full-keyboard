@@ -327,7 +327,9 @@ Shortcuts and navigation that leave composition commit first; if output refuses
 the composition before admission, the preedit stays visible and the forwarding
 action is blocked. An admitted long batch uses the output retry behavior above.
 The toolbar's language button commits the current reading before switching;
-if the field refuses it, the reading and language stay. Applying a different
+if the field refuses it, the reading and language stay. With
+[Remember last language](configuration.md#additional-languages) enabled, only
+a successful toolbar switch changes the choice for next launch. Applying a different
 profile in Settings or closing the keyboard discards unfinished input. Hiding
 the standalone keyboard also discards it. In [hosted mode](integration.md#presentation),
 hiding pauses ranking and preserves the reading for the same field. Changing

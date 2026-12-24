@@ -271,37 +271,39 @@ int main(int argc, char** argv) {
                 }
                 fk::require_steamvr();
             }
-            if (options.mode == fk::Mode::Check || options.mode == fk::Mode::Describe) {
+            if (options.mode == fk::Mode::Describe) {
+                // Ask the keyboard itself so geometry follows the same
+                // language choice and engine fallback as a render.
+                fk::NullSink sink;
+                fk::App app(options, sink);
+                const auto& layout = *app.view().layout;
+                std::cout << layout.name << '\n'
+                          << layout.keys.size() << " keys; " << layout.width << " x " << layout.height
+                          << " design area\n";
+                for (const auto& error : app.profile_errors()) {
+                    std::cerr << error << '\n';
+                }
+                return app.profile_errors().empty() ? 0 : 1;
+            }
+            if (options.mode == fk::Mode::Check) {
                 auto profiles = fk::load_profiles(options.data_dir, options.config_dir);
                 const auto settings = fk::load_settings(options.config_dir, profiles.errors);
                 fk::validate_selection(profiles, settings.active);
-                if (options.mode == fk::Mode::Describe) {
-                    const auto& layout = profiles.layouts.at(settings.active.layout);
-                    std::cout << layout.name << '\n'
-                              << layout.keys.size() << " keys; " << layout.width << " x "
-                              << layout.height << " design area\n";
-                } else {
-                    for (const auto& [id, p] : profiles.layouts) {
-                        std::cout << "layout " << id << ": " << p.name << '\n';
-                    }
-                    for (const auto& [id, p] : profiles.languages) {
-                        std::cout << "language " << id << ": " << p.name << '\n';
-                    }
-                    for (const auto& [id, p] : profiles.themes) {
-                        std::cout << "theme " << id << ": " << p.name << '\n';
-                    }
+                for (const auto& [id, p] : profiles.layouts) {
+                    std::cout << "layout " << id << ": " << p.name << '\n';
                 }
-                // shortcuts.json beside the profiles; its reason never quotes it.
-                bool shortcuts_ok = true;
-                if (options.mode == fk::Mode::Check) {
-                    const auto shortcuts = fk::check_shortcuts(options.config_dir);
-                    std::cout << shortcuts.line << '\n';
-                    shortcuts_ok = shortcuts.ok;
+                for (const auto& [id, p] : profiles.languages) {
+                    std::cout << "language " << id << ": " << p.name << '\n';
                 }
+                for (const auto& [id, p] : profiles.themes) {
+                    std::cout << "theme " << id << ": " << p.name << '\n';
+                }
+                const auto shortcuts = fk::check_shortcuts(options.config_dir);
+                std::cout << shortcuts.line << '\n';
                 for (const auto& error : profiles.errors) {
                     std::cerr << error << '\n';
                 }
-                return profiles.errors.empty() && shortcuts_ok ? 0 : 1;
+                return profiles.errors.empty() && shortcuts.ok ? 0 : 1;
             }
             std::unique_ptr<fk::KeySink> sink;
             if (options.input != fk::InputBackend::None && !options.target_language.empty()) {

@@ -103,6 +103,13 @@ struct Selection {
     bool operator==(const Selection&) const = default;
     std::string layout{"en-us-full"}, language{"en-us"}, theme{"graphite"};
 };
+// A toolbar choice has no theme and stays valid across a reordering.
+struct LanguagePair {
+    std::string layout, language;
+    bool matches(const Selection& selection) const {
+        return layout == selection.layout && language == selection.language;
+    }
+};
 struct Favorite {
     std::string id, name;
     Selection selection;
@@ -117,6 +124,8 @@ struct Profiles {
 struct Settings {
     Selection active;
     std::vector<Favorite> favorites;
+    bool remember_last_language{};
+    std::optional<LanguagePair> remembered_language;
     bool pinned{};
     // Stay open over apps, as last left; never applied under a shell.
     bool passthrough{};

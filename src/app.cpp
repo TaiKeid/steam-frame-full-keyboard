@@ -285,53 +285,7 @@ App::App(const Options& options, KeySink& sink, SettingsWriter::Write write_pref
     localization_.choose(options.system_language ? options.system_language() : SystemLanguage{});
     interface_shown_ = localization_.tag();
     persisted_active_ = settings_.active;
-    auto fallback_status = [&](const std::string& message) {
-        profiles_.errors.push_back(message);
-        if (!startup_status_.empty()) {
-            startup_status_ += " ";
-        }
-        startup_status_ += message;
-    };
-    if (!profiles_.themes.contains(settings_.active.theme)) {
-        fallback_status(tr("status.saved-theme-unavailable"));
-        settings_.active.theme = "graphite";
-    }
-    if (!profiles_.languages.contains(settings_.active.language)) {
-        fallback_status(tr("status.saved-language-unavailable"));
-        settings_.active.language = "en-us";
-    }
-    try {
-        keymap_ = std::make_unique<LanguageMap>(profiles_.languages.at(settings_.active.language));
-        profile_cjk_ =
-            prepare_cjk(profiles_.languages.at(settings_.active.language), chinese_learning_dir(),
-                        options_.background_chinese ? &chinese_models_ : nullptr);
-    } catch (const std::exception& error) {
-        fallback_status(tr("status.saved-language-failed", {{"error", tr(error)}}));
-        settings_.active.language = "en-us";
-        keymap_ = std::make_unique<LanguageMap>(profiles_.languages.at("en-us"));
-    }
-    const auto layout = compatible_layout(profiles_, settings_.active);
-    if (layout != settings_.active.layout) {
-        fallback_status(tr("status.saved-layout-unavailable", {{"layout", layout}}));
-        settings_.active.layout = layout;
-    }
-    try {
-        validate_selection_profiles(profiles_, settings_.active);
-    } catch (const std::exception& error) {
-        profiles_.errors.push_back(error.what());
-        // Even the default IDs can have user overrides. Restore only their
-        // embedded models as a last resort, keeping other profiles and the
-        // persisted choice available for repair in Settings.
-        settings_.active = {};
-        const auto defaults = load_profiles({}, {});
-        profiles_.layouts[settings_.active.layout] = defaults.layouts.at(settings_.active.layout);
-        profiles_.languages[settings_.active.language] =
-            defaults.languages.at(settings_.active.language);
-        profiles_.themes[settings_.active.theme] = defaults.themes.at(settings_.active.theme);
-        keymap_ = std::make_unique<LanguageMap>(profiles_.languages.at(settings_.active.language));
-        profile_cjk_.reset();
-        startup_status_ = tr("status.saved-selection-unavailable");
-    }
+    load_startup_keyboard();
     select_field_composer();
     keyboard_.set_num(settings_.num_lock);
     // Asked when a key uses a held or locked right Alt, so it follows the
@@ -339,7 +293,7 @@ App::App(const Options& options, KeySink& sink, SettingsWriter::Write write_pref
     keyboard_.set_altgr([this] { return keymap_ && keymap_->altgr(); });
     // Under a shell the shell decides when the panel shows.
     passthrough_ = settings_.passthrough && !hosted();
-    pending_ = default_ = settings_.active;
+    pending_ = default_;
     rebuild_cycle_entries();
     pending_favorites_ = settings_.favorites;
     remember_languages();
@@ -357,6 +311,7 @@ App::App(const Options& options, KeySink& sink, SettingsWriter::Write write_pref
     pending_start_with_steamos_ = settings_.start_with_steamos;
     pending_streaming_support_ = settings_.streaming_support && settings_.replace_native_keyboard;
     streaming_touched_ = false;
+    pending_remember_last_language_ = settings_.remember_last_language;
     pending_swipe_typing_ = settings_.swipe_typing;
     pending_typing_suggestions_ = settings_.typing_suggestions;
     pending_key_flicks_ = settings_.key_flicks;
@@ -1205,6 +1160,10 @@ void App::update_settings_ui() {
         field(ControlKind::ChooseLanguage,
               dropdown("language", tr("setting.language"), pending_.language, language_choices)),
         languages,
+        field(ControlKind::RememberLastLanguage,
+              checkbox("remember-last-language", tr("setting.remember-last-language"),
+                       pending_remember_last_language_, true,
+                       tr("setting.remember-last-language.note"))),
         field(ControlKind::SwipeTyping,
               checkbox("swipe-typing", tr("setting.swipe-typing"), pending_swipe_typing_ && swipe, swipe,
                        tr("setting.swipe-typing.note")))};
@@ -3522,6 +3481,7 @@ void App::show_settings() {
     pending_start_with_steamos_ = settings_.start_with_steamos;
     pending_streaming_support_ = settings_.streaming_support && settings_.replace_native_keyboard;
     streaming_touched_ = false;
+    pending_remember_last_language_ = settings_.remember_last_language;
     pending_swipe_typing_ = settings_.swipe_typing;
     pending_typing_suggestions_ = settings_.typing_suggestions;
     pending_key_flicks_ = settings_.key_flicks;
@@ -3616,12 +3576,83 @@ void App::summon() {
     recenter_ = true;
     status_.clear();
 }
+std::pair<std::unique_ptr<LanguageMap>, std::unique_ptr<CjkComposer>>
+App::prepare_keyboard(const Language& language) {
+    return {std::make_unique<LanguageMap>(language),
+            prepare_cjk(language, chinese_learning_dir(),
+                        options_.background_chinese ? &chinese_models_ : nullptr)};
+}
+
+void App::load_startup_keyboard() {
+    auto fallback_status = [&](const std::string& message) {
+        profiles_.errors.push_back(message);
+        if (!startup_status_.empty()) {
+            startup_status_ += " ";
+        }
+        startup_status_ += message;
+    };
+    if (!profiles_.themes.contains(settings_.active.theme)) {
+        fallback_status(tr("status.saved-theme-unavailable"));
+        settings_.active.theme = "graphite";
+    }
+    if (!profiles_.languages.contains(settings_.active.language)) {
+        fallback_status(tr("status.saved-language-unavailable"));
+        settings_.active.language = "en-us";
+    }
+    if (const auto& pair = settings_.remembered_language) {
+        // The preference was checked against the additional list at load.
+        // Prepare just the requested keyboard, with the main theme. Leave
+        // the saved pair intact if its profile or engine is temporarily absent.
+        try {
+            Selection requested{pair->layout, pair->language, settings_.active.theme};
+            validate_selection_profiles(profiles_, requested);
+            auto inputs = prepare_keyboard(profiles_.languages.at(requested.language));
+            default_ = settings_.active;
+            default_.layout = compatible_layout(profiles_, default_);
+            std::tie(keymap_, profile_cjk_) = std::move(inputs);
+            settings_.active = std::move(requested);
+            return;
+        } catch (const std::exception&) {
+            // Use the normal startup recovery below.
+        }
+    }
+    try {
+        std::tie(keymap_, profile_cjk_) =
+            prepare_keyboard(profiles_.languages.at(settings_.active.language));
+    } catch (const std::exception& error) {
+        fallback_status(tr("status.saved-language-failed", {{"error", tr(error)}}));
+        settings_.active.language = "en-us";
+        keymap_ = std::make_unique<LanguageMap>(profiles_.languages.at("en-us"));
+    }
+    const auto layout = compatible_layout(profiles_, settings_.active);
+    if (layout != settings_.active.layout) {
+        fallback_status(tr("status.saved-layout-unavailable", {{"layout", layout}}));
+        settings_.active.layout = layout;
+    }
+    try {
+        validate_selection_profiles(profiles_, settings_.active);
+    } catch (const std::exception& error) {
+        profiles_.errors.push_back(error.what());
+        // Even the default IDs can have user overrides. Restore only their
+        // embedded models as a last resort, keeping other profiles and the
+        // persisted choice available for repair in Settings.
+        settings_.active = {};
+        const auto defaults = load_profiles({}, {});
+        profiles_.layouts[settings_.active.layout] = defaults.layouts.at(settings_.active.layout);
+        profiles_.languages[settings_.active.language] =
+            defaults.languages.at(settings_.active.language);
+        profiles_.themes[settings_.active.theme] = defaults.themes.at(settings_.active.theme);
+        keymap_ = std::make_unique<LanguageMap>(profiles_.languages.at(settings_.active.language));
+        profile_cjk_.reset();
+        startup_status_ = tr("status.saved-selection-unavailable");
+    }
+    default_ = settings_.active;
+}
+
 void App::activate(Selection selection, bool keep_reading) {
     allow_slow_work();
     validate_selection_profiles(profiles_, selection);
-    auto keymap = std::make_unique<LanguageMap>(profiles_.languages.at(selection.language));
-    auto cjk = prepare_cjk(profiles_.languages.at(selection.language), chinese_learning_dir(),
-                           options_.background_chinese ? &chinese_models_ : nullptr);
+    auto [keymap, cjk] = prepare_keyboard(profiles_.languages.at(selection.language));
     // Hosted selections and same-field language hints also come through here.
     // The helper owns the old target until its current capture ends.
     if (selection.language != settings_.active.language) {
@@ -3644,7 +3675,9 @@ void App::activate(Selection selection, bool keep_reading) {
     select_field_composer();
     settings_.active = std::move(selection);
     keymap_ = std::move(keymap);
-    pending_ = settings_.active;
+    if (!settings_open_) {
+        pending_ = settings_.active;
+    }
     prepare_swipe();
     refresh_typing();
     lose_word();
@@ -3731,9 +3764,8 @@ void App::flush_settings() {
 }
 Selection App::main_selection() const {
     auto result = settings_.active;
-    // A field's hint is shown as before: Apply sorts out what is the user's.
-    if (!language_hint_in_place() &&
-        fits(profiles_, {default_.layout, default_.language, result.theme})) {
+    // Settings edits the main pair, even during a field hint.
+    if (fits(profiles_, {default_.layout, default_.language, result.theme})) {
         result.layout = default_.layout;
         result.language = default_.language;
     }
@@ -3745,13 +3777,32 @@ void App::allow_slow_work() {
 }
 void App::apply(Selection selection) {
     activate(std::move(selection));
-    default_ = persisted_active_ = persisted_selection();
+    dismiss_language_hint();
+    pending_ = default_ = persisted_active_ = settings_.active;
+    settings_.remembered_language.reset();
     startup_status_.clear();
     rebuild_cycle_entries();
     save();
     sync_mozc();
     sync_chinese();
 }
+bool App::apply_theme(const std::string& id) {
+    if (id == shell_theme_id || !profiles_.themes.contains(id)) {
+        return false;
+    }
+    // Changing the theme must not promote the keyboard currently used by
+    // the field or toolbar to the saved main language.
+    settings_.active.theme = default_.theme = persisted_active_.theme = pending_.theme = id;
+    host_.theme.reset();
+    host_.theme_json.clear();
+    profiles_.themes.erase(shell_theme_id);
+    dictation_layout_for_.reset();
+    update_settings_ui();
+    save();
+    dirty = true;
+    return true;
+}
+
 void App::rebuild_cycle_entries() {
     std::vector<Selection> entries;
     std::map<std::string, bool> languages;
@@ -3818,9 +3869,7 @@ void App::reload() {
     const auto before = settings_;
     validate_selection_profiles(candidate, settings_.active);
     // Preparing a keymap can fail. Finish that work before releasing the old model.
-    auto keymap = std::make_unique<LanguageMap>(candidate.languages.at(settings_.active.language));
-    auto cjk = prepare_cjk(candidate.languages.at(settings_.active.language), chinese_learning_dir(),
-                           options_.background_chinese ? &chinese_models_ : nullptr);
+    auto [keymap, cjk] = prepare_keyboard(candidate.languages.at(settings_.active.language));
     close_emoji(); // Its layout comes from profiles about to be replaced.
     cancel();
     // Reload may change where phrases go and with which model, but only a new
@@ -3840,6 +3889,8 @@ void App::reload() {
     const auto updated_settings = load_settings(options_.config_dir, config_errors, &field_errors);
     if (config_errors.empty()) {
         settings_.favorites = updated_settings.favorites;
+        settings_.remember_last_language = updated_settings.remember_last_language;
+        settings_.remembered_language = updated_settings.remembered_language;
         settings_.pinned = updated_settings.pinned;
         settings_.passthrough = updated_settings.passthrough;
         if (!hosted() && passthrough_ != settings_.passthrough) {
@@ -3921,6 +3972,7 @@ void App::reload() {
     pending_start_with_steamos_ = settings_.start_with_steamos;
     pending_streaming_support_ = settings_.streaming_support && settings_.replace_native_keyboard;
     streaming_touched_ = false;
+    pending_remember_last_language_ = settings_.remember_last_language;
     pending_swipe_typing_ = settings_.swipe_typing;
     pending_typing_suggestions_ = settings_.typing_suggestions;
     pending_key_flicks_ = settings_.key_flicks;
@@ -4559,8 +4611,9 @@ void App::note_aiming(unsigned pointer, double x, double y) {
     }
 }
 bool App::owns_anthy() const {
-    return options_.mode != Mode::Render && options_.mode != Mode::RenderSettings &&
-           options_.mode != Mode::RenderEmoji && options_.mode != Mode::RenderDictation;
+    return options_.mode != Mode::Describe && options_.mode != Mode::Render &&
+           options_.mode != Mode::RenderSettings && options_.mode != Mode::RenderEmoji &&
+           options_.mode != Mode::RenderDictation;
 }
 // Learning, always on as on Steam's keyboard, where the field may keep what
 // is typed: never a password, PIN or terminal, whether the shell's hint or
@@ -6388,17 +6441,30 @@ void App::apply_settings() {
     const auto before = settings_;
     const auto main = pending_;
     const bool main_changed = !same_pair(main, default_);
-    // Cycling leaves the typing language apart from the main one. It stays
-    // unless the main one changed or it just left the additional list.
-    auto typing = main;
     const auto pairs = additional_pairs();
-    const auto listed = [&](const std::vector<Selection>& list) {
-        return std::any_of(list.begin(), list.end(),
-                           [&](const Selection& pair) { return same_pair(pair, settings_.active); });
+    const auto removed = [&](const Selection& selection) {
+        const auto matches = [&](const Selection& pair) { return same_pair(pair, selection); };
+        return std::any_of(saved_additional_.begin(), saved_additional_.end(), matches) &&
+               std::none_of(pairs.begin(), pairs.end(), matches);
     };
-    if (!main_changed && (!listed(saved_additional_) || listed(pairs))) {
-        typing.layout = settings_.active.layout;
-        typing.language = settings_.active.language;
+    // Settings edits the main pair. A field may temporarily cover a different
+    // typing choice, so apply list removals to the pair underneath the hint.
+    const bool hinted = language_hint_in_place();
+    const auto& previous = hinted ? *host_.before_language : settings_.active;
+    auto resume = main_changed || removed(previous) ? main : previous;
+    resume.theme = main.theme;
+    auto typing = resume;
+    bool keep_hint = hinted && !main_changed;
+    if (keep_hint) {
+        typing = settings_.active;
+        typing.theme = main.theme;
+    } else if (hinted && main.language == default_.language) {
+        // A layout-only edit can keep the current field's language until blur.
+        Selection overlay{main.layout, settings_.active.language, main.theme};
+        if (fits(profiles_, overlay)) {
+            typing = overlay;
+            keep_hint = true;
+        }
     }
     // Capture started with these; the rest of Apply leaves listening alone.
     if (typing.language != settings_.active.language || pending_dictation_ != settings_.dictation ||
@@ -6413,11 +6479,22 @@ void App::apply_settings() {
     // do. Another one discards it rather than type a phrase left unfinished.
     activate(typing,
              typing.language == settings_.active.language && typing.layout == settings_.active.layout);
-    pending_.layout = main.layout;
-    pending_.language = main.language;
-    // Legacy entries that repeat a pair or hold the main language go here.
-    set_additional_pairs(additional_pairs());
+    if (keep_hint) {
+        host_.before_language = resume;
+        host_.hinted = typing;
+    } else {
+        dismiss_language_hint();
+    }
+    pending_ = main;
+    set_additional_pairs(pairs);
     settings_.favorites = pending_favorites_;
+    settings_.remember_last_language = pending_remember_last_language_;
+    const auto& remembered = settings_.remembered_language;
+    if (!settings_.remember_last_language || main_changed ||
+        (remembered && std::none_of(pairs.begin(), pairs.end(),
+                                    [&](const Selection& pair) { return remembered->matches(pair); }))) {
+        settings_.remembered_language.reset();
+    }
     settings_.hide_numpad = pending_hide_numpad_;
     settings_.background_surface = pending_background_surface_;
     settings_.hover_fade = pending_hover_fade_;
@@ -6470,14 +6547,9 @@ void App::apply_settings() {
     settings_.dictation_fallback = pending_dictation_fallback_;
     settings_.dictation_device_model = pending_dictation_device_model_;
     prepare_swipe();
-    // A field's language hint is not the user's choice: unless they picked a
-    // layout or language here, the saved ones stay those before the hint.
-    if (main_changed) {
-        default_ = persisted_active_ = persisted_selection();
-    } else {
-        default_.theme = settings_.active.theme;
-        persisted_active_ = default_;
-    }
+    // Explicit Apply commits the main pair displayed in Settings, including
+    // a repaired startup fallback. The typing pair may still be different.
+    default_ = persisted_active_ = main;
     startup_status_.clear();
     rebuild_cycle_entries();
     save();
@@ -6671,6 +6743,16 @@ void App::action(const ControlAction& command) {
                 candidate.theme = settings_.active.theme;
                 try {
                     activate(std::move(candidate));
+                    dismiss_language_hint();
+                    if (settings_.remember_last_language) {
+                        const auto& chosen = settings_.active;
+                        if (same_pair(chosen, default_)) {
+                            settings_.remembered_language.reset();
+                        } else {
+                            settings_.remembered_language = LanguagePair{chosen.layout, chosen.language};
+                        }
+                        save();
+                    }
                     return;
                 } catch (const std::exception& error) {
                     // Missing optional engines must not strand the cycle at an
@@ -6877,6 +6959,9 @@ void App::action(const ControlAction& command) {
         update_settings_ui();
     } else if (kind == ControlKind::SwipeBackspaceWord) {
         pending_swipe_backspace_word_ = !pending_swipe_backspace_word_;
+        update_settings_ui();
+    } else if (kind == ControlKind::RememberLastLanguage) {
+        pending_remember_last_language_ = !pending_remember_last_language_;
         update_settings_ui();
     } else if (kind == ControlKind::SwipeTyping && pending_can_swipe()) {
         pending_swipe_typing_ = !pending_swipe_typing_;

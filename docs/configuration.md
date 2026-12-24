@@ -237,6 +237,12 @@ With replacement enabled in VR, the main × dismisses the typing session and hid
 
 ## Additional languages
 
+By default, Full Keyboard starts in your main language. To start in the last language you choose on the toolbar, open **Settings → Languages and Layouts**, turn on **Remember last language** below **Additional languages**, then press **Apply and save**. The next successful toolbar switch saves the layout and language together. The main language, cycle order and theme stay as configured.
+
+Returning to the main pair, choosing a new main pair, removing the remembered pair or disabling the setting clears the choice. Disabling it leaves the current keyboard in place until restart. If a listed pair is temporarily unavailable, startup uses the main keyboard and tries the remembered pair again next time. A temporary field hint never becomes a saved choice.
+
+In `config.json`, `remember_last_language` defaults to `false`. The optional `remembered_language` object holds only `layout` and `language`. It must match an entry in `favorites`. Reload updates the preference while keeping the current typing session.
+
 The Additional languages button opens a popup over Settings: one well with three columns.
 
 - **Layout** lists the layouts as tabs. The tab only chooses which layout the Languages column adds to; it doesn't change the main language.

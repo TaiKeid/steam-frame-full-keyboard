@@ -78,7 +78,7 @@ An explicit desktop paste removes one terminal LF or CRLF, as a code block's Cop
 | `--anthy-only` | With `--japanese-candidates`, convert with Anthy alone, to compare it with Mozc |
 | `--no-word-forms` | With `--japanese-candidates`, leave out the usual forms of words within segments, to compare |
 
-A chosen layout, language or theme is applied and saved, as **Apply and save** in Settings would, so the next run starts with it. Settings, the emoji picker and the language button are the keyboard's own, as on the headset. The simulator keeps its settings in `~/.config/framekeyboard-simulator` (`$XDG_CONFIG_HOME/framekeyboard-simulator`), and refuses to use an installed keyboard's `~/.config/framekeyboard`. Custom profiles go in its `layouts`, `languages` and `themes` subfolders, as described in the [configuration reference](configuration.md).
+A chosen layout or language sets the main keyboard for the next launch. A theme by itself preserves the main keyboard and any [remembered toolbar choice](configuration.md#additional-languages). Settings, the emoji picker and the language button are the keyboard's own, as on the headset. The simulator keeps its settings in `~/.config/framekeyboard-simulator` (`$XDG_CONFIG_HOME/framekeyboard-simulator`), and refuses to use an installed keyboard's `~/.config/framekeyboard`. Custom profiles go in its `layouts`, `languages` and `themes` subfolders, as described in the [configuration reference](configuration.md).
 
 ## Slow field
 
