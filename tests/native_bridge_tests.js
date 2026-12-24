@@ -508,7 +508,7 @@ for (const [statusOnly, successorNotification, name] of [[true, true, "notificat
     f.advance(1000, false);
     successor(3000);
     assert.equal(f.root.__fullKeyboardNativeStatusV1, undefined, `${name}: the successor takes the hand-off`);
-    assert.equal(f.subscribers(), 1, `${name}: the outgoing watcher is unsubscribed`);
+    assert.equal(f.subscribers(), 1, `${name}: one status listener serves the successor`);
     newTargetAfterHandBack(f);
     const s = f.step();
     assert(s.eligible && !f.nativeOpen(), `${name}: the successor adopts the handed-back keyboard`);
@@ -561,8 +561,47 @@ for (const originalListeners of [true, false]) {
     owned(f);
     f.bridge.dispose();
 }
+// Steam can dispatch the next owner's open to the gap watcher and only
+// deliver it after installation. A store may already show that new owner.
+for (const statusOnly of [true, false]) for (const closed of [false, true]) {
+    const {f, successor} = handedOver(statusOnly, statusOnly);
+    if (closed) f.status({bIsOpen: false});
+    f.advance(1300, false);
+    const start = f.calls.length;
+    f.perSubscriber(true);
+    f.status({bIsOpen: true, sOverlayKey: "other.overlay"});
+    f.perSubscriber(false);
+    successor(3000);
+    f.deliver(true);
+    const s = f.step();
+    f.api.ShowWindow();
+    assert(f.nativeOpen() && s.steam && !s.eligible && f.nodes.size === 0 &&
+        !f.calls.slice(start).includes("native-hide") && f.calls.at(-1) === "window-show",
+        "a competing keyboard queued across installation stays open and visible");
+    assert.equal(f.subscribers(), 1, "one live listener after takeover");
+    f.status({bIsOpen: false, sOverlayKey: MAIN});
+    f.newTarget();
+    owned(f);
+    f.bridge.dispose();
+    f.advance(61000, false);
+    assert.equal(f.subscribers(), 0, "disposal and expiry retire all listeners");
+}
 // A later request is not the keyboard that the old bridge restored, even
 // when the same owner opens again before the new bridge attaches.
+{
+    const {f, successor} = handedOver(true, true);
+    f.perSubscriber(true);
+    f.status({bIsOpen: false});
+    f.newTarget();
+    f.status({bIsOpen: true, sOverlayKey: MAIN});
+    f.perSubscriber(false);
+    successor(3000);
+    f.deliver(true);
+    const s = f.step();
+    assert(f.nativeOpen() && s.steam && !s.eligible && f.nodes.size === 0,
+        "queued close and reopen for the same owner end adoption");
+    f.bridge.dispose();
+}
 for (const statusOnly of [true, false]) for (const closed of [true, false]) {
     const {f, successor} = handedOver(statusOnly, statusOnly);
     if (closed) f.status({bIsOpen: false});

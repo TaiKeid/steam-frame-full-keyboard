@@ -70,30 +70,39 @@
         ["undefined", "boolean", "number", "string"].includes(typeof v) ? typeof v : "other";
     // Unknown until Steam's first notification on the notification path.
     const statusUnknown = () => !fromStore && mirroredStatus === null;
-    // A status handed over by an outgoing bridge: always taken out of the
-    // shared context, with its watcher unsubscribed. Only an update can
-    // adopt it, and a live store always supplies its own status.
+    // On the notification path, reuse the gap listener itself. Steam may
+    // have queued a newer status for exactly that listener at installation.
+    let subscription;
     {
         const handed = root[HANDOFF];
         if (handed !== undefined) {
             delete root[HANDOFF];
             const watcher = handed?.subscription;
             if (handed && typeof handed === "object") handed.subscription = null;
-            try {
-                if (typeof watcher === "function") watcher();
-                else if (typeof watcher?.unregister === "function") watcher.unregister();
-            } catch (_) { /* An unsubscribed watcher changes nothing. */ }
             const age = Number.isFinite(handed?.at) ? now() - handed.at : NaN;
             // Older bridges could snapshot "closed" before the queued reopen
             // reached them. Only a close observed by the gap watcher can
             // authorize suppression. Otherwise wait for Steam's next status.
             const known = handed?.open === true || (handed?.open === false && handed.observed === true);
-            if (Number.isFinite(adoptOpenMs) && adoptOpenMs > 0 && known && age >= 0 && age <= HANDOFF_MS) {
+            const updating = Number.isFinite(adoptOpenMs) && adoptOpenMs > 0 && age >= 0 && age <= HANDOFF_MS;
+            if (updating && !fromStore && watcher && typeof handed.receive === "function") {
+                handed.receive = onStatus;
+                subscription = watcher;
+                root.clearTimeout(handed.timer);
+            } else {
+                try {
+                    if (typeof watcher === "function") watcher();
+                    else if (typeof watcher?.unregister === "function") watcher.unregister();
+                } catch (_) { /* An unsubscribed watcher changes nothing. */ }
+            }
+            if (updating && known) {
                 if (!fromStore)
                     mirroredStatus = {open: handed.open, flags: handed.flags, dispatch: handed.dispatch, key: handed.key};
                 // A close or owner change while neither bridge was active
                 // ends this handoff, just as it would after installation.
-                if (handed.superseded === true) adoptOpenMs = 0;
+                const live = fromStore ? nativeStatus() : null;
+                if (handed.superseded === true || (live && handed.open && (!live.open || live.key !== handed.key)))
+                    adoptOpenMs = 0;
             }
         }
     }
@@ -201,7 +210,7 @@
     // Steam's keyboard is closing at our request; until it has, it stays
     // transparent, or Steam paints real keys that the next Show can flash.
     let closingUntil = 0, closingKey = null;
-    let lastClock = now(), lastStep = now(), lastInspection = now(), timer, subscription;
+    let lastClock = now(), lastStep = now(), lastInspection = now(), timer;
     const oldWindowShow = windowApi.ShowWindow;
     const style = win.document.createElement("style");
     style.setAttribute("data-framekeyboard-native", "1");
@@ -505,9 +514,12 @@
             if (!restoringOwner && restoringUntil && (native.open || time >= restoringUntil)) restoringUntil = 0;
             if (!native.open && !restoringUntil) ignoreOpen = false;
             const newOpen = native.open && (!previousOpen || native.key !== previousKey);
+            // A queued close or owner change can arrive on the transferred
+            // listener before the successor's first ready frame.
+            if (handedBack && !logical && (!native.open || newOpen)) supersedeUpdatePresentation();
             if (newOpen) {
-                rawDeadline = Math.max(time + REQUEST_MS, adoptUntil);
                 handedBack = time < adoptUntil && !updateSuperseded;
+                rawDeadline = Math.max(time + REQUEST_MS, handedBack ? adoptUntil : 0);
                 if (handedBack && !updateCloseSeen) {
                     updateCloseKey = native.key;
                     updateCloseSeen = true;
@@ -646,7 +658,7 @@
                     handedBack = false;
                 }
                 // The incoming app renews the lease only after its first frame.
-                else if (!fresh() && time < adoptUntil) { /* Keep the handoff session adoptable. */ }
+                else if (!fresh() && handedBack && time < adoptUntil) { /* Wait for the first ready frame. */ }
                 else if (!fresh() || !potential(native) || time >= rawDeadline) ignoreOpen = true;
             }
             // A local-app candidate first needs its asynchronous recovery guard.
@@ -752,8 +764,8 @@
     }
     // Leaves the last known status for a successor, as after an in-app update,
     // which would otherwise not know a keyboard handed back to Steam is open.
-    // A watcher keeps it current while no bridge is subscribed; the successor
-    // or the HANDOFF_MS timer ends it. Nothing is left without a known status.
+    // An updating successor can take over the subscription. Otherwise it
+    // expires after HANDOFF_MS. Only the current receiver sees each event.
     function handOver(ownerKey) {
         let status;
         try {
@@ -773,16 +785,15 @@
             } catch (_) { /* Nothing more to stop. */ }
         };
         try {
-            // Indices 2 and 3, the initial text and app ID, are never touched.
-            entry.subscription = keyboardApi.RegisterForStatus((...args) => {
-                if (root[HANDOFF] !== entry || typeof args[0] !== "boolean") { withdraw(); return; }
-                if ((entry.open && !args[0]) || (args[0] && ownerKey != null && args[5] !== ownerKey))
+            entry.receive = status => {
+                if (root[HANDOFF] !== entry || typeof status.open !== "boolean") { withdraw(); return; }
+                if ((entry.open && !status.open) || (status.open && ownerKey != null && status.key !== ownerKey))
                     entry.superseded = true;
-                Object.assign(entry, {open: args[0], flags: args[1], dispatch: args[4], key: args[5],
-                    at: now(), observed: true});
-            });
+                Object.assign(entry, status, {at: now(), observed: true});
+            };
+            entry.subscription = listen(entry);
             root[HANDOFF] = entry;
-            root.setTimeout(withdraw, HANDOFF_MS);
+            entry.timer = root.setTimeout(withdraw, HANDOFF_MS);
         } catch (_) { withdraw(); }
     }
     function undoAll(undo) {
@@ -903,6 +914,39 @@
             return original.apply(this, args);
         }, owner.hooks);
     }
+    function listen(receiver) {
+        // Neither receiver needs the initial text or app ID, even transiently.
+        return keyboardApi.RegisterForStatus((...args) => receiver.receive(
+            {open: args[0], flags: args[1], dispatch: args[4], key: args[5]}, args.length));
+    }
+    function onStatus(status, count) {
+        // Diagnostics, without values: an argument count other than six,
+        // a value of an unexpected type, by field and type name, and, where
+        // the old interface's store exists, a field that still differs from
+        // the store once Steam's handler has had its turn (checkStatus),
+        // marked when the notification was a close, and which of the two
+        // ran first. Steam's handler may run before or after this callback.
+        if (count !== 6) note(`status-arguments-${count < 6 ? count : "more"}`);
+        for (const field in EXPECTED)
+            if (!EXPECTED[field](status[field])) note(`status-shape-${field}-${typeName(status[field])}`);
+        if (!fromStore) mirroredStatus = typeof status.open === "boolean" ? status : CHANGED;
+        else {
+            let s = null;
+            try { s = nativeStatus(); } catch (_) { /* A changed store is inspect()'s to handle. */ }
+            const changed = typeof status.open === "boolean" && status.open !== notifiedOpen;
+            statusCheck = {status, at: now(), again: false,
+                order: changed && s ? s.open === status.open ? "steam-first" : "bridge-first" : null};
+            if (typeof status.open === "boolean") notifiedOpen = status.open;
+        }
+        // A Show that Steam made for this notification may have run before
+        // it, where Steam's handler runs first; it was then judged on the
+        // previous status and may be held back.
+        // A changed interface ends replacement and gives that Show back,
+        // leaving Steam's keyboard as Steam has it.
+        const replay = mirroredStatus === CHANGED && !fromStore && interceptedShow && !disposed;
+        try { if (disposed) checkRestore(); else inspect(); } catch (_) { dispose(); }
+        if (replay) oldWindowShow.call(windowApi);
+    }
     function hookProvider(api, undo) {
         hook(api, "Show", original => function(...args) {
             // The first provider Show may itself be the delayed update
@@ -960,40 +1004,8 @@
             catch (_) { dispose(); }
             return original.apply(this, args);
         });
-        // Ignore every callback argument except the status metadata, including
-        // initial field text, which is never read.
-        const keyboard = root.SteamClient?.OpenVR?.Keyboard;
-        if (typeof keyboard?.RegisterForStatus === "function") subscription = keyboard.RegisterForStatus(
-            (...args) => {
-                // Indices 2 and 3, the initial text and app ID, are never touched.
-                const status = {open: args[0], flags: args[1], dispatch: args[4], key: args[5]};
-                // Diagnostics, without values: an argument count other than six,
-                // a value of an unexpected type, by field and type name, and, where
-                // the old interface's store exists, a field that still differs from
-                // the store once Steam's handler has had its turn (checkStatus),
-                // marked when the notification was a close, and which of the two
-                // ran first. Steam's handler may run before or after this callback.
-                if (args.length !== 6) note(`status-arguments-${args.length < 6 ? args.length : "more"}`);
-                for (const field in EXPECTED)
-                    if (!EXPECTED[field](status[field])) note(`status-shape-${field}-${typeName(status[field])}`);
-                if (!fromStore) mirroredStatus = typeof status.open === "boolean" ? status : CHANGED;
-                else {
-                    let s = null;
-                    try { s = nativeStatus(); } catch (_) { /* A changed store is inspect()'s to handle. */ }
-                    const changed = typeof status.open === "boolean" && status.open !== notifiedOpen;
-                    statusCheck = {status, at: now(), again: false,
-                        order: changed && s ? s.open === status.open ? "steam-first" : "bridge-first" : null};
-                    if (typeof status.open === "boolean") notifiedOpen = status.open;
-                }
-                // A Show that Steam made for this notification may have run before
-                // it, where Steam's handler runs first; it was then judged on the
-                // previous status and may be held back.
-                // A changed interface ends replacement and gives that Show back,
-                // leaving Steam's keyboard as Steam has it.
-                const replay = mirroredStatus === CHANGED && !fromStore && interceptedShow && !disposed;
-                try { if (disposed) checkRestore(); else inspect(); } catch (_) { dispose(); }
-                if (replay) oldWindowShow.call(windowApi);
-            });
+        if (!subscription && typeof keyboardApi?.RegisterForStatus === "function")
+            subscription = listen({receive: onStatus});
         // One line per install says which source is in use, and so which
         // interface the user's Steam has.
         record(fromStore ? "status-store" : "status-notification");
