@@ -1181,6 +1181,36 @@ for (const mode of ["cold", "no record", "idle update"]) {
     assert(s.stream && f.step(s.request).active, `stream clicks work without a pending reopen (${mode})`);
     f.bridge.dispose();
 }
+// A click and a keyboard-button request can both route to the same stream.
+// Only the button has a native keyboard for the helper's guard to restore.
+for (const source of ["field", "idle", "button"]) {
+    const f = fixture(false, false, true, false, false, false, 0, null, true);
+    const click = () => f.step(0, true, false, true, {streamClick: true, shown: true});
+    if (source === "field") owned(f);
+    else if (source === "idle") f.status({bIsOpen: false});
+    else {
+        f.step();
+        f.status({bIsOpen: true, sOverlayKey: "steamlink_openvr-overlay", bDispatchEventsToSteamVR: true});
+        const s = f.step();
+        f.bridge.prepareExternal(s.request, s.externalCandidate.key);
+    }
+    const session = source === "button" ? f.step() : click();
+    assert(session.stream && f.step(session.request).active && !f.nativeOpen());
+    f.bridge.dispose();
+    f.advance(1400, false);
+    f.successor(3000);
+    const start = f.step();
+    assert(!start.eligible && !f.nativeOpen(), "an update alone cannot resume typing into the stream");
+    const next = click();
+    if (source === "button") {
+        assert(!next.stream && !next.eligible, "a click cannot outrun a guarded native reopen");
+        f.status({bIsOpen: false});
+        assert(click().stream, "a confirmed close allows the next stream click");
+    } else {
+        assert(next.stream && f.step(next.request).active, `click resumes typing after update from ${source}`);
+    }
+    f.bridge.dispose();
+}
 // Clicking the streamed game sends no keyboard request. With our panel showing, the helper reports the
 // click and typing follows it: a Steam session ends as owner-changed and a stream session begins,
 // with no native keyboard involved. A hidden panel is never opened by a click.

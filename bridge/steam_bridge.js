@@ -526,7 +526,7 @@
         if (logical) releaseLogical(false, false, "owner-changed");
         ignoreOpen = false;
         preparedExternal = null;
-        begin({external: true, stream: true, key: STREAM_KEY, api: keyboardApi, hide: externalHide});
+        begin({external: true, stream: true, clickOnly: true, key: STREAM_KEY, api: keyboardApi, hide: externalHide});
     }
     function inspect() {
         if (inspecting || disposed) return;
@@ -777,6 +777,9 @@
         }
         lease = 0;
         const ownerKey = logical?.owner.key ?? (handedBack ? native.key : undefined);
+        // A stream click has an owner for detecting competing requests, but
+        // no native request for the helper to restore. Snapshot before release.
+        const reopening = (ownerKey != null && !logical?.owner.clickOnly) || (mayReopen && statusUnknown());
         try {
             let closeNative = true;
             if (restore === false) {
@@ -789,7 +792,7 @@
             }
             // Show can queue a notification for just the listeners present
             // at the call. Subscribe before giving the request back to Steam.
-            if (!fromStore && !pendingLegacy) handOver(ownerKey);
+            if (!fromStore && !pendingLegacy) handOver(ownerKey, reopening);
             releaseLogical(restore !== false, closeNative);
             restoreWindow();
         } finally {
@@ -801,7 +804,7 @@
             if (!restoringOwner) unsubscribe();
             else if (!subscription) checkRestore(true);
             // The store can be sampled directly after the provider call.
-            if (fromStore) handOver(ownerKey);
+            if (fromStore) handOver(ownerKey, reopening);
             for (const owner of owners) undoAll(owner.hooks);
             for (const shared of apis.values()) undoAll(shared.hooks);
             undoAll(hooks);
@@ -811,7 +814,7 @@
     // which would otherwise not know a keyboard handed back to Steam is open.
     // An updating successor can take over the subscription. Otherwise it
     // expires after HANDOFF_MS. Only the current receiver sees each event.
-    function handOver(ownerKey) {
+    function handOver(ownerKey, reopening) {
         // An installation that never acquired a session can return the same
         // listener to the gap, including callbacks still queued for it.
         const reuse = inheritedListener && subscription && !logical && !restoringOwner;
@@ -826,8 +829,7 @@
         const cancelled = updateLaunch && ownerKey == null &&
             (updateSuperseded || (!status.open && !statusUnknown()));
         const entry = reuse ? inheritedListener : {};
-        Object.assign(entry, status, {at: now(), observed: false,
-            reopening: ownerKey != null || (mayReopen && statusUnknown()),
+        Object.assign(entry, status, {at: now(), observed: false, reopening,
             superseded: cancelled || (status.open && ownerKey != null && status.key !== ownerKey)});
         const withdraw = () => retireWatcher(entry);
         try {
