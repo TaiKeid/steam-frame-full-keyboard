@@ -106,6 +106,7 @@ struct Selection {
 // A toolbar choice has no theme and stays valid across a reordering.
 struct LanguagePair {
     std::string layout, language;
+    bool operator==(const LanguagePair&) const = default;
     bool matches(const Selection& selection) const {
         return layout == selection.layout && language == selection.language;
     }

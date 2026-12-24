@@ -1357,8 +1357,8 @@ void missing_restored_pack() {
     const Selection pinyin{"en-us-full", "zh-cn-pinyin", "graphite"};
     prefs.favorites = {{"cn", "Pinyin", pinyin}};
     prefs.remembered_language = LanguagePair{pinyin.layout, pinyin.language};
-    for (const std::string_view scenario : {"idle", "queued", "hint", "blur"}) {
-        options.hosted_fd = scenario == "hint" || scenario == "blur" ? 99 : -1;
+    for (const std::string_view scenario : {"idle", "queued", "hint", "blur", "reload"}) {
+        options.hosted_fd = scenario == "idle" || scenario == "queued" ? -1 : 99;
         save_settings(path, prefs);
         Sink sink;
         App app(options, sink);
@@ -1367,11 +1367,15 @@ void missing_restored_pack() {
         if (scenario == "queued") {
             click(app, "KeyN");
             click(app, "Digit2");
-        } else if (scenario == "blur") {
+        } else if (scenario == "blur" || scenario == "reload") {
             App::HostHints field;
             field.language = "de-de";
             app.set_context("new", field);
             require(app.selection().language == "de-de", "the field temporarily covers Pinyin");
+            if (scenario == "reload") {
+                app.flush_settings();
+                app.reload();
+            }
             app.set_context(std::nullopt);
             require(app.selection() == pinyin, "blur resumes the pending restoration");
         } else if (scenario == "hint") {
@@ -1443,6 +1447,7 @@ void toolbar_model_choice(bool installed) {
     field.language = "fr-fr";
     app.set_context("one", field);
     app.tick(monotonic_seconds());
+    app.reload();
     require(app.selection().language == "fr-fr", "the field takes precedence while loading");
     app.set_context(std::nullopt);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
@@ -1469,6 +1474,50 @@ void toolbar_model_choice(bool installed) {
         const auto cached = remembered();
         require(cached && cached->matches(pinyin),
                 "a cached model attached and released between polls also confirms the choice");
+        for (const std::string_view edit : {"unchanged", "disabled", "removed", "replaced"}) {
+            app.apply(prefs.active);
+            app.flush_settings();
+            save_settings(path, prefs);
+            app.reload();
+            App::HostHints password;
+            password.purpose = "password";
+            app.set_context("private", password);
+            toolbar(app, "language-cycle");
+            toolbar(app, "language-cycle");
+            require(app.selection() == pinyin, "the private field defers the Pinyin check");
+            app.flush_settings();
+            auto updated = prefs;
+            if (edit == "disabled") {
+                updated.remember_last_language = false;
+            } else if (edit == "removed") {
+                updated.favorites.pop_back();
+            } else if (edit == "replaced") {
+                updated.favorites.push_back(
+                    {"fr", "French", {"international-full", "fr-fr", "graphite"}});
+                updated.remembered_language = LanguagePair{"international-full", "fr-fr"};
+            }
+            save_settings(path, updated);
+            app.reload();
+            app.set_context(std::nullopt);
+            click(app, "KeyN");
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+            while (!app.view().candidates && std::chrono::steady_clock::now() < until) {
+                app.tick(monotonic_seconds());
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            require(app.view().candidates.has_value(), "Reload retains the working typing session");
+            app.tick(monotonic_seconds());
+            toolbar(app, "pin");
+            const auto saved = remembered();
+            if (edit == "unchanged") {
+                require(saved && saved->matches(pinyin), "Reload keeps an unresolved choice");
+            } else {
+                require(saved == (updated.remember_last_language ? updated.remembered_language
+                                                                 : std::nullopt),
+                        "a completed check cannot override edits on disk");
+            }
+            click(app, "Escape");
+        }
     }
 }
 // A quick selection and the next word can arrive before neural ranking returns.

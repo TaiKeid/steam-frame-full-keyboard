@@ -3935,8 +3935,27 @@ void App::reload() {
     // capture configures the helper. Pause listening, as Apply does: the
     // phrase being spoken and those already captured finish where they began.
     pause_capture();
+    std::vector<std::string> config_errors, field_errors;
+    const auto updated_settings = load_settings(options_.config_dir, config_errors, &field_errors);
+    // A pending model choice can survive replacement of the composer.
+    // Check the pair beneath any temporary field hint. New preferences on
+    // disk must take precedence over the pending result.
+    if (pending_model_choice_ != ModelChoice::None) {
+        const auto& owner = language_hint_in_place() ? *host_.before_language : settings_.active;
+        const bool listed =
+            same_pair(owner, main) ||
+            std::any_of(updated_settings.favorites.begin(), updated_settings.favorites.end(),
+                        [&](const Favorite& entry) { return same_pair(entry.selection, owner); });
+        const auto language = candidate.languages.find(owner.language);
+        if (!config_errors.empty() || !updated_settings.remember_last_language ||
+            updated_settings.remembered_language != before.remembered_language ||
+            !same_pair(updated_settings.active, persisted_active_) || !listed ||
+            language == candidate.languages.end() ||
+            language->second.input_method != profiles_.languages.at(owner.language).input_method) {
+            pending_model_choice_ = ModelChoice::None;
+        }
+    }
     profile_cjk_ = std::move(cjk);
-    pending_model_choice_ = ModelChoice::None;
     select_field_composer();
     profiles_ = std::move(candidate);
     default_ = std::move(main);
@@ -3950,6 +3969,7 @@ void App::reload() {
         resume.theme = settings_.active.theme;
         if (!fits(profiles_, resume)) {
             resume = default_;
+            pending_model_choice_ = ModelChoice::None;
         }
     }
     // The edited profile may have no 한/영 key left to switch back with.
@@ -3958,8 +3978,6 @@ void App::reload() {
     dictation_layout_for_.reset(); // An edited layout or theme keeps its ID.
     word_list_id_.clear();         // A word list of the user's own may have changed.
     keymap_ = std::move(keymap);
-    std::vector<std::string> config_errors, field_errors;
-    const auto updated_settings = load_settings(options_.config_dir, config_errors, &field_errors);
     if (config_errors.empty()) {
         settings_.favorites = updated_settings.favorites;
         settings_.remember_last_language = updated_settings.remember_last_language;
