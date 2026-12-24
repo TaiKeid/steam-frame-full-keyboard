@@ -586,6 +586,46 @@ for (const statusOnly of [true, false]) for (const closed of [false, true]) {
     f.advance(61000, false);
     assert.equal(f.subscribers(), 0, "disposal and expiry retire all listeners");
 }
+// Steam already owns the keyboard when Full Keyboard restarts. A popup
+// can replace that window directly, without an intervening close.
+for (const source of ["native", "fallback"]) for (const change of ["same", "direct", "delayed", "retry"]) {
+    const f = fixture(false, false, false, true, false, false, 0, null, true);
+    if (source === "fallback") {
+        const request = owned(f);
+        f.step(request, true, true);
+    } else {
+        f.manager.m_ActiveElementProps = {};
+        f.step();
+        f.manager.SetVirtualKeyboardShownInternal(true);
+    }
+    assert(f.nativeOpen() && !f.bridge.diagnostics().session && !f.bridge.diagnostics().restoring);
+    f.bridge.dispose();
+    if (change === "retry") {
+        f.successor(3000);
+        f.bridge.dispose();
+        f.advance(5000, false);
+    }
+    const start = f.calls.length;
+    if (change !== "same") {
+        f.other.m_ActiveElementProps = {};
+        f.restoreAs(f.other.m_Instance.GetVROverlayKey());
+        f.perSubscriber(change === "delayed");
+        f.other.SetVirtualKeyboardShownInternal(true);
+        f.perSubscriber(false);
+    }
+    f.successor(3000);
+    f.deliver(true);
+    const s = f.step();
+    if (change === "same") {
+        assert(!f.nativeOpen() && s.eligible === (source === "fallback"),
+            "the original owner still follows the normal update path");
+    } else {
+        assert(s.steam && !s.eligible && f.nativeOpen() && !f.nodes.size &&
+            !f.calls.slice(start).includes("native-hide"),
+            `leave the popup's keyboard visible (${source}, ${change})`);
+    }
+    f.bridge.dispose();
+}
 // A later request is not the keyboard that the old bridge restored, even
 // when the same owner opens again before the new bridge attaches.
 {

@@ -850,9 +850,10 @@
         // Keep its cancellation until we have a new session of our own.
         const cancelled = updateLaunch && ownerKey == null &&
             (updateSuperseded || (!status.open && !statusUnknown()));
-        // A failed helper may have inherited a pending restore without
-        // seeing any status or acquiring a logical owner of its own.
-        const restoreKey = ownerKey ?? (statusUnknown() ? expectedRestoreKey : undefined);
+        // Steam may already own the open keyboard. Remember that window
+        // before the watcher overwrites the snapshot with a later Show.
+        const openKey = status.open ? status.key : undefined;
+        const restoreKey = ownerKey ?? openKey ?? (statusUnknown() ? expectedRestoreKey : undefined);
         const entry = reuse ? inheritedListener : {};
         Object.assign(entry, status, {at: now(), observed: false, restoreKey,
             superseded: cancelled || (status.open && restoreKey != null && status.key !== restoreKey)});
