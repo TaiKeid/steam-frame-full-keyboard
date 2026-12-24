@@ -212,7 +212,7 @@ Simulator::Simulator(const Setup& setup)
             throw std::runtime_error("unknown theme " + *setup.theme + "; --list shows them");
         }
     } else if (setup.layout || setup.language) {
-        auto selection = app_->selection();
+        auto selection = app_->main_selection();
         auto known = [](bool found, const std::string& kind, const std::string& id) {
             if (!found) {
                 throw std::runtime_error("unknown " + kind + " " + id + "; --list shows them");

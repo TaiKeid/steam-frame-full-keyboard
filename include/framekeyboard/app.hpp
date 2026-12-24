@@ -448,6 +448,9 @@ class App {
     bool dirty{true};
     PanelRenderer renderer;
     const Selection& selection() const { return settings_.active; }
+    // The main layout and language with the current theme, even while a
+    // remembered keyboard or a field hint is active.
+    Selection main_selection() const;
     const std::vector<std::string>& profile_errors() const { return profiles_.errors; }
 
     // Shell integration (docs/integration.md), in app_host.cpp. A hosted
@@ -1123,7 +1126,6 @@ class App {
     // default_ is the main language, which stays while cycling changes
     // settings_.active, the one being typed in. Settings edits main.
     Selection pending_, default_;
-    Selection main_selection() const;
     void load_startup_keyboard();
     std::pair<std::unique_ptr<LanguageMap>, std::unique_ptr<CjkComposer>>
     prepare_keyboard(const Language& language);

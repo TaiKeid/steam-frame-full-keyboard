@@ -60,8 +60,8 @@ An explicit desktop paste removes one terminal LF or CRLF, as a code block's Cop
 
 | Option | Effect |
 | --- | --- |
-| `--layout ID` | Start with this layout |
-| `--language ID` | Start with this language. Without `--layout`, a layout that can type it is chosen |
+| `--layout ID` | Start with this layout. Without `--language`, use the main language |
+| `--language ID` | Start with this language. Without `--layout`, keep the main layout if compatible or choose one that can type the language |
 | `--theme ID` | Start with this theme |
 | `--list` | List the layout, language and theme IDs |
 | `--slow-field` | Start with the slow field on |

@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -611,6 +612,42 @@ void theme_only_startup() {
             "a theme override preserves the main keyboard and toolbar preference");
 }
 
+void partial_startup_selection() {
+    Settings prefs;
+    prefs.remember_last_language = true;
+    prefs.favorites = {{"de", "German", {"international-full", "de-de", "graphite"}}};
+    prefs.remembered_language = LanguagePair{"international-full", "de-de"};
+    struct Override {
+        std::optional<std::string> layout, language;
+        Selection expected;
+    };
+    const Override cases[] = {
+        {"en-us-full", {}, prefs.active},
+        {"international-full", {}, {"international-full", "en-us", "graphite"}},
+        {{}, "en-us", prefs.active},
+        {{}, "ja-flick", {"ja-flick-12", "ja-flick", "graphite"}},
+        {"international-full", "fr-fr", {"international-full", "fr-fr", "graphite"}},
+    };
+    for (const auto& test : cases) {
+        Profile profile;
+        save_settings(profile.path, prefs);
+        Setup launch;
+        launch.config_dir = profile.path;
+        launch.layout = test.layout;
+        launch.language = test.language;
+        launch.japanese_converter = [] { return std::make_unique<Reading>(); };
+        Simulator simulator(launch);
+        require(simulator.app().selection() == test.expected,
+                "command-line options resolve against the main keyboard");
+        simulator.shutdown();
+        std::vector<std::string> errors;
+        const auto saved = load_settings(profile.path, errors);
+        require(errors.empty() && saved.active == test.expected && saved.remember_last_language &&
+                    !saved.remembered_language && saved.favorites.size() == 1,
+                "the requested keyboard replaces the restored choice for the next launch");
+    }
+}
+
 void bad_selection() {
     Profile profile;
     auto unknown = setup(profile, "en-us-full", "xx-none", false);
@@ -852,6 +889,7 @@ int main() {
         typing_suggestions();
         bad_selection();
         theme_only_startup();
+        partial_startup_selection();
         shortcut_bar();
         shortcut_editor();
         app_button();
