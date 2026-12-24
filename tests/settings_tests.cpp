@@ -2896,6 +2896,67 @@ void toolbar_language_hints() {
     }
 }
 
+void toolbar_language_reload() {
+    for (const std::string_view scenario : {"intact", "favorite", "hint", "hint-over-main"}) {
+        TemporaryDirectory directory;
+        fs::create_directories(directory.path / "languages");
+        const auto file = directory.path / "languages/xx-test.json";
+        std::ofstream(file) << R"({"schema_version":1,"id":"xx-test","name":"Custom","locale":"en-US",
+            "keymap":{"rules":"evdev","model":"pc105","layout":"us","variant":"","options":[]},
+            "legends":{"source":"keymap","overrides":{}},"font_families":["sans-serif"]})";
+        Settings prefs;
+        prefs.active.language = "xx-test";
+        prefs.remember_last_language = true;
+        prefs.favorites = {{"de", "German", {"international-full", "de-de", "graphite"}},
+                           {"fr", "French", {"international-full", "fr-fr", "graphite"}}};
+        const bool restored = scenario != "hint-over-main";
+        if (restored) {
+            prefs.remembered_language = LanguagePair{"international-full", "de-de"};
+        }
+        save_settings(directory.path, prefs);
+        Options options;
+        options.config_dir = directory.path;
+        options.mode = Mode::Vr;
+        options.hosted_fd = 99;
+        CaptureSink sink;
+        App app(options, sink);
+        app.set_interaction_active(true);
+        const bool hinted = scenario != "favorite";
+        if (hinted) {
+            App::HostHints field;
+            field.language = "fr-fr";
+            app.set_context("one", field);
+        }
+        const bool intact = scenario == "intact";
+        if (!intact) {
+            fs::remove(file);
+        }
+        app.flush_settings();
+        app.reload();
+        require(app.selection().language == (hinted ? "fr-fr" : "de-de"),
+                "Reload preserves the current typing language");
+        click(app, "pin");
+        require(saved(app).active == prefs.active, "Reload and Pin preserve the saved main");
+        app.show_settings();
+        require(control(app.view(), "language").label == (intact ? "Custom" : "English (US)"),
+                "Settings resolves the main independently of the active keyboard");
+        click(app, "auto-leveling");
+        click(app, "apply");
+        app.set_context(std::nullopt);
+        const auto stored = saved(app);
+        require(stored.active == (intact ? prefs.active : Selection{}) && stored.favorites.size() == 2 &&
+                    stored.remembered_language.has_value() == restored &&
+                    app.selection().language == (restored ? "de-de" : "en-us") &&
+                    (!restored || stored.remembered_language->matches(app.selection())),
+                "unrelated Apply keeps both favorites and resumes the user's typing choice");
+        app.show_settings();
+        select(app, "layout", "international-full");
+        select(app, "language", "fr-fr");
+        click(app, "apply");
+        require(saved(app).active.language == "fr-fr" && !saved(app).remembered_language,
+                "a deliberate main change after Reload still supersedes the remembered choice");
+    }
+}
 void toolbar_language_recovery() {
     TemporaryDirectory directory;
     Options options;
@@ -8313,6 +8374,7 @@ int main() {
         main_language_stays();
         toolbar_language_preference();
         toolbar_language_hints();
+        toolbar_language_reload();
         toolbar_language_recovery();
         behavior_settings();
         auto_leveling_settings();

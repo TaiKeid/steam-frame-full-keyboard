@@ -3802,13 +3802,8 @@ void App::flush_settings() {
     update_save_status();
 }
 Selection App::main_selection() const {
-    auto result = settings_.active;
-    // Settings edits the main pair, even during a field hint.
-    if (fits(profiles_, {default_.layout, default_.language, result.theme})) {
-        result.layout = default_.layout;
-        result.language = default_.language;
-    }
-    return result;
+    // Only the theme follows the active keyboard during a temporary hint.
+    return {default_.layout, default_.language, settings_.active.theme};
 }
 void App::allow_slow_work() {
     double unset = 0;
@@ -3908,6 +3903,23 @@ void App::reload() {
     }
     const auto before = settings_;
     validate_selection_profiles(candidate, settings_.active);
+    // A favorite or field hint can still work after the main profile disappears.
+    // Resolve the main separately before publishing the new catalog. A broken
+    // override of the fallback must leave the previous catalog intact.
+    auto main = main_selection();
+    if (!fits(candidate, main)) {
+        if (candidate.languages.contains(main.language)) {
+            main.layout = compatible_layout(candidate, main);
+        }
+        if (!fits(candidate, main)) {
+            main = Selection{};
+            main.theme = settings_.active.theme;
+        }
+        validate_selection(candidate, main);
+        candidate.errors.push_back(
+            tr("status.main-unavailable",
+               {{"language", candidate.languages.at(settings_.active.language).native_name}}));
+    }
     // Preparing a keymap can fail. Finish that work before releasing the old model.
     auto [keymap, cjk] = prepare_keyboard(candidate.languages.at(settings_.active.language));
     close_emoji(); // Its layout comes from profiles about to be replaced.
@@ -3920,6 +3932,14 @@ void App::reload() {
     pending_model_choice_ = ModelChoice::None;
     select_field_composer();
     profiles_ = std::move(candidate);
+    default_ = std::move(main);
+    if (language_hint_in_place()) {
+        auto& resume = *host_.before_language;
+        resume.theme = settings_.active.theme;
+        if (!fits(profiles_, resume)) {
+            resume = default_;
+        }
+    }
     // The edited profile may have no 한/영 key left to switch back with.
     cjk_latin_ = false;
     ++layouts_rebuilt_;
