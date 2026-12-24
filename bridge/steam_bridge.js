@@ -199,6 +199,7 @@
     // invalidate it even if the overlay key is unchanged.
     let updateCloseKey = handedBack ? native.key : null;
     let updateCloseSeen = handedBack;
+    let displacedUpdateOpen = false;
     function supersedeUpdatePresentation() {
         updateCloseKey = null;
         updateCloseSeen = updateSuperseded = true;
@@ -556,6 +557,10 @@
             }
             if (!native.open && !restoringUntil) ignoreOpen = false;
             const newOpen = native.open && (!previousOpen || native.key !== previousKey);
+            if (displacedUpdateOpen && (!native.open || newOpen)) {
+                displacedUpdateOpen = false;
+                ignoreOpen = false;
+            }
             // A queued close or owner change can arrive on the transferred
             // listener before the successor's first ready frame.
             if (handedBack && !logical && (!native.open || newOpen)) supersedeUpdatePresentation();
@@ -959,6 +964,12 @@
         if (typeof manager.SetVirtualKeyboardShownInternal === "function") {
             owner.fieldHook = true;
             hook(manager, "SetVirtualKeyboardShownInternal", original => function(open, ...args) {
+                // A popup can request focus before Steam reports the new owner.
+                // Until then, acquiring the old window would hide the popup's keyboard.
+                if (open && handedBack && !logical && native.key !== owner.key) {
+                    displacedUpdateOpen = true;
+                    ignoreOpen = true;
+                }
                 supersedeUpdatePresentation();
                 if (open && targetOf(this))
                     owner.fieldIntent = {target: targetOf(this), until: now() + REQUEST_MS};

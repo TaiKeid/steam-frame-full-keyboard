@@ -642,6 +642,43 @@ for (const source of ["native", "fallback"]) for (const change of ["same", "dire
         "queued close and reopen for the same owner end adoption");
     f.bridge.dispose();
 }
+// The new bridge sees the popup's field request before its first ready frame.
+// Steam can retire the main field before notifying us that the owner changed.
+for (const origin of ["dom", "callback"]) for (const popup of ["native", "supported"]) {
+    const f = fixture(false, false, false, true, true, false, 0, null, true);
+    if (origin === "dom") {
+        f.dom.field();
+        domOwned(f);
+    } else owned(f);
+    f.bridge.dispose();
+    f.advance(1400, false);
+    const other = editingFixture(f.other);
+    f.other.m_ownerWindow = {SteamClient: f.manager.m_ownerWindow.SteamClient, document: other.doc};
+    f.restoreAs(f.other.m_Instance.GetVROverlayKey());
+    f.successor(3000);
+    f.dom.doc.activeElement = f.dom.doc.body;
+    const field = other.field(popup === "supported", false);
+    const start = f.calls.length;
+    f.perSubscriber(true);
+    f.other.SetVirtualKeyboardShownInternal(true);
+    f.perSubscriber(false);
+    const early = f.step();
+    assert(!early.eligible && f.nativeOpen() && !f.nodes.size && !f.calls.slice(start).includes("native-hide"),
+        `the first ready frame must leave the popup visible (${origin}, ${popup})`);
+    f.deliver(true);
+    const s = f.step();
+    if (popup === "supported") {
+        assert(s.eligible && f.step(s.request).active && !f.nativeOpen());
+        assert(f.bridge.send(s.request, "popup") && other.text(field) === "popup");
+    } else {
+        assert(s.steam && !s.eligible && f.nativeOpen() && !f.nodes.size);
+        f.status({bIsOpen: false});
+        f.restoreAs(MAIN);
+        f.dom.field();
+        domOwned(f);
+    }
+    f.bridge.dispose();
+}
 // The 0.22.0 watcher updates its shared record directly, so its callback
 // cannot be redirected.
 function legacyHandoff(external = false) {
