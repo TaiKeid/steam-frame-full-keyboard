@@ -528,7 +528,7 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/scripts/measure-replacement.py")
         find_program(NODE_EXECUTABLE node)
         if(NODE_EXECUTABLE)
-            add_test(NAME native-bridge COMMAND "${NODE_EXECUTABLE}"
+            add_test(NAME native-bridge COMMAND "${NODE_EXECUTABLE}" --expose-gc
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_bridge_tests.js"
                 "${CMAKE_CURRENT_SOURCE_DIR}/bridge/steam_bridge.js")
         endif()

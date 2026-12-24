@@ -1,6 +1,7 @@
 // Evaluated only in Steam's SharedJSContext. Never read field or clipboard text.
 // Native presentation is closed; input stays bound to the owning Steam window.
-(function installNativeBridge(root, testStore, externalSupported, adoptOpenMs, forceNotification) {
+((statusListener) => function installNativeBridge(
+    root, testStore, externalSupported, adoptOpenMs, forceNotification) {
     "use strict";
     const VERSION = 1, LEASE_MS = 900, REQUEST_MS = 400, IDLE_INSPECT_MS = 100, STATUS_CHECK_MS = 50;
     // The status a bridge leaves for its successor, in Steam's shared context:
@@ -830,7 +831,7 @@
             if (reuse) {
                 entry.subscription = subscription;
                 subscription = inheritedListener = null;
-            } else entry.subscription = listen(entry);
+            } else entry.subscription = keyboardApi.RegisterForStatus(statusListener(entry));
             root[HANDOFF] = entry;
             entry.timer = root.setTimeout(withdraw, HANDOFF_MS);
         } catch (_) { withdraw(); }
@@ -953,11 +954,6 @@
             return original.apply(this, args);
         }, owner.hooks);
     }
-    function listen(receiver) {
-        // Neither receiver needs the initial text or app ID, even transiently.
-        return keyboardApi.RegisterForStatus((...args) => receiver.receive(
-            {open: args[0], flags: args[1], dispatch: args[4], key: args[5]}, args.length));
-    }
     function onStatus(status, count) {
         if (legacyWatcher) {
             retireWatcher(legacyWatcher);
@@ -1048,7 +1044,7 @@
             return original.apply(this, args);
         });
         if (!subscription && typeof keyboardApi?.RegisterForStatus === "function")
-            subscription = listen({receive: onStatus});
+            subscription = keyboardApi.RegisterForStatus(statusListener({receive: onStatus}));
         // One line per install says which source is in use, and so which
         // interface the user's Steam has.
         record(fromStore ? "status-store" : "status-notification");
@@ -1169,4 +1165,10 @@
         },
         dispose,
     };
+})(receiver => {
+    // Steam can keep this callback across an update. Create it outside
+    // installNativeBridge so replacing receiver.receive releases the old
+    // installation and its windows. Never forward initial text or app ID.
+    return (...args) => receiver.receive(
+        {open: args[0], flags: args[1], dispatch: args[4], key: args[5]}, args.length);
 })

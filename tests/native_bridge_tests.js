@@ -276,7 +276,7 @@ function fixture(open = false, production = false, external = false, sharedApi =
         windows.splice(windows.indexOf(late.window), 1);
         reactions.splice(reactions.findIndex(r => r.manager === late.manager), 1);
         late.manager.m_ownerWindow.closed = true;
-        return late;
+        late = null;
     }
     for (const owner of [manager, other].filter(Boolean)) {
         const key = owner.m_Instance.GetVROverlayKey();
@@ -2512,4 +2512,46 @@ for (let seed = 1; seed <= walks; ++seed) {
     } finally { f.bridge.dispose(); }
 }
 assert(laterDeadlineChecks > 0, "random walks must exercise deadlines after their initial request");
-console.log(`Native bridge: lifecycle regressions, 304 seeded event sequences and ${deadlineChecks} request deadlines (${laterDeadlineChecks} after initial setup) passed.`);
+
+// Keep the successor and its subscription live while a game present at
+// handoff closes. Only weak references to the closed window should remain.
+function closeGameAfterUpdate() {
+    const f = fixture(false, false, false, false, false, false, 0, "own", true);
+    owned(f);
+    const game = f.addWindow();
+    f.step();
+    assert.notEqual(game.manager.SetVRKeyboardOpenForThisInstance, game.originals.open);
+    f.bridge.dispose();
+    f.advance(1400, false);
+    f.successor(3000);
+    newTargetAfterHandBack(f);
+    const {request} = f.step();
+    assert(f.step(request).active);
+    f.closeWindow();
+    f.step(request);
+    assert.equal(game.manager.SetVRKeyboardOpenForThisInstance, game.originals.open);
+    return {f, manager: new WeakRef(game.manager), view: new WeakRef(game.manager.m_ownerWindow)};
+}
+
+async function checkListenerLifetime() {
+    const {f, manager, view} = closeGameAfterUpdate();
+    // WeakRef keeps its target alive through the turn that created it.
+    for (let i = 0; i < 5; ++i) {
+        await new Promise(resolve => setImmediate(resolve));
+        global.gc();
+    }
+    assert(!manager.deref(), "the transferred listener must release the closed game manager");
+    assert(!view.deref(), "the transferred listener must release the closed game window");
+    assert.equal(f.subscribers(), 1);
+    f.bridge.dispose();
+    f.advance(61000, false);
+    assert.equal(f.subscribers(), 0);
+}
+async function finish() {
+    if (global.gc) {
+        await checkListenerLifetime();
+        console.log("Transferred listener released the closed game manager and window.");
+    }
+    console.log(`Native bridge: lifecycle regressions, 304 seeded event sequences and ${deadlineChecks} request deadlines (${laterDeadlineChecks} after initial setup) passed.`);
+}
+finish().catch(error => { console.error(error); process.exitCode = 1; });
