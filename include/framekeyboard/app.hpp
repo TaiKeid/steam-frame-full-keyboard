@@ -1450,8 +1450,10 @@ class App {
     // it back while its start is typed again (JapaneseComposer::set_learned).
     NextWords japanese_completions_;
     std::unique_ptr<CjkComposer> profile_cjk_;
-    // Only the initially restored composer may fall back on its first load.
-    bool awaiting_restored_model_{};
+    // Belongs to the typing choice underneath any temporary field hint.
+    enum class ModelChoice { None, Restore, Toolbar };
+    ModelChoice pending_model_choice_{};
+    void remember_toolbar_choice();
     // Private fields use the layout's direct keys. Keep the profile's engine loaded.
     CjkComposer* cjk_{};
     void select_field_composer();

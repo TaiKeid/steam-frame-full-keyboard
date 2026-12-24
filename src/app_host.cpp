@@ -210,6 +210,7 @@ void App::end_language_hint() {
         try {
             activate(selection);
         } catch (const std::exception& error) {
+            pending_model_choice_ = ModelChoice::None;
             status_ = tr(error);
         }
     }

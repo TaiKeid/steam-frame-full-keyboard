@@ -65,6 +65,16 @@ void click(App& app, const std::string& action, bool expected = true) {
     }
     throw std::runtime_error("Could not find app key");
 }
+void toolbar(App& app, const std::string& id) {
+    const auto controls = app.view().controls;
+    const auto item =
+        std::find_if(controls.begin(), controls.end(), [&](const auto& c) { return c.id == id; });
+    require(item != controls.end(), "expected toolbar control");
+    const auto x = item->bounds.x + item->bounds.width / 2;
+    const auto y = item->bounds.y + item->bounds.height / 2;
+    app.down(0, x, y, monotonic_seconds());
+    app.up(0, x, y);
+}
 // Where the keys start on the panel.
 double keys_top(const PanelView& view) {
     double top = panel_height;
@@ -1347,8 +1357,8 @@ void missing_restored_pack() {
     const Selection pinyin{"en-us-full", "zh-cn-pinyin", "graphite"};
     prefs.favorites = {{"cn", "Pinyin", pinyin}};
     prefs.remembered_language = LanguagePair{pinyin.layout, pinyin.language};
-    for (const std::string_view scenario : {"idle", "queued", "hint"}) {
-        options.hosted_fd = scenario == "hint" ? 99 : -1;
+    for (const std::string_view scenario : {"idle", "queued", "hint", "blur"}) {
+        options.hosted_fd = scenario == "hint" || scenario == "blur" ? 99 : -1;
         save_settings(path, prefs);
         Sink sink;
         App app(options, sink);
@@ -1357,6 +1367,13 @@ void missing_restored_pack() {
         if (scenario == "queued") {
             click(app, "KeyN");
             click(app, "Digit2");
+        } else if (scenario == "blur") {
+            App::HostHints field;
+            field.language = "de-de";
+            app.set_context("new", field);
+            require(app.selection().language == "de-de", "the field temporarily covers Pinyin");
+            app.set_context(std::nullopt);
+            require(app.selection() == pinyin, "blur resumes the pending restoration");
         } else if (scenario == "hint") {
             App::HostHints field;
             field.language = "zh-tw-pinyin";
@@ -1384,6 +1401,74 @@ void missing_restored_pack() {
         const auto saved = load_settings(path, errors);
         require(saved.remembered_language && saved.remembered_language->matches(pinyin),
                 "an unavailable pack leaves the remembered pair for another launch");
+    }
+}
+void toolbar_model_choice(bool installed) {
+    const auto path = fs::temp_directory_path() / ("framekeyboard-toolbar-" + std::to_string(getpid()));
+    fs::create_directories(path);
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{path};
+    Options options;
+    options.config_dir = path;
+    options.mode = Mode::Vr;
+    options.input = InputBackend::Ei;
+    options.start_enabled = true;
+    options.background_chinese = true;
+    options.hosted_fd = 99;
+    Settings prefs;
+    prefs.remember_last_language = true;
+    const Selection german{"international-full", "de-de", "graphite"};
+    const Selection pinyin{"en-us-full", "zh-cn-pinyin", "graphite"};
+    prefs.favorites = {{"de", "German", german}, {"cn", "Pinyin", pinyin}};
+    prefs.remembered_language = LanguagePair{german.layout, german.language};
+    save_settings(path, prefs);
+    Sink sink;
+    App app(options, sink);
+    app.set_interaction_active(true);
+    auto remembered = [&] {
+        app.flush_settings();
+        std::vector<std::string> errors;
+        const auto saved = load_settings(path, errors);
+        require(errors.empty() && saved.active == prefs.active, "toolbar keeps the main keyboard");
+        return saved.remembered_language;
+    };
+    toolbar(app, "language-cycle");
+    require(app.selection() == pinyin, "the toolbar opens Pinyin asynchronously");
+    toolbar(app, "pin");
+    const auto prior = remembered();
+    require(prior && prior->matches(german), "Pin cannot save an unverified model");
+    App::HostHints field;
+    field.language = "fr-fr";
+    app.set_context("one", field);
+    app.tick(monotonic_seconds());
+    require(app.selection().language == "fr-fr", "the field takes precedence while loading");
+    app.set_context(std::nullopt);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (std::chrono::steady_clock::now() < deadline && app.view().status.empty()) {
+        app.tick(monotonic_seconds());
+        if (const auto pair = remembered(); pair && pair->matches(pinyin)) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    require(installed == app.view().status.empty(), "only a missing pack reports a load failure");
+    toolbar(app, "pin");
+    const auto result = remembered();
+    require(result && result->matches(installed ? pinyin : german),
+            "only a usable model supersedes the last working choice");
+    toolbar(app, "language-cycle");
+    require(app.selection() == prefs.active && !remembered(), "a new choice supersedes the old one");
+    if (installed) {
+        toolbar(app, "language-cycle");
+        toolbar(app, "language-cycle");
+        click(app, "KeyN");
+        click(app, "Escape");
+        app.tick(monotonic_seconds());
+        const auto cached = remembered();
+        require(cached && cached->matches(pinyin),
+                "a cached model attached and released between polls also confirms the choice");
     }
 }
 // A quick selection and the next word can arrive before neural ranking returns.
@@ -1818,15 +1903,7 @@ void app_composition(const Profiles& profiles, const std::string& group = "") {
             std::vector<std::string> errors;
             require(load_settings(path, errors).active.language == id,
                     "startup fallback preserves the user's saved language");
-            for (const auto& control : restored.view().controls) {
-                if (control.id == "pin") {
-                    const auto x = control.bounds.x + control.bounds.width / 2;
-                    const auto y = control.bounds.y + control.bounds.height / 2;
-                    restored.down(0, x, y, 1);
-                    restored.up(0, x, y);
-                    break;
-                }
-            }
+            toolbar(restored, "pin");
             restored.flush_settings();
             require(load_settings(path, errors).active.language == id,
                     "pin save preserves the unavailable saved language");
@@ -1846,14 +1923,7 @@ void app_composition(const Profiles& profiles, const std::string& group = "") {
                 save_settings(path, prefs);
                 App fallback(options, sink);
                 require(fallback.selection() == prefs.active, "missing favorite starts at main");
-                const auto controls = fallback.view().controls;
-                const auto cycle = std::find_if(controls.begin(), controls.end(),
-                                                [](const auto& c) { return c.id == "language-cycle"; });
-                require(cycle != controls.end(), "configured pair offers a cycle");
-                const auto x = cycle->bounds.x + cycle->bounds.width / 2;
-                const auto y = cycle->bounds.y + cycle->bounds.height / 2;
-                fallback.down(0, x, y, 1);
-                fallback.up(0, x, y);
+                toolbar(fallback, "language-cycle");
                 fallback.flush_settings();
                 const auto stored = load_settings(path, errors);
                 require(stored.remembered_language &&
@@ -2194,6 +2264,7 @@ int main(int argc, char** argv) {
         const std::string group = argc > 1 ? argv[1] : "";
         if (group == "--missing-pack") {
             missing_restored_pack();
+            toolbar_model_choice(false);
             return 0;
         }
         if (group == "--zhuyin-overflow") {
@@ -2238,6 +2309,7 @@ int main(int argc, char** argv) {
                 std::cout << "Standalone model learning and reference order\n" << std::flush;
                 chinese_engines();
                 chinese_report();
+                toolbar_model_choice(true);
                 chinese_model_lifetime();
                 chinese_background_input();
                 chinese_pending_field_change();

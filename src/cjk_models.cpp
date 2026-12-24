@@ -527,6 +527,7 @@ class ModelEngine final : public CjkEngine, private ReadingState {
                 }
                 return false;
             }
+            report_warmup_ = false;
             if (empty_reading()) {
                 release_model();
                 // Report a successful warm-up even before the first key. The
@@ -544,11 +545,14 @@ class ModelEngine final : public CjkEngine, private ReadingState {
             }
             return true;
         }
+        // A key can attach an already cached model between polls, even
+        // completing a whole reading before the next tick.
+        const bool warmed = std::exchange(report_warmup_, false);
         if (!pending_ && !expanding_) {
             maybe_warm();
-            return false;
+            return warmed;
         }
-        return take_ranking(false);
+        return take_ranking(false) || warmed;
     }
     void settle_ranking() override {
         if (!model_ && ranking_pending() && !typed_) {
@@ -1103,7 +1107,7 @@ class ModelEngine final : public CjkEngine, private ReadingState {
     bool zhuyin_, traditional_, cursor_lookup_ = false;
     const std::string method_;
     std::shared_ptr<ModelCache> models_;
-    bool warm_on_show_ = true, restoring_ = false, load_failed_ = false;
+    bool warm_on_show_ = true, report_warmup_ = false, restoring_ = false, load_failed_ = false;
     bool vocabulary_loaded_ = false;
     std::shared_ptr<ChineseModel> model_;
     std::shared_ptr<ChineseModel::Session> session_;
@@ -1139,6 +1143,9 @@ class ModelEngine final : public CjkEngine, private ReadingState {
             session_->set_enabled(rank_cache_enabled_);
         }
         model_ = std::move(model);
+        if (models_ && warm_on_show_) {
+            report_warmup_ = true;
+        }
         warm_on_show_ = false;
     }
     bool acquire_model() {

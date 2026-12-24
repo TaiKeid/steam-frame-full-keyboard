@@ -3175,7 +3175,11 @@ bool App::tick(double now) {
     try {
         if (cjk_ && !cjk_latin_ && options_.background_chinese &&
             !(candidate_list_ && candidates_.pressing()) && cjk_->poll_ranking(&page_unavailable)) {
-            awaiting_restored_model_ = false;
+            if (pending_model_choice_ != ModelChoice::None && !language_hint_in_place()) {
+                if (std::exchange(pending_model_choice_, ModelChoice::None) == ModelChoice::Toolbar) {
+                    remember_toolbar_choice();
+                }
+            }
             if (page_unavailable && chinese_wait_) {
                 // The queued keys were addressed to another page. Keep the reading
                 // editable instead of applying those keys to the first five.
@@ -3188,8 +3192,9 @@ bool App::tick(double now) {
         // as plain input. A later reading may retry the local model.
         drop_held_input(true, false);
         status_ = tr(error);
-        if (std::exchange(awaiting_restored_model_, false) &&
-            error.message().key == "ime.engine-unavailable" && !same_pair(default_, settings_.active)) {
+        if (error.message().key == "ime.engine-unavailable" && !language_hint_in_place() &&
+            std::exchange(pending_model_choice_, ModelChoice::None) == ModelChoice::Restore &&
+            !same_pair(default_, settings_.active)) {
             // Discard held gestures too. An automatic switch must not finish
             // a tap or flick aimed at the unavailable composer.
             key_flick_.reset();
@@ -3651,7 +3656,9 @@ void App::load_startup_keyboard() {
             validate_selection_profiles(profiles_, requested);
             std::tie(keymap_, profile_cjk_) = prepare_keyboard(profiles_.languages.at(pair->language));
             settings_.active = std::move(requested);
-            awaiting_restored_model_ = options_.background_chinese && chinese_models_.loader;
+            if (options_.background_chinese && chinese_models_.loader) {
+                pending_model_choice_ = ModelChoice::Restore;
+            }
             if (recovered_main) {
                 startup_status_ = tr("status.main-unavailable",
                                      {{"language", profiles_.languages.at(pair->language).native_name}});
@@ -3687,8 +3694,6 @@ void App::activate(Selection selection, bool keep_reading) {
     punctuation_turns_.clear();
     if (keep_reading && profile_cjk_) {
         cjk = std::move(profile_cjk_); // The same language's composer, with its reading.
-    } else {
-        awaiting_restored_model_ = false;
     }
     japanese_latin_ = false;
     flick_digits_ = false;
@@ -3709,6 +3714,15 @@ void App::activate(Selection selection, bool keep_reading) {
     status_.clear();
     update_settings_ui();
     dirty = true;
+}
+void App::remember_toolbar_choice() {
+    const auto& chosen = settings_.active;
+    if (same_pair(chosen, default_)) {
+        settings_.remembered_language.reset();
+    } else {
+        settings_.remembered_language = LanguagePair{chosen.layout, chosen.language};
+    }
+    save();
 }
 void App::save() {
     try {
@@ -3804,6 +3818,7 @@ void App::apply(Selection selection) {
     activate(std::move(selection));
     dismiss_language_hint();
     pending_ = default_ = persisted_active_ = settings_.active;
+    pending_model_choice_ = ModelChoice::None;
     settings_.remembered_language.reset();
     startup_status_.clear();
     rebuild_cycle_entries();
@@ -3902,7 +3917,7 @@ void App::reload() {
     // phrase being spoken and those already captured finish where they began.
     pause_capture();
     profile_cjk_ = std::move(cjk);
-    awaiting_restored_model_ = false;
+    pending_model_choice_ = ModelChoice::None;
     select_field_composer();
     profiles_ = std::move(candidate);
     // The edited profile may have no 한/영 key left to switch back with.
@@ -6477,7 +6492,8 @@ void App::apply_settings() {
     // typing choice, so apply list removals to the pair underneath the hint.
     const bool hinted = language_hint_in_place();
     const auto& previous = hinted ? *host_.before_language : settings_.active;
-    auto resume = main_changed || removed(previous) ? main : previous;
+    const bool replace_choice = main_changed || removed(previous);
+    auto resume = replace_choice ? main : previous;
     resume.theme = main.theme;
     auto typing = resume;
     bool keep_hint = hinted && !main_changed;
@@ -6515,6 +6531,9 @@ void App::apply_settings() {
     set_additional_pairs(pairs);
     settings_.favorites = pending_favorites_;
     settings_.remember_last_language = pending_remember_last_language_;
+    if (!settings_.remember_last_language || replace_choice) {
+        pending_model_choice_ = ModelChoice::None;
+    }
     const auto& remembered = settings_.remembered_language;
     if (!settings_.remember_last_language || main_changed ||
         (remembered && std::none_of(pairs.begin(), pairs.end(),
@@ -6773,14 +6792,17 @@ void App::action(const ControlAction& command) {
                 try {
                     activate(std::move(candidate));
                     dismiss_language_hint();
+                    pending_model_choice_ = ModelChoice::None;
                     if (settings_.remember_last_language) {
-                        const auto& chosen = settings_.active;
-                        if (same_pair(chosen, default_)) {
-                            settings_.remembered_language.reset();
+                        // Pinyin and Zhuyin open before their data is ready.
+                        // Until the first successful poll, every save (including
+                        // Pin) must still use the previous working preference.
+                        if (options_.background_chinese && profile_cjk_ &&
+                            (profile_cjk_->syllables() || profile_cjk_->phonetic_keys())) {
+                            pending_model_choice_ = ModelChoice::Toolbar;
                         } else {
-                            settings_.remembered_language = LanguagePair{chosen.layout, chosen.language};
+                            remember_toolbar_choice();
                         }
-                        save();
                     }
                     return;
                 } catch (const std::exception& error) {
