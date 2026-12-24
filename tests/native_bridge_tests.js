@@ -1168,6 +1168,47 @@ for (const mode of ["legacy", "legacy retry", "queued"]) {
     assert(next.stream && f.step(next.request).active, "a click after a confirmed close follows the stream");
     f.bridge.dispose();
 }
+// A restore can start on the last frame, before the update watcher exists.
+// Only the original listeners receive that queued Show notification.
+for (const reason of ["fallback", "not ready"]) {
+    const f = fixture(false, false, true, false, false, false, 0, null, true);
+    const request = owned(f);
+    f.perSubscriber(true);
+    if (reason === "fallback") f.step(request, true, true);
+    else f.step(request, false);
+    f.perSubscriber(false);
+    assert(f.nativeOpen() && f.bridge.diagnostics().restoring);
+    f.bridge.dispose();
+    f.deliver(true);
+    f.advance(1400, false);
+    f.successor(3000);
+    assert.equal(f.step().steam, null);
+    const click = () => f.step(0, true, false, true, {streamClick: true, shown: true});
+    const s = click();
+    assert(!s.stream && !s.eligible && f.nativeOpen() && !f.nodes.size,
+        `a pending restore must keep Steam visible (${reason})`);
+    f.status({bIsOpen: false});
+    const next = click();
+    assert(next.stream && f.step(next.request).active);
+    f.bridge.dispose();
+}
+// Release checks the field again during shutdown. If it skips Show, a
+// stream click must not wait for a native notification that will never come.
+for (const loss of ["blur", "hidden"]) {
+    const f = fixture(false, false, true, false, true, false, 0, null, true);
+    f.dom.field();
+    domOwned(f);
+    if (loss === "blur") f.dom.doc.activeElement = f.dom.doc.body;
+    else f.dom.doc.visibilityState = "hidden";
+    const start = f.calls.length;
+    f.bridge.dispose();
+    assert(!f.nativeOpen() && !f.calls.slice(start).includes("native-show"));
+    f.successor(3000);
+    f.step();
+    const s = f.step(0, true, false, true, {streamClick: true, shown: true});
+    assert(s.stream && f.step(s.request).active, `a skipped restore allows a stream click (${loss})`);
+    f.bridge.dispose();
+}
 // No notification yet is normal at startup without a handed-back keyboard.
 for (const mode of ["cold", "no record", "idle update"]) {
     const f = fixture(false, false, true, false, false, false, mode === "no record" ? 3000 : 0, null, true);
@@ -1183,7 +1224,7 @@ for (const mode of ["cold", "no record", "idle update"]) {
 }
 // A click and a keyboard-button request can both route to the same stream.
 // Only the button has a native keyboard for the helper's guard to restore.
-for (const source of ["field", "idle", "button"]) {
+for (const source of ["field", "idle", "button"]) for (const fallback of [false, true]) {
     const f = fixture(false, false, true, false, false, false, 0, null, true);
     const click = () => f.step(0, true, false, true, {streamClick: true, shown: true});
     if (source === "field") owned(f);
@@ -1196,6 +1237,10 @@ for (const source of ["field", "idle", "button"]) {
     }
     const session = source === "button" ? f.step() : click();
     assert(session.stream && f.step(session.request).active && !f.nativeOpen());
+    if (fallback) {
+        const released = f.step(session.request, true, true);
+        assert.equal(!!released.externalRestore, source === "button", "only a guarded request needs recovery");
+    }
     f.bridge.dispose();
     f.advance(1400, false);
     f.successor(3000);

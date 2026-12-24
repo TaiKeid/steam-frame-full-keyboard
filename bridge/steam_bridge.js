@@ -455,10 +455,11 @@
         }
         record(reason);
         if (session.owner.external) {
-            if (restore) {
+            // A stream selected by click has no native guard to restore it.
+            if (restore && !session.owner.clickOnly) {
                 externalRestore = {key: session.owner.key, request};
                 restoringUntil = now() + REQUEST_MS;
-            } else if (closeNative) session.owner.hide.call(keyboardApi);
+            } else if (!restore && closeNative) session.owner.hide.call(keyboardApi);
             preparedExternal = null;
         } else if (restore &&
             (!session.target || targetOf(session.owner.manager))) {
@@ -776,10 +777,8 @@
             legacyWatcher = null;
         }
         lease = 0;
-        const ownerKey = logical?.owner.key ?? (handedBack ? native.key : undefined);
-        // A stream click has an owner for detecting competing requests, but
-        // no native request for the helper to restore. Snapshot before release.
-        const reopening = (ownerKey != null && !logical?.owner.clickOnly) || (mayReopen && statusUnknown());
+        const ownerKey = logical?.owner.key ?? restoringOwner?.key ?? (handedBack ? native.key : undefined);
+        let entry;
         try {
             let closeNative = true;
             if (restore === false) {
@@ -792,7 +791,7 @@
             }
             // Show can queue a notification for just the listeners present
             // at the call. Subscribe before giving the request back to Steam.
-            if (!fromStore && !pendingLegacy) handOver(ownerKey, reopening);
+            if (!fromStore && !pendingLegacy) entry = handOver(ownerKey);
             releaseLogical(restore !== false, closeNative);
             restoreWindow();
         } finally {
@@ -804,7 +803,10 @@
             if (!restoringOwner) unsubscribe();
             else if (!subscription) checkRestore(true);
             // The store can be sampled directly after the provider call.
-            if (fromStore) handOver(ownerKey, reopening);
+            if (fromStore) entry = handOver(ownerKey);
+            // Release can skip a blurred field, or a previous frame may
+            // already be restoring it. Preserve an unresolved retry as well.
+            if (entry) entry.reopening = !!restoringUntil || (mayReopen && statusUnknown());
             for (const owner of owners) undoAll(owner.hooks);
             for (const shared of apis.values()) undoAll(shared.hooks);
             undoAll(hooks);
@@ -814,7 +816,7 @@
     // which would otherwise not know a keyboard handed back to Steam is open.
     // An updating successor can take over the subscription. Otherwise it
     // expires after HANDOFF_MS. Only the current receiver sees each event.
-    function handOver(ownerKey, reopening) {
+    function handOver(ownerKey) {
         // An installation that never acquired a session can return the same
         // listener to the gap, including callbacks still queued for it.
         const reuse = inheritedListener && subscription && !logical && !restoringOwner;
@@ -829,7 +831,7 @@
         const cancelled = updateLaunch && ownerKey == null &&
             (updateSuperseded || (!status.open && !statusUnknown()));
         const entry = reuse ? inheritedListener : {};
-        Object.assign(entry, status, {at: now(), observed: false, reopening,
+        Object.assign(entry, status, {at: now(), observed: false,
             superseded: cancelled || (status.open && ownerKey != null && status.key !== ownerKey)});
         const withdraw = () => retireWatcher(entry);
         try {
@@ -845,6 +847,7 @@
             } else entry.subscription = keyboardApi.RegisterForStatus(statusListener(entry));
             root[HANDOFF] = entry;
             entry.timer = root.setTimeout(withdraw, HANDOFF_MS);
+            return entry;
         } catch (_) { withdraw(); }
     }
     function undoAll(undo) {
