@@ -72,7 +72,8 @@
     const statusUnknown = () => !fromStore && mirroredStatus === null;
     // On the notification path, reuse the gap listener itself. Steam may
     // have queued a newer status for exactly that listener at installation.
-    let subscription;
+    const updateLaunch = Number.isFinite(adoptOpenMs) && adoptOpenMs > 0;
+    let subscription, inheritedListener, updateSuperseded = false;
     {
         const handed = root[HANDOFF];
         if (handed !== undefined) {
@@ -84,8 +85,9 @@
             // reached them. Only a close observed by the gap watcher can
             // authorize suppression. Otherwise wait for Steam's next status.
             const known = handed?.open === true || (handed?.open === false && handed.observed === true);
-            const updating = Number.isFinite(adoptOpenMs) && adoptOpenMs > 0 && age >= 0 && age <= HANDOFF_MS;
+            const updating = updateLaunch && age >= 0 && age <= HANDOFF_MS;
             if (updating && !fromStore && watcher && typeof handed.receive === "function") {
+                inheritedListener = handed;
                 handed.receive = onStatus;
                 subscription = watcher;
                 root.clearTimeout(handed.timer);
@@ -95,14 +97,14 @@
                     else if (typeof watcher?.unregister === "function") watcher.unregister();
                 } catch (_) { /* An unsubscribed watcher changes nothing. */ }
             }
-            if (updating && known) {
-                if (!fromStore)
+            if (updating) {
+                if (!fromStore && known)
                     mirroredStatus = {open: handed.open, flags: handed.flags, dispatch: handed.dispatch, key: handed.key};
                 // A close or owner change while neither bridge was active
                 // ends this handoff, just as it would after installation.
                 const live = fromStore ? nativeStatus() : null;
-                if (handed.superseded === true || (live && handed.open && (!live.open || live.key !== handed.key)))
-                    adoptOpenMs = 0;
+                updateSuperseded = handed.superseded === true ||
+                    (fromStore && handed.open === true && (!live.open || live.key !== handed.key));
             }
         }
     }
@@ -170,7 +172,7 @@
     // An already-open native session normally stays native. After an in-app
     // update, the outgoing version's cleanup can leave Steam's keyboard open
     // for its own request; only that handoff adopts it, within a short window.
-    const adoptUntil = Number.isFinite(adoptOpenMs) && adoptOpenMs > 0 ? now() + adoptOpenMs : 0;
+    const adoptUntil = updateLaunch && !updateSuperseded ? now() + adoptOpenMs : 0;
     let ignoreOpen = native.open && !adoptUntil, rawDeadline = native.open ? adoptUntil : 0, restoringUntil = 0;
     // That handed-back session is no button press, however long taking it over
     // takes; it is marked when it opens, not when it is acquired.
@@ -179,7 +181,7 @@
     // during the adoption window. Later owner changes or explicit user intent
     // invalidate it even if the overlay key is unchanged.
     let updateCloseKey = handedBack ? native.key : null;
-    let updateCloseSeen = handedBack, updateSuperseded = false;
+    let updateCloseSeen = handedBack;
     function supersedeUpdatePresentation() {
         updateCloseKey = null;
         updateCloseSeen = updateSuperseded = true;
@@ -360,6 +362,7 @@
         if (typeof subscription === "function") subscription();
         else subscription?.unregister?.();
         subscription = null;
+        inheritedListener = null;
     }
     function finishRestore(success) {
         const owner = restoringOwner;
@@ -731,7 +734,7 @@
     function dispose(restore = true) {
         if (disposed) return;
         lease = 0;
-        const ownerKey = logical?.owner.key;
+        const ownerKey = logical?.owner.key ?? (handedBack ? native.key : undefined);
         try {
             let closeNative = true;
             if (restore === false) {
@@ -767,14 +770,21 @@
     // An updating successor can take over the subscription. Otherwise it
     // expires after HANDOFF_MS. Only the current receiver sees each event.
     function handOver(ownerKey) {
+        // An installation that never acquired a session can return the same
+        // listener to the gap, including callbacks still queued for it.
+        const reuse = inheritedListener && subscription && !logical && !restoringOwner;
         let status;
         try {
-            if (statusUnknown()) return;
+            if (statusUnknown() && !reuse) return;
             status = nativeStatus();
         } catch (_) { return; }
         if (typeof keyboardApi?.RegisterForStatus !== "function" || typeof status.open !== "boolean") return;
-        const entry = {open: status.open, flags: status.flags, dispatch: status.dispatch, key: status.key, at: now(),
-            superseded: status.open && ownerKey != null && status.key !== ownerKey, subscription: null};
+        // A failed install can be retried before any request was acquired.
+        // Keep its cancellation until we have a new session of our own.
+        const cancelled = updateLaunch && updateSuperseded && ownerKey == null;
+        const entry = reuse ? inheritedListener : {};
+        Object.assign(entry, status, {at: now(), observed: false,
+            superseded: cancelled || (status.open && ownerKey != null && status.key !== ownerKey)});
         const withdraw = () => {
             if (root[HANDOFF] === entry) delete root[HANDOFF];
             const watcher = entry.subscription;
@@ -791,7 +801,10 @@
                     entry.superseded = true;
                 Object.assign(entry, status, {at: now(), observed: true});
             };
-            entry.subscription = listen(entry);
+            if (reuse) {
+                entry.subscription = subscription;
+                subscription = inheritedListener = null;
+            } else entry.subscription = listen(entry);
             root[HANDOFF] = entry;
             entry.timer = root.setTimeout(withdraw, HANDOFF_MS);
         } catch (_) { withdraw(); }

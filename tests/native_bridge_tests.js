@@ -614,6 +614,38 @@ for (const statusOnly of [true, false]) for (const closed of [true, false]) {
         !f.calls.slice(start).includes("native-hide"), "a superseding request stays native");
     f.bridge.dispose();
 }
+// Installation can time out after attaching the bridge but before the
+// helper reports availability. Only the original request can be retried.
+for (const statusOnly of [true, false]) for (const change of ["none", "owner", "reopened", "during", "queued"]) {
+    const {f, successor} = handedOver(statusOnly, statusOnly);
+    const start = f.calls.length;
+    if (change === "owner") f.status({bIsOpen: true, sOverlayKey: "other.overlay"});
+    if (change === "reopened") {
+        f.status({bIsOpen: false});
+        f.status({bIsOpen: true, sOverlayKey: MAIN});
+    }
+    successor(3000);
+    if (change === "queued") f.perSubscriber(true);
+    if (change === "during" || change === "queued")
+        f.status({bIsOpen: true, sOverlayKey: "other.overlay"});
+    f.perSubscriber(false);
+    for (let attempt = 0; attempt < 2; ++attempt) {
+        f.bridge.dispose();
+        f.deliver(true);
+        f.advance(5000, false);
+        successor(3000);
+        assert.equal(f.subscribers(), 1, "a retry owns just one status listener");
+    }
+    const s = f.step();
+    const hides = f.calls.slice(start).filter(c => c === "native-hide").length;
+    if (change === "none") {
+        assert(s.eligible && !f.nativeOpen() && hides === 1, "an unchanged request survives a retry");
+    } else {
+        assert(s.steam && !s.eligible && f.nativeOpen() && f.nodes.size === 0 && hides === 0,
+            "a failed helper cannot restore permission to close a superseding keyboard");
+    }
+    f.bridge.dispose();
+}
 // Steam's keyboard changes while no bridge is installed: the watcher keeps the
 // hand-off current, so a keyboard dismissed in the gap is not adopted.
 {
