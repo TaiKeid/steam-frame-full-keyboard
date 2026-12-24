@@ -806,7 +806,12 @@
             if (fromStore) entry = handOver(ownerKey);
             // Release can skip a blurred field, or a previous frame may
             // already be restoring it. Preserve an unresolved retry as well.
-            if (entry) entry.reopening = !!restoringUntil || (mayReopen && statusUnknown());
+            if (entry) {
+                entry.reopening = !!restoringUntil || (mayReopen && statusUnknown());
+                // With nothing open or being restored, any later Show is a
+                // new request, even if it reaches a transferred listener.
+                if (!entry.open && !entry.reopening) entry.superseded = true;
+            }
             for (const owner of owners) undoAll(owner.hooks);
             for (const shared of apis.values()) undoAll(shared.hooks);
             undoAll(hooks);

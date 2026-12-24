@@ -1256,6 +1256,38 @@ for (const source of ["field", "idle", "button"]) for (const fallback of [false,
     }
     f.bridge.dispose();
 }
+// A stream selected by click leaves nothing for Steam to reopen. A new
+// field can open during the gap and notify only the listener being transferred.
+for (const retry of [false, true]) for (const delayed of [false, true]) {
+    const f = fixture(false, false, true, false, false, false, 0, null, true);
+    const old = owned(f);
+    const stream = f.step(old, true, false, true, {streamClick: true, shown: true});
+    assert(stream.stream && f.step(stream.request).active);
+    f.bridge.dispose();
+    assert(!f.nativeOpen());
+    if (retry) {
+        f.successor(3000);
+        f.bridge.dispose();
+        f.advance(5000, false);
+    }
+    // Steam alone can type into this field.
+    f.manager.m_ActiveElementProps = {};
+    f.manager.m_currentVirtualKeyboardRef = {};
+    const start = f.calls.length;
+    f.perSubscriber(delayed);
+    f.manager.SetVirtualKeyboardShownInternal(true);
+    f.perSubscriber(false);
+    f.successor(3000);
+    f.deliver(true);
+    const s = f.step();
+    assert(s.steam && !s.eligible && f.nativeOpen() && !f.nodes.size &&
+        !f.calls.slice(start).includes("native-hide"),
+        `leave a new Steam field usable across installation (retry=${retry}, delayed=${delayed})`);
+    f.status({bIsOpen: false});
+    f.newTarget();
+    owned(f);
+    f.bridge.dispose();
+}
 // Clicking the streamed game sends no keyboard request. With our panel showing, the helper reports the
 // click and typing follows it: a Steam session ends as owner-changed and a stream session begins,
 // with no native keyboard involved. A hidden panel is never opened by a click.
