@@ -3204,7 +3204,6 @@ bool App::tick(double now) {
                 auto main = default_;
                 main.theme = settings_.active.theme;
                 activate(std::move(main));
-                startup_status_.clear();
             } catch (const std::exception& failure) {
                 status_ = tr(failure);
             }
@@ -3605,6 +3604,16 @@ App::prepare_keyboard(const Language& language) {
                         options_.background_chinese ? &chinese_models_ : nullptr)};
 }
 
+void App::refresh_main_warning() {
+    // The missing main persists until Apply. The language in use can change
+    // with each toolbar switch or temporary field hint.
+    if (main_unavailable_) {
+        startup_status_ =
+            tr("status.main-unavailable",
+               {{"language", profiles_.languages.at(settings_.active.language).native_name}});
+    }
+}
+
 void App::load_startup_keyboard() {
     auto fallback_status = [&](const std::string& message) {
         profiles_.errors.push_back(message);
@@ -3617,15 +3626,15 @@ void App::load_startup_keyboard() {
         fallback_status(tr("status.saved-theme-unavailable"));
         settings_.active.theme = "graphite";
     }
-    bool recovered_main = !profiles_.languages.contains(settings_.active.language);
-    if (recovered_main) {
+    if (!profiles_.languages.contains(settings_.active.language)) {
+        main_unavailable_ = true;
         fallback_status(tr("status.saved-language-unavailable"));
         settings_.active.language = "en-us";
     }
     auto resolve_main = [&] {
         const auto layout = compatible_layout(profiles_, settings_.active);
         if (layout != settings_.active.layout) {
-            recovered_main = true;
+            main_unavailable_ = true;
             fallback_status(tr("status.saved-layout-unavailable", {{"layout", layout}}));
             settings_.active.layout = layout;
         }
@@ -3642,7 +3651,7 @@ void App::load_startup_keyboard() {
             profiles_.languages[settings_.active.language] =
                 defaults.languages.at(settings_.active.language);
             profiles_.themes[settings_.active.theme] = defaults.themes.at(settings_.active.theme);
-            recovered_main = true;
+            main_unavailable_ = true;
             startup_status_ = tr("status.saved-selection-unavailable");
         }
         default_ = settings_.active;
@@ -3659,10 +3668,7 @@ void App::load_startup_keyboard() {
             if (options_.background_chinese && chinese_models_.loader) {
                 pending_model_choice_ = ModelChoice::Restore;
             }
-            if (recovered_main) {
-                startup_status_ = tr("status.main-unavailable",
-                                     {{"language", profiles_.languages.at(pair->language).native_name}});
-            }
+            refresh_main_warning();
             return;
         } catch (const std::exception&) {
             // Prepare the recovered main below.
@@ -3673,6 +3679,7 @@ void App::load_startup_keyboard() {
             prepare_keyboard(profiles_.languages.at(settings_.active.language));
     } catch (const std::exception& error) {
         fallback_status(tr("status.saved-language-failed", {{"error", tr(error)}}));
+        main_unavailable_ = true;
         settings_.active.language = "en-us";
         resolve_main();
         keymap_ = std::make_unique<LanguageMap>(profiles_.languages.at("en-us"));
@@ -3704,6 +3711,7 @@ void App::activate(Selection selection, bool keep_reading) {
     profile_cjk_ = std::move(cjk);
     select_field_composer();
     settings_.active = std::move(selection);
+    refresh_main_warning();
     keymap_ = std::move(keymap);
     if (!settings_open_) {
         pending_ = settings_.active;
@@ -3815,6 +3823,7 @@ void App::apply(Selection selection) {
     pending_ = default_ = persisted_active_ = settings_.active;
     pending_model_choice_ = ModelChoice::None;
     settings_.remembered_language.reset();
+    main_unavailable_ = false;
     startup_status_.clear();
     rebuild_cycle_entries();
     save();
@@ -3907,7 +3916,8 @@ void App::reload() {
     // Resolve the main separately before publishing the new catalog. A broken
     // override of the fallback must leave the previous catalog intact.
     auto main = main_selection();
-    if (!fits(candidate, main)) {
+    const bool recover_main = !fits(candidate, main);
+    if (recover_main) {
         if (candidate.languages.contains(main.language)) {
             main.layout = compatible_layout(candidate, main);
         }
@@ -3916,9 +3926,6 @@ void App::reload() {
             main.theme = settings_.active.theme;
         }
         validate_selection(candidate, main);
-        candidate.errors.push_back(
-            tr("status.main-unavailable",
-               {{"language", candidate.languages.at(settings_.active.language).native_name}}));
     }
     // Preparing a keymap can fail. Finish that work before releasing the old model.
     auto [keymap, cjk] = prepare_keyboard(candidate.languages.at(settings_.active.language));
@@ -3933,6 +3940,11 @@ void App::reload() {
     select_field_composer();
     profiles_ = std::move(candidate);
     default_ = std::move(main);
+    main_unavailable_ = main_unavailable_ || recover_main;
+    refresh_main_warning();
+    if (recover_main) {
+        profiles_.errors.push_back(startup_status_);
+    }
     if (language_hint_in_place()) {
         auto& resume = *host_.before_language;
         resume.theme = settings_.active.theme;
@@ -6615,6 +6627,7 @@ void App::apply_settings() {
     // Explicit Apply commits the main pair displayed in Settings, including
     // a repaired startup fallback. The typing pair may still be different.
     default_ = persisted_active_ = main;
+    main_unavailable_ = false;
     startup_status_.clear();
     rebuild_cycle_entries();
     save();

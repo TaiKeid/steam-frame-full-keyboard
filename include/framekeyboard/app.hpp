@@ -1131,6 +1131,8 @@ class App {
     // favorite cycling affect the runtime selection/default independently.
     Selection persisted_active_;
     std::string startup_status_;
+    bool main_unavailable_{};
+    void refresh_main_warning();
     std::vector<Selection> cycle_entries_;
     std::vector<Favorite> pending_favorites_;
     bool pending_hide_numpad_{};

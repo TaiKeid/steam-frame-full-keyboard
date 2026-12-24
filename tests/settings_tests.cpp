@@ -2957,6 +2957,60 @@ void toolbar_language_reload() {
                 "a deliberate main change after Reload still supersedes the remembered choice");
     }
 }
+void toolbar_language_warning() {
+    struct TextSink : CaptureSink {
+        bool text_available() override { return true; }
+    };
+    for (bool missing : {false, true}) {
+        TemporaryDirectory directory;
+        Options options;
+        options.mode = Mode::Vr;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        options.hosted_fd = 99;
+        options.config_dir = directory.path;
+        Settings prefs;
+        if (missing) {
+            prefs.active.language = "missing";
+        }
+        prefs.remember_last_language = true;
+        prefs.favorites = {{"de", "German", {"international-full", "de-de", "graphite"}},
+                           {"fr", "French", {"international-full", "fr-fr", "graphite"}}};
+        prefs.remembered_language = LanguagePair{"international-full", "de-de"};
+        save_settings(directory.path, prefs);
+        TextSink sink;
+        App app(options, sink);
+        app.set_interaction_active(true);
+        const auto check = [&](const std::string& language, const std::string& name) {
+            const auto message = missing ? "Main keyboard unavailable. Using " + name + "." : "";
+            require(app.selection().language == language && app.view().status == message,
+                    "only a missing main warns, naming the keyboard currently in use");
+        };
+        check("de-de", "Deutsch QWERTZ");
+        App::HostHints field;
+        field.language = "fr-fr";
+        app.set_context("one", field);
+        check("fr-fr", "Français AZERTY");
+        app.set_context(std::nullopt);
+        check("de-de", "Deutsch QWERTZ");
+        click(app, "language-cycle");
+        check("fr-fr", "Français AZERTY");
+        click(app, "pin");
+        const auto stored = saved(app);
+        require(stored.active == prefs.active && stored.remembered_language &&
+                    stored.remembered_language->matches(app.selection()),
+                "Pin preserves the main and the new toolbar choice");
+        app.tick(monotonic_seconds());
+        check("fr-fr", "Français AZERTY");
+        click(app, "language-cycle");
+        check("en-us", "English (US)");
+        require(!saved(app).remembered_language, "returning to main clears the toolbar choice");
+        app.show_settings();
+        click(app, "apply");
+        click(app, "language-cycle");
+        require(app.view().status.empty(), "the warning stays cleared after applying a usable main");
+    }
+}
 void toolbar_language_recovery() {
     TemporaryDirectory directory;
     Options options;
@@ -8375,6 +8429,7 @@ int main() {
         toolbar_language_preference();
         toolbar_language_hints();
         toolbar_language_reload();
+        toolbar_language_warning();
         toolbar_language_recovery();
         behavior_settings();
         auto_leveling_settings();
