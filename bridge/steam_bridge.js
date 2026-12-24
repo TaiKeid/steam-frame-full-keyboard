@@ -74,7 +74,7 @@
     // On the notification path, reuse the gap listener itself. Steam may
     // have queued a newer status for exactly that listener at installation.
     const updateLaunch = Number.isFinite(adoptOpenMs) && adoptOpenMs > 0;
-    let subscription, inheritedListener, legacyWatcher, updateSuperseded = false;
+    let subscription, inheritedListener, legacyWatcher, expectedRestoreKey, updateSuperseded = false;
     function retireWatcher(entry) {
         if (root[HANDOFF] === entry) delete root[HANDOFF];
         const watcher = entry?.subscription;
@@ -107,6 +107,9 @@
                 legacyWatcher = handed;
             } else retireWatcher(handed);
             if (updating) {
+                // The last status can still say closed. Keep the expected
+                // overlay separate from the overlay in that snapshot.
+                if (handed.reopening === true) expectedRestoreKey = handed.restoreKey;
                 if (!fromStore && known)
                     mirroredStatus = {open: handed.open, flags: handed.flags, dispatch: handed.dispatch, key: handed.key};
                 // A close or owner change while neither bridge was active
@@ -114,6 +117,7 @@
                 const live = fromStore ? nativeStatus() : null;
                 updateSuperseded = handed.superseded === true ||
                     (handed.retryOwner != null && (!handed.open || handed.key !== handed.retryOwner)) ||
+                    (live?.open && expectedRestoreKey != null && live.key !== expectedRestoreKey) ||
                     (fromStore && handed.open === true && (!live.open || live.key !== handed.key));
             }
         }
@@ -213,7 +217,7 @@
         } else mirroredStatus = null;
         retireWatcher(entry);
     }
-    let restoringOwner = null, restoreTimer;
+    let restoringOwner = null, restoringExternalKey, restoreTimer;
     let logical = null, closingNative = false, deadline = 0, request = 1, acknowledged = 0;
     let expectedClose = null;
     let eventSequence = 0;
@@ -458,6 +462,8 @@
             // A stream selected by click has no native guard to restore it.
             if (restore && !session.owner.clickOnly) {
                 externalRestore = {key: session.owner.key, request};
+                // The helper can acknowledge its guard before Steam reports Show.
+                restoringExternalKey = session.owner.key;
                 restoringUntil = now() + REQUEST_MS;
             } else if (!restore && closeNative) session.owner.hide.call(keyboardApi);
             preparedExternal = null;
@@ -544,13 +550,21 @@
             if (!native.open || native.key !== closingKey || (closingUntil && passwordRequest(native.key)))
                 closingUntil = 0;
             checkRestore();
-            if (!restoringOwner && restoringUntil && (native.open || time >= restoringUntil)) restoringUntil = 0;
+            if (!restoringOwner && restoringUntil && (native.open || time >= restoringUntil)) {
+                restoringUntil = 0;
+                restoringExternalKey = undefined;
+            }
             if (!native.open && !restoringUntil) ignoreOpen = false;
             const newOpen = native.open && (!previousOpen || native.key !== previousKey);
             // A queued close or owner change can arrive on the transferred
             // listener before the successor's first ready frame.
             if (handedBack && !logical && (!native.open || newOpen)) supersedeUpdatePresentation();
             if (newOpen) {
+                if (!updateCloseSeen && time < adoptUntil && expectedRestoreKey != null &&
+                    native.key !== expectedRestoreKey) {
+                    supersedeUpdatePresentation();
+                    ignoreOpen = true;
+                }
                 handedBack = time < adoptUntil && !updateSuperseded;
                 rawDeadline = Math.max(time + REQUEST_MS, handedBack ? adoptUntil : 0);
                 if (handedBack && !updateCloseSeen) {
@@ -777,7 +791,8 @@
             legacyWatcher = null;
         }
         lease = 0;
-        const ownerKey = logical?.owner.key ?? restoringOwner?.key ?? (handedBack ? native.key : undefined);
+        const ownerKey = logical?.owner.key ?? restoringOwner?.key ?? restoringExternalKey ??
+            (handedBack ? native.key : undefined);
         let entry;
         try {
             let closeNative = true;
@@ -835,14 +850,17 @@
         // Keep its cancellation until we have a new session of our own.
         const cancelled = updateLaunch && ownerKey == null &&
             (updateSuperseded || (!status.open && !statusUnknown()));
+        // A failed helper may have inherited a pending restore without
+        // seeing any status or acquiring a logical owner of its own.
+        const restoreKey = ownerKey ?? (statusUnknown() ? expectedRestoreKey : undefined);
         const entry = reuse ? inheritedListener : {};
-        Object.assign(entry, status, {at: now(), observed: false,
-            superseded: cancelled || (status.open && ownerKey != null && status.key !== ownerKey)});
+        Object.assign(entry, status, {at: now(), observed: false, restoreKey,
+            superseded: cancelled || (status.open && restoreKey != null && status.key !== restoreKey)});
         const withdraw = () => retireWatcher(entry);
         try {
             entry.receive = status => {
                 if (root[HANDOFF] !== entry || typeof status.open !== "boolean") { withdraw(); return; }
-                if ((entry.open && !status.open) || (status.open && ownerKey != null && status.key !== ownerKey))
+                if ((entry.open && !status.open) || (status.open && restoreKey != null && status.key !== restoreKey))
                     entry.superseded = true;
                 Object.assign(entry, status, {at: now(), observed: true});
             };

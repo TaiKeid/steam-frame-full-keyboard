@@ -1192,6 +1192,67 @@ for (const reason of ["fallback", "not ready"]) {
     assert(next.stream && f.step(next.request).active);
     f.bridge.dispose();
 }
+// The first open after a pending restore can belong to another window.
+// Its notification can cross installation or arrive during a helper retry.
+for (const source of ["fallback", "guard", "acknowledged guard"]) for (const retry of [false, true]) {
+    const f = fixture(false, false, true, true, false, false, 0, null, true);
+    if (source === "fallback") {
+        const request = owned(f);
+        f.perSubscriber(true);
+        f.step(request, true, true);
+        f.perSubscriber(false);
+    } else {
+        const request = externalOwned(f);
+        if (source === "acknowledged guard") {
+            const restore = f.step(request, true, true).externalRestore;
+            f.step(0, true, false, true, {externalRestored: restore.request});
+        }
+    }
+    f.bridge.dispose();
+    f.deliver(true);
+    if (retry) {
+        f.successor(3000);
+        f.bridge.dispose();
+        f.advance(5000, false);
+    }
+    const start = f.calls.length;
+    f.other.m_ActiveElementProps = {};
+    f.other.m_currentVirtualKeyboardRef = {};
+    f.restoreAs(f.other.m_Instance.GetVROverlayKey());
+    f.perSubscriber(!retry);
+    f.other.SetVirtualKeyboardShownInternal(true);
+    f.perSubscriber(false);
+    f.successor(3000);
+    f.deliver(true);
+    const s = f.step();
+    assert(s.steam && !s.eligible && f.nativeOpen() && !f.nodes.size &&
+        !f.calls.slice(start).includes("native-hide"),
+        `a pending restore must leave another window native (${source}, retry=${retry})`);
+    f.bridge.dispose();
+}
+// A delayed Show from the expected overlay is still eligible after a retry.
+for (const retry of [false, true]) {
+    const f = fixture(false, false, true, false, false, false, 0, null, true);
+    const key = "gamescope.gamescope-0.window.62";
+    externalOwned(f, key);
+    f.bridge.dispose();
+    if (retry) {
+        f.successor(3000);
+        f.bridge.dispose();
+        f.advance(5000, false);
+    }
+    f.perSubscriber(true);
+    f.status({bIsOpen: true, sOverlayKey: key});
+    f.perSubscriber(false);
+    f.successor(3000);
+    f.deliver(true);
+    const s = f.step();
+    assert.equal(s.externalCandidate?.key, key);
+    f.bridge.prepareExternal(s.request, key);
+    const restored = f.step();
+    assert(restored.local && f.step(restored.request).active && !f.nativeOpen());
+    f.bridge.dispose();
+}
 // Release checks the field again during shutdown. If it skips Show, a
 // stream click must not wait for a native notification that will never come.
 for (const loss of ["blur", "hidden"]) {
