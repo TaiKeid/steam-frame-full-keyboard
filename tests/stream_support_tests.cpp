@@ -106,6 +106,33 @@ int main() {
             fs::remove_all(drop_in.parent_path());
         }
 
+        // A user may keep all Steam overrides in a linked directory. Both
+        // rollback and normal disable must leave that link and its contents.
+        {
+            const auto directory = drop_in.parent_path();
+            const auto target = base / "user-overrides";
+            fs::create_directories(target);
+            fs::create_directory_symlink(target, directory);
+            std::ofstream(target / "other.conf") << "keep";
+            const auto preserved = [&] {
+                return fs::is_symlink(directory) && fs::read_symlink(directory) == target &&
+                       read(directory / "other.conf") == "keep" &&
+                       !fs::exists(target / drop_in.filename());
+            };
+            const auto fail = [] { throw std::runtime_error("injected failure"); };
+            const auto ok = [] {};
+            require(throws([&] { configure_stream_support(true, paths, fail, run); }) && preserved(),
+                    "a failed reload preserves the Steam overrides link");
+            require(throws([&] { configure_stream_support(true, paths, ok, run, true, fail); }) &&
+                        preserved(),
+                    "a failed settings save preserves the Steam overrides link");
+            configure_stream_support(true, paths, ok, run);
+            require(fs::exists(drop_in), "streaming setup works through a linked directory");
+            configure_stream_support(false, paths, ok, run);
+            require(preserved(), "turning off preserves the Steam overrides link");
+            fs::remove(directory);
+        }
+
         // On: a drop-in that clears the last answer, runs the gate and reads its answer.
         configure_stream_support(true, paths, reload, run);
         const auto contents = read(drop_in);

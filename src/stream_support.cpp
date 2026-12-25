@@ -307,6 +307,9 @@ void configure_stream_support(bool enabled, const StreamSupportPaths& paths,
         }
     }
     std::error_code ignored;
+    // rmdir only removes an empty directory. fs::remove would also unlink
+    // a user's steam.service.d symlink, hiding their other Steam overrides.
+    const auto remove_empty_directory = [&] { (void)rmdir(directory.c_str()); };
     // Puts the drop-in back as it was after a failed change.
     const auto restore = [&] {
         try {
@@ -315,7 +318,7 @@ void configure_stream_support(bool enabled, const StreamSupportPaths& paths,
                 write_atomic(file, *previous);
             } else {
                 fs::remove(file, ignored);
-                fs::remove(directory, ignored); // Only when it holds nothing else.
+                remove_empty_directory();
             }
             reload();
         } catch (const std::exception&) {
@@ -370,7 +373,7 @@ void configure_stream_support(bool enabled, const StreamSupportPaths& paths,
         if (!fs::remove(file, removed) && removed) {
             throw UiError(ui("streaming.write-failed"));
         }
-        fs::remove(directory, ignored); // Only when it holds nothing else.
+        remove_empty_directory();
         try {
             reload();
         } catch (...) {
