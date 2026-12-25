@@ -75,8 +75,11 @@ fi
 if [[ ${installer_dir%/*} == */framekeyboard-installer.?????? ]]; then
     defaults=false
 fi
-if [[ -n ${FRAMEKEYBOARD_INSTALL_HOME:-} ]]; then
-    export HOME="$install_home" XDG_CONFIG_HOME="$install_home/.config"
+# Validation paths redirect files and locks, but systemctl --user still
+# controls the login session. Stage only, just as with --no-defaults.
+if [[ -n ${FRAMEKEYBOARD_INSTALL_HOME:-} || -n ${FRAMEKEYBOARD_INSTALL_RUNTIME_DIR:-} ||
+      -n ${FRAMEKEYBOARD_INSTALL_STREAM_RUNTIME:-} ]]; then
+    defaults=false
 fi
 config_home=${XDG_CONFIG_HOME:-}
 [[ $config_home == /* ]] || config_home="$install_home/.config"

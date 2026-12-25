@@ -32,6 +32,8 @@ elif [ "$1" = --data-dir ]; then
     # without opening VR or enabling an input backend.
     printf '%s\\n' "$@" > "$HOME/shown"
 else
+    # Only the test binary and its fake manager share this private lock.
+    export FRAMEKEYBOARD_INSTALL_RUNTIME_DIR="${FRAMEKEYBOARD_INSTALL_RUNTIME_DIR:-$XDG_RUNTIME_DIR/framekeyboard}"
     exec "$TEST_BINARY" "$@"
 fi
 ''')
@@ -41,6 +43,8 @@ fi
     commands = root / "commands"
     commands.mkdir()
     (commands / "uname").write_text('#!/bin/sh\necho aarch64\n')
+    # Exercise the script's XDG fallback without opening the login session's lock.
+    (commands / "id").write_text('#!/bin/sh\n[ "$1" = -u ] && echo 4294967295\n')
     # Stand in for the user service manager. Hold the real test lock until
     # the launcher asks the hidden instance to show, just as on the Frame.
     (commands / "systemctl").write_text('''#!/usr/bin/env python3
@@ -79,7 +83,7 @@ raise SystemExit('installer did not hold instance exclusion during copy')
 ''')
     (commands / "mv").write_text('''#!/bin/sh
 for last do :; done
-fixture_current="$(realpath -m -- "$FRAMEKEYBOARD_INSTALL_HOME/.local/share/framekeyboard")/current"
+fixture_current="$(realpath -m -- "${FRAMEKEYBOARD_INSTALL_HOME:-$HOME}/.local/share/framekeyboard")/current"
 if [ "${FAIL_ACTIVATION:-}" = 1 ] && [ "$last" = "$fixture_current" ]; then
     exit 1
 fi
@@ -96,16 +100,20 @@ fi
     config.write_text('user configuration must remain untouched')
     runtime = root / "runtime"
     runtime.mkdir(mode=0o700)
-    env = dict(
+    base_env = dict(
         os.environ,
-        FRAMEKEYBOARD_INSTALL_HOME=str(install_home),
-        FRAMEKEYBOARD_INSTALL_RUNTIME_DIR=str(runtime),
+        XDG_RUNTIME_DIR=str(runtime),
         TEST_BINARY=str(binary),
         REAL_MV=real_mv,
         REAL_CP=real_cp,
         LOCK_CHECK=str(commands / "check-lock.py"),
         PATH=f"{commands}:{os.environ['PATH']}",
     )
+    for key in ("FRAMEKEYBOARD_INSTALL_HOME", "FRAMEKEYBOARD_INSTALL_RUNTIME_DIR",
+                "FRAMEKEYBOARD_INSTALL_STREAM_RUNTIME"):
+        base_env.pop(key, None)
+    env = dict(base_env, FRAMEKEYBOARD_INSTALL_HOME=str(install_home),
+               FRAMEKEYBOARD_INSTALL_RUNTIME_DIR=str(runtime))
     releases = install_home / ".local/share/framekeyboard/releases"
     current = releases.parent / "current"
 
@@ -118,9 +126,8 @@ fi
             steam = home / ".local/share/Steam/steamrtarm64/libopenvr_api.so"
             steam.parent.mkdir(parents=True)
             steam.touch()
-        isolated = dict(env, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
-                        XDG_RUNTIME_DIR=str(private), FRAMEKEYBOARD_INSTALL_HOME=str(home),
-                        FRAMEKEYBOARD_INSTALL_RUNTIME_DIR=str(private))
+        isolated = dict(base_env, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+                        XDG_RUNTIME_DIR=str(private))
         result = subprocess.run(["bash", str(script), *args], env=isolated,
                                 capture_output=True, text=True, timeout=35)
         assert result.returncode == 0, result.stdout + result.stderr
@@ -134,6 +141,28 @@ fi
     gate = lib / "framekeyboard-stream-gate"
     gate.write_text("#!/bin/sh\nexit 0\n")
     gate.chmod(0o755)
+    # Redirected validation roots cannot redirect systemctl's user manager.
+    # Even a completely fresh target must leave setup to a separate test.
+    for mode in ("home", "runtime", "both", "stream"):
+        login = root / ("login-" + mode)
+        target = root / ("staged-" + mode) if mode in ("home", "both") else login
+        session = root / ("session-" + mode)
+        session.mkdir(mode=0o700)
+        login.mkdir()
+        isolated = dict(base_env, HOME=str(login), XDG_CONFIG_HOME=str(login / ".config"),
+                        XDG_RUNTIME_DIR=str(session))
+        if mode in ("runtime", "both"):
+            isolated["FRAMEKEYBOARD_INSTALL_RUNTIME_DIR"] = str(session / "private")
+        if mode == "stream":
+            isolated["FRAMEKEYBOARD_INSTALL_STREAM_RUNTIME"] = str(session / "stream")
+        if target != login:
+            isolated["FRAMEKEYBOARD_INSTALL_HOME"] = str(target)
+        subprocess.run(["bash", str(package / "install.sh")], env=isolated, check=True,
+                       capture_output=True, timeout=10)
+        assert (target / ".local/share/framekeyboard/current/bin/framekeyboard").is_file()
+        for directory in {target, login}:
+            assert not any((directory / item).exists() for item in (".config", "manager", "shown")), mode
+
     for streaming in (True, False):
         home, isolated = fresh(f"defaults {streaming}", streaming=streaming)
         saved = home / ".config/framekeyboard/config.json"
@@ -147,7 +176,7 @@ fi
         service = "framekeyboard-autostart.service"
         assert (units / "steamvr.service.wants" / service).resolve(strict=True) == units / service
         assert (units / "steam.service.d/50-framekeyboard-stream.conf").is_file() is streaming
-        assert (home / "manager").read_text().splitlines()[-1] == "--user start " + service
+        assert (home / "manager").read_text().splitlines().count("--user start " + service) == 1
         assert (home / "shown").read_text().splitlines()[2:] == ["--vr", "--input", "ei", "--start-enabled"]
         # Keep a user's changes and don't launch a second time on reinstall.
         settings["key_flicks"] = False
@@ -186,9 +215,8 @@ fi
     xdg.write_text('{"schema_version":1}')
     kept_runtime = kept / "runtime"
     kept_runtime.mkdir(mode=0o700)
-    kept_env = dict(env, HOME=str(kept), XDG_CONFIG_HOME=str(xdg.parent.parent),
-                    FRAMEKEYBOARD_INSTALL_RUNTIME_DIR=str(kept_runtime))
-    del kept_env["FRAMEKEYBOARD_INSTALL_HOME"]
+    kept_env = dict(base_env, HOME=str(kept), XDG_CONFIG_HOME=str(xdg.parent.parent),
+                    XDG_RUNTIME_DIR=str(kept_runtime))
     subprocess.run(["bash", str(package / "install.sh")], env=kept_env, check=True,
                    capture_output=True, timeout=10)
     assert xdg.read_text() == '{"schema_version":1}' and not (kept / "manager").exists()

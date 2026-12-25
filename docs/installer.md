@@ -12,6 +12,8 @@ Use `bash install.sh --no-defaults` to install the files and launchers only. Man
 
 The AppImage passes `--no-defaults` to packages that support it and applies the user’s answers on Finish. The package script also recognizes older installers’ private staging folders so those wizards can still save their answers.
 
+For release checks, setting `FRAMEKEYBOARD_INSTALL_HOME`, `FRAMEKEYBOARD_INSTALL_RUNTIME_DIR` or `FRAMEKEYBOARD_INSTALL_STREAM_RUNTIME` also skips setup and launch. Use a temporary install home and a private runtime directory together to keep the files and instance lock separate from the login session.
+
 ## Screens
 
 - **Home:** the keyboard on a lighter backdrop, its name, **Install** with a version list beside it, and the chosen version below. With a version installed, it says which, the button says what the chosen version does to it, **Update** for a newer one, **Downgrade** for an older one and **Reinstall** for the same one, and **Uninstall** sits below. The title over the progress bar says the same. Uninstall asks first, with **Keep my settings** on by default. The list shows the eight newest versions.
