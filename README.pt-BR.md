@@ -23,10 +23,10 @@ Para instalar pelo terminal, veja [Instalação manual](#instalação-manual).
 - Layout em tamanho completo com F1–F12, teclas de navegação, setas, um teclado numérico que pode ser ocultado e teclas Shift, Ctrl e Alt que travam quando mantidas pressionadas.
 - Teclas próprias de Recortar, Copiar e Colar que enviam Ctrl+X, Ctrl+C e Ctrl+V, ou as teclas próprias de um terminal, como Ctrl+Shift+C e Ctrl+Shift+V.
 - Ditado: fale em vez de digitar, com reconhecimento no headset ou no seu próprio servidor de voz Whisper. Corrija o texto em um editor e envie, ou deixe **Digitar enquanto falo** (Type as I speak) digitar cada frase direto no app. Veja [ditado](#ditado).
-- Digitação por deslize, desativada após uma instalação manual e à sua escolha no instalador, para inglês, alemão, francês, espanhol, italiano, português, polonês, holandês, sueco, ucraniano, russo, chinês pinyin e [mais 25 idiomas](docs/configuration.md#swipe-typing), do tcheco ao árabe e ao hebraico. A digitação por deslize usa a tecnologia "FUTO Swipe".
+- Digitação por deslize para inglês, alemão, francês, espanhol, italiano, português, polonês, holandês, sueco, ucraniano, russo, chinês pinyin e [mais 25 idiomas](docs/configuration.md#swipe-typing), do tcheco ao árabe e ao hebraico. A digitação por deslize usa a tecnologia "FUTO Swipe".
 - Sugestões de digitação, ativadas por padrão, nos idiomas que têm digitação por deslize: até cinco formas de completar a palavra que você está digitando, com as que você mais usa primeiro.
 - Conversão de japonês com o Mozc, com candidatos enquanto você digita, e um teclado flick japonês de 12 teclas no estilo dos celulares.
-- **Puxar para Shift**, desativado após uma instalação manual e à sua escolha no instalador: puxe uma tecla para baixo para obter o caractere com Shift dela; por exemplo ^ na tecla 6, ou uma maiúscula enquanto a digitação por deslize está desativada.
+- **Puxar para Shift**: puxe uma tecla para baixo para obter o caractere com Shift dela; por exemplo ^ na tecla 6, ou uma maiúscula enquanto a digitação por deslize está desativada.
 - Um seletor de emojis com Recentes, Favoritos organizados arrastando, categorias e tons de pele.
 - **Manter aberto sobre apps** (Stay open over apps): o teclado fica no lugar quando o painel fecha, para digitar em janelas flutuando no mundo; aponte para uma janela flutuante para clicar nela com o laser do SteamVR.
 - **Modo de foco** (Focus mode): com a substituição nativa, o teclado continua aberto quando um campo de texto fecha, pronto para o próximo campo ou app, e avisa quando digitaria em uma janela que você não está vendo.
@@ -58,17 +58,19 @@ Para instalar pelo terminal, veja [Instalação manual](#instalação-manual).
 
 O Full Keyboard é feito para a **experiência no próprio dispositivo**: o painel do Frame, os campos de texto do Steam e os apps rodando no Frame, incluindo apps de desktop e janelas flutuando no mundo. Selecione um campo de texto e digite com o laser do controle.
 
-**O Full Keyboard pode substituir o teclado nativo; o instalador pergunta se ele deve fazer isso.** Com **Substituir teclado nativo** (Replace native keyboard) ativado em Configurações → Integração, as solicitações de teclado compatíveis abrem o Full Keyboard enquanto ele está em execução. Não é preciso configurar nada: ela usa uma conexão local que o SteamOS já oferece ao Steam em todo Frame e volta ao teclado original se ela ficar indisponível. **Iniciar com o SteamOS** (Start with SteamOS), no mesmo cartão, o inicia em segundo plano ao entrar no sistema, oculto até ser chamado; o instalador o ativa junto com a substituição. Após uma instalação manual, ambos ficam desativados: o Full Keyboard é aberto manualmente e o botão de teclado do SteamOS abre o teclado original. Veja [substituição do teclado nativo](docs/native-replacement.md).
+**O Full Keyboard pode substituir o teclado nativo; o instalador pergunta se ele deve fazer isso.** Com **Substituir teclado nativo** (Replace native keyboard) ativado em Configurações → Integração, as solicitações de teclado compatíveis abrem o Full Keyboard enquanto ele está em execução. Não é preciso configurar nada: ela usa uma conexão local que o SteamOS já oferece ao Steam em todo Frame e volta ao teclado original se ela ficar indisponível. **Iniciar com o SteamOS** (Start with SteamOS), no mesmo cartão, o inicia em segundo plano ao entrar no sistema, oculto até ser chamado; o instalador o ativa junto com a substituição. Veja [substituição do teclado nativo](docs/native-replacement.md).
 
 Normalmente o teclado vive no painel: fechar o painel oculta o teclado e libera sua entrada, e reabrir o traz de volta. Ative **Manter aberto sobre apps**, ao lado do alfinete, para mantê-lo no mundo depois que o painel fecha. Aponte qualquer um dos controles para uma tecla e puxe o gatilho; um ponto mostra para onde cada um está mirando. Com Substituir teclado nativo ativado, uma solicitação de teclado vinda de uma janela fixada no mundo abre o Full Keyboard ali mesmo.
 
-Ele digita em apps rodando no Frame e em apps e jogos de PC transmitidos pelo Moonlight. Com **Suporte a streaming** (Streaming support) ativado em Configurações → Integração, ele também digita em jogos e apps que o próprio Steam transmite do seu PC: atalhos e qualquer tecla, e de um PC com Windows, texto em qualquer idioma. Ele precisa de Substituir teclado nativo e fica desativado até você ativá-lo ou responder Sim no instalador, instala uma biblioteca adicional sem alterar nenhum arquivo do Steam ou do SteamOS, e começa a funcionar depois de reiniciar o SteamOS uma vez ([jogos por streaming](docs/streamed-games.md)). Ele **não é um teclado para apps de RV transmitidos de um PC pelo Steam Link**.
+Ele digita em apps rodando no Frame e em apps e jogos de PC transmitidos pelo Moonlight. Com **Suporte a streaming** (Streaming support) ativado em Configurações → Integração, ele também digita em jogos e apps que o próprio Steam transmite do seu PC: atalhos e qualquer tecla, e de um PC com Windows, texto em qualquer idioma. Ele precisa de Substituir teclado nativo, instala uma biblioteca adicional sem alterar nenhum arquivo do Steam ou do SteamOS, e começa a funcionar depois de reiniciar o SteamOS uma vez ([jogos por streaming](docs/streamed-games.md)). Ele **não é um teclado para apps de RV transmitidos de um PC pelo Steam Link**.
 
 Cada versão passa por conjuntos de testes automáticos no computador de desenvolvimento e no Frame, e seus recursos são verificados no headset no painel, nos campos de texto do Steam, em apps de desktop e em janelas flutuantes. Ainda assim, os apps podem diferir em como recebem o foco, em mapas de teclado fora do padrão americano e em métodos de entrada; veja [limitações conhecidas e solução de problemas](docs/runtime.md). Comentários de usuários fluentes em japonês, chinês e coreano são especialmente bem-vindos. Sem um Steam Frame, você pode experimentar o teclado em um PC com Linux no [simulador de desktop](docs/simulator.md).
 
 ## Instalação manual
 
 O pacote da versão não precisa de ferramentas de IA, compilação, `sudo` nem acesso de escrita ao SteamOS.
+
+Nos pacotes posteriores à versão 0.22.0, a primeira instalação usa as opções padrão do AppImage e abre o **Full Keyboard**. Isso ativa a substituição do teclado nativo, a inicialização com o SteamOS e o suporte a streaming, quando disponível. Para instalar sem configurar nem abrir o aplicativo, use `bash install.sh --no-defaults`. A versão 0.22.0 e as anteriores já funcionavam assim e não aceitam essa opção.
 
 1. No **Steam Frame**, abra a [página de versões no GitHub](https://github.com/TaiKeid/steam-frame-full-keyboard/releases) em um navegador. Baixe `framekeyboard-0.22.0-aarch64.tar.gz` e `SHA256SUMS` dos arquivos da versão para **Downloads**. Não baixe o arquivo de código-fonte gerado automaticamente pelo GitHub para esta instalação.
 2. Abra um terminal no ambiente de desktop do Frame e execute:
@@ -82,7 +84,7 @@ O pacote da versão não precisa de ferramentas de IA, compilação, `sudo` nem 
    ```
 
    Continue somente se a soma de verificação informar `OK`. Para uma versão mais nova, use os nomes do arquivo e do diretório extraído dela.
-3. Volte ao painel do Frame e abra o **Full Keyboard** pelo inicializador de apps. Você também pode abri-lo por um terminal:
+3. Volte ao painel do Frame. Se o **Full Keyboard** estiver fechado, abra-o pelo inicializador de apps ou execute o comando a seguir.
 
    ```sh
    ~/.local/bin/framekeyboard
@@ -90,7 +92,7 @@ O pacote da versão não precisa de ferramentas de IA, compilação, `sudo` nem 
 
 A instalação adiciona uma entrada de aplicativo de desktop chamada **Full Keyboard**. Se você também quiser um atalho na Biblioteca do Steam, use a opção **Adicionar um jogo não Steam** (Add a Non-Steam Game) do Steam e selecione o Full Keyboard. Um atalho criado manualmente tem um nome próprio; se precisar, renomeie um atalho antigo do FrameKeyboard nas Propriedades dele.
 
-Tudo é instalado dentro do seu diretório pessoal. O `install.sh` preserva as configurações e os perfis personalizados, substitui a versão de produção atual e não ativa a inicialização automática nem altera arquivos do Steam. Instalações de desenvolvimento e diretórios de versões antigas sem marcação são preservados. Os nomes de arquivo e os comandos internos continuam sendo `framekeyboard`.
+Tudo é instalado dentro do seu diretório pessoal. O `install.sh` preserva as configurações e os perfis personalizados, substitui a versão de produção atual e não altera arquivos do Steam. Instalações de desenvolvimento e diretórios de versões antigas sem marcação são preservados. Os nomes de arquivo e os comandos internos continuam sendo `framekeyboard`.
 
 O teclado procura uma nova versão estável a cada poucas horas e coloca um ponto no botão de Configurações quando há uma. Para atualizar, abra as Configurações e pressione **Baixar e instalar atualização** no topo, ao centro, ou **Verificar atualizações** no mesmo lugar para verificar agora. O teclado verifica o arquivo, instala e reinicia, preservando suas configurações. A versão de produção anterior permanece até a nova confirmar que iniciou corretamente e então é removida. Uma falha ao iniciar é revertida automaticamente. Veja [atualizações](docs/updates.md).
 

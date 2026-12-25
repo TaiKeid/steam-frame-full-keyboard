@@ -4,6 +4,14 @@ A window that installs, updates, downgrades, reinstalls or removes Full Keyboard
 
 The installer carries no package. It lists the stable releases from 0.16.0 on, the first that understands every wizard choice, newest first and the newest chosen. It downloads the chosen one with `update_helper.py --installer-fetch`, which checks it the way the [in-app updater](updates.md#verification-and-installation) does: HTTPS to the project's GitHub releases only, the exact `SHA256SUMS` entry and GitHub's digest, a safe unpack and the package's own checks. The release's `install.sh` then installs it, and `uninstall.sh` removes it.
 
+## Manual installation
+
+Starting with packages newer than 0.22.0, `bash install.sh` uses the wizard’s default answers when there is no current installation or saved configuration. It enables native keyboard replacement, Start with SteamOS, swipe typing, typing suggestions, Pull for Shift, the numpad, Curved keyboard and Streaming support. The shortcut bar stays off. The script starts the service and shows Full Keyboard. It never restarts SteamOS. If streaming setup fails, the script prints a warning and finishes without it.
+
+Use `bash install.sh --no-defaults` to install the files and launchers only. Manual updates, reinstalls and installs with a retained configuration skip setup and launch automatically. Packages through 0.22.0 already behave this way and do not accept the flag.
+
+The AppImage passes `--no-defaults` to packages that support it and applies the user’s answers on Finish. The package script also recognizes older installers’ private staging folders so those wizards can still save their answers.
+
 ## Screens
 
 - **Home:** the keyboard on a lighter backdrop, its name, **Install** with a version list beside it, and the chosen version below. With a version installed, it says which, the button says what the chosen version does to it, **Update** for a newer one, **Downgrade** for an older one and **Reinstall** for the same one, and **Uninstall** sits below. The title over the progress bar says the same. Uninstall asks first, with **Keep my settings** on by default. The list shows the eight newest versions.

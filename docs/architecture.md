@@ -1,6 +1,6 @@
 # Architecture
 
-Full Keyboard for Steam Frame is a native, manually launched overlay for dashboard and local-app input. Default behavior leaves the stock keyboard untouched. The optional [native replacement bridge](native-replacement.md) preserves Steam's typing target and restores native presentation independently of the app. It does not route events to streamed VR apps. Internal namespaces, executable names, paths, and overlay IDs remain `framekeyboard`.
+Full Keyboard for Steam Frame is a native overlay for dashboard and local-app input. A fresh install enables replacement by default. Without saved settings the keyboard leaves Steam’s keyboard untouched. The optional [native replacement bridge](native-replacement.md) preserves Steam's typing target and restores native presentation independently of the app. It does not route events to streamed VR apps. Internal namespaces, executable names, paths, and overlay IDs remain `framekeyboard`.
 
 ## Components
 
@@ -200,11 +200,11 @@ Cut, Copy and Paste are shortcut actions: Ctrl+X, Ctrl+C and Ctrl+V, or a termin
 
 ## Packaging and failure cleanup
 
-Releases live under `~/.local/share/framekeyboard/releases`, with a `current` symlink and a launcher in `~/.local/bin`. Config lives under `~/.config/framekeyboard`. The package enables no startup by default; the [installer](installer.md)'s first install turns it on when replacement is answered Yes. The explicit Start with SteamOS option maintains a user-local session unit on the preference worker. It launches hidden replacement only when both saved options are on; independent fallback and update helpers survive main-process handoff. The user manager is reloaded with `systemctl --user daemon-reload`, or, when that can't reach it, through the manager's D-Bus `Reload` method on the main session bus at `/run/user/<uid>/bus`. SteamOS's Desktop gives the apps started in it a runtime directory and bus of their own, where `systemctl` finds no manager. Streaming support, while on, adds a drop-in for Steam's user service (`~/.config/systemd/user/steam.service.d/50-framekeyboard-stream.conf`) that runs the release's gate, `lib/framekeyboard/framekeyboard-stream-gate`, before each Steam start; turning it off, the installer's Uninstall and `uninstall.sh` remove it ([streamed games](streamed-games.md#through-steams-own-streaming-streaming-support)). No kernel module or Steam patch is installed.
+Releases live under `~/.local/share/framekeyboard/releases`, with a `current` symlink and a launcher in `~/.local/bin`. Config lives under `~/.config/framekeyboard`. A fresh manual install uses the [installer](installer.md) defaults, including startup with replacement. The script skips setup with `--no-defaults` or when an installation or saved settings already exist. The explicit Start with SteamOS option maintains a user-local session unit on the preference worker. It launches hidden replacement only when both saved options are on; independent fallback and update helpers survive main-process handoff. The user manager is reloaded with `systemctl --user daemon-reload`, or, when that can't reach it, through the manager's D-Bus `Reload` method on the main session bus at `/run/user/<uid>/bus`. SteamOS's Desktop gives the apps started in it a runtime directory and bus of their own, where `systemctl` finds no manager. Streaming support, while on, adds a drop-in for Steam's user service (`~/.config/systemd/user/steam.service.d/50-framekeyboard-stream.conf`) that runs the release's gate, `lib/framekeyboard/framekeyboard-stream-gate`, before each Steam start; turning it off, the installer's Uninstall and `uninstall.sh` remove it ([streamed games](streamed-games.md#through-steams-own-streaming-streaming-support)). No kernel module or Steam patch is installed.
 
 Production replacement stages a unique new directory, including for a same-version
 reinstall, and atomically switches `current`. `install.sh` holds the instance lock
-throughout, so no running keyboard can lose its release files. `install.sh` and the updater
+through activation and cleanup, then releases it before starting the service. The shell holds the installation lock through setup. `install.sh` and the updater
 share root/name-bound production markers and conservative deletion checks. Only the
 replaced marked release is removed, never `current`, development deployments or
 unmarked historical releases. In-app updates retain the old release and settings
@@ -354,7 +354,7 @@ In server mode the helper shares a retry deadline across consecutive captures on
 | Offline recognizers | `src/dictation_engine.cpp` runs the shared pipe protocol. `src/cohere_engine.cpp` and `src/whisper_engine.cpp` each link their own static inference runtime. |
 | Preview and command-line entry | `src/preview.cpp`, `src/main.cpp` |
 | Desktop simulator | `src/simulator/`: `App` typing into a text field of its own in an SDL window, the `framekeyboard-simulator` target, linked with the keyboard's core and without OpenVR or Vulkan; see [simulator](simulator.md) |
-| Installer | `src/installer/`: window, screens and wizard `installer.cpp`; real tasks `system_backend.cpp`, `--simulate` `simulated_backend.cpp`; see [installer](installer.md) |
+| Installer | `src/installer/`: window, screens and wizard `installer.cpp`; real tasks `system_backend.cpp`, shared first-install setup and launch `setup.cpp`, `--simulate` `simulated_backend.cpp`; see [installer](installer.md) |
 | Shortcut bar | `src/shortcuts.cpp`, `src/app_shortcuts.cpp`, `src/app_shortcut_editor.cpp`, `src/shortcut_editor.cpp`, `src/shortcut_runner.cpp`, `src/shortcut_launch.cpp`, `src/app_names.cpp`, `src/stream_app.cpp`; see the [design's code map](shortcut-bar-design.md#code-map) |
 | Instance IPC | `src/instance.cpp` |
 | Shell integration | `src/shell_protocol.cpp` (connection, session, lease), `src/shell_sink.cpp` (text sink between the output queue and the backend), `src/app_host.cpp` (App's side: contexts, hints, settings, themes, dictation), `src/shell_host.cpp` (matrices, update handover, preview renders); dispatch in `src/vr.cpp`. See [shell integration](integration.md) |

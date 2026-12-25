@@ -23,10 +23,10 @@ To install from a terminal instead, see [Install manually](#install-manually).
 - Full-size layout with F1–F12, navigation keys, arrow keys, a numpad you can hide, and Shift, Ctrl and Alt keys that lock when held.
 - Dedicated Cut, Copy and Paste keys that send Ctrl+X, Ctrl+C and Ctrl+V, or a terminal's own keys, such as Ctrl+Shift+C and Ctrl+Shift+V.
 - Dictation: speak instead of typing, recognized on the headset or by your own Whisper speech server. Correct the text in an editor and send it, or let **Type as I speak** type each phrase straight into the app. See [dictation](#dictation).
-- Swipe typing, off after a manual install and your choice in the installer, for English, German, French, Spanish, Italian, Portuguese, Polish, Dutch, Swedish, Ukrainian, Russian, Chinese Pinyin and [25 more languages](docs/configuration.md#swipe-typing), from Czech to Arabic and Hebrew. Swipe typing is powered by "FUTO Swipe" technology.
+- Swipe typing for English, German, French, Spanish, Italian, Portuguese, Polish, Dutch, Swedish, Ukrainian, Russian, Chinese Pinyin and [25 more languages](docs/configuration.md#swipe-typing), from Czech to Arabic and Hebrew. Swipe typing is powered by "FUTO Swipe" technology.
 - Typing suggestions, on by default, in the languages swipe typing has: up to five completions of the word you're typing, the words you use most first.
 - Japanese conversion with Mozc, with candidates as you type, and a phone-style Japanese 12-key flick keyboard.
-- Pull for Shift, off after a manual install and your choice in the installer: pull a key down for its Shift character, such as ^ on the 6 key, or a capital while swipe typing is off.
+- Pull for Shift: pull a key down for its Shift character, such as ^ on the 6 key, or a capital while swipe typing is off.
 - An emoji picker with Recent, drag-and-drop Favorites, categories and skin tones.
 - **Stay open over apps**: the keyboard stays in place when the dashboard closes, for typing into windows floating in the world; point at a floating window to click it with SteamVR's laser.
 - **Focus mode**: with native replacement, the keyboard stays up when a text field closes, ready for the next field or app, and warns when it would type into a window you cannot see.
@@ -58,17 +58,19 @@ To install from a terminal instead, see [Install manually](#install-manually).
 
 Full Keyboard is made for the **on-device experience**: the Frame dashboard, Steam's own text fields, and apps running on the Frame, including desktop apps and windows floating in the world. Focus a text field, then type with the controller laser.
 
-**Full Keyboard can replace the native keyboard; the installer asks whether it should.** With **Replace native keyboard** on in Settings → Integration, supported keyboard requests open Full Keyboard while it is running. It needs nothing set up: it uses a local connection SteamOS already gives Steam on every Frame, and falls back to the original keyboard if that is ever unavailable. **Start with SteamOS** in the same card starts it in the background at login, hidden until summoned; the installer turns it on together with replacement. After a manual install both are off: Full Keyboard is launched by hand, and SteamOS's keyboard button opens the original keyboard. See [native replacement](docs/native-replacement.md).
+**Full Keyboard can replace the native keyboard; the installer asks whether it should.** With **Replace native keyboard** on in Settings → Integration, supported keyboard requests open Full Keyboard while it is running. It needs nothing set up: it uses a local connection SteamOS already gives Steam on every Frame, and falls back to the original keyboard if that is ever unavailable. **Start with SteamOS** in the same card starts it in the background at login, hidden until summoned; the installer turns it on together with replacement. See [native replacement](docs/native-replacement.md).
 
 Normally the keyboard lives in the dashboard: closing the dashboard hides it and releases its input, and reopening brings it back. Turn on **Stay open over apps**, beside the pin, to keep it in the world after the dashboard closes. Point either controller at a key and pull the trigger; a dot shows where each one aims. With Replace native keyboard on, a keyboard request from a window pinned in the world opens Full Keyboard there by itself.
 
-It types into apps running on the Frame, and into PC apps and games streamed through Moonlight. With **Streaming support** on in Settings → Integration, it also types into games and applications that Steam itself streams from your PC: shortcuts and every key, and from a Windows PC text in any language. It needs Replace native keyboard and stays off until you turn it on or answer Yes in the installer, installs an additional library without changing any Steam or SteamOS file, and starts after SteamOS restarts once ([streamed games](docs/streamed-games.md)). It is **not a keyboard for VR apps streamed from a PC through Steam Link**.
+It types into apps running on the Frame, and into PC apps and games streamed through Moonlight. With **Streaming support** on in Settings → Integration, it also types into games and applications that Steam itself streams from your PC: shortcuts and every key, and from a Windows PC text in any language. It needs Replace native keyboard, installs an additional library without changing any Steam or SteamOS file, and starts after SteamOS restarts once ([streamed games](docs/streamed-games.md)). It is **not a keyboard for VR apps streamed from a PC through Steam Link**.
 
 Every release passes automated test suites on the development computer and on the Frame, and its features are checked in the headset across the dashboard, Steam's text fields, desktop apps and floating windows. Apps can still differ in how they take focus, non-US keymaps and input methods; see [known limitations and troubleshooting](docs/runtime.md). Feedback from fluent Japanese, Chinese and Korean users is especially welcome. Without a Steam Frame, you can try the keyboard on a Linux PC in the [desktop simulator](docs/simulator.md).
 
 ## Install manually
 
 No AI tools, compilation, `sudo`, or SteamOS write access are needed for the release package.
+
+In packages newer than 0.22.0, a fresh install uses the AppImage defaults and opens **Full Keyboard**. This enables native keyboard replacement, startup with SteamOS and streaming support when available. To install without setup or launch, use `bash install.sh --no-defaults` instead. Version 0.22.0 and earlier already install that way and do not accept this flag.
 
 1. On the **Steam Frame**, open the [GitHub Releases page](https://github.com/TaiKeid/steam-frame-full-keyboard/releases) in a browser. Download `framekeyboard-0.22.0-aarch64.tar.gz` and `SHA256SUMS` from the release assets into **Downloads**. Do not download GitHub's automatic source-code archive for this installation.
 2. Open a terminal in the Frame's desktop environment and run:
@@ -82,7 +84,7 @@ No AI tools, compilation, `sudo`, or SteamOS write access are needed for the rel
    ```
 
    Continue only if the checksum reports `OK`. For a newer version, use its archive and extracted directory names.
-3. Return to the Frame's dashboard and open **Full Keyboard** from the app launcher. You can also launch it from a terminal:
+3. Return to the Frame dashboard. If **Full Keyboard** is closed, open it from the app launcher or run the following command.
 
    ```sh
    ~/.local/bin/framekeyboard
@@ -90,7 +92,7 @@ No AI tools, compilation, `sudo`, or SteamOS write access are needed for the rel
 
 Installing adds a desktop application entry named **Full Keyboard**. If you also want a Steam Library shortcut, use Steam's **Add a Non-Steam Game** option and select Full Keyboard. A manually created shortcut has its own name; rename an old FrameKeyboard shortcut in its Properties if needed.
 
-Everything installs under your home directory. `install.sh` preserves settings and custom profiles, replaces the current production release, and does not enable autostart or alter Steam files. Development deployments and older unmarked release directories are preserved. Internal filenames and commands remain `framekeyboard`.
+Everything installs under your home directory. `install.sh` preserves settings and custom profiles, replaces the current production release, and leaves Steam files unchanged. Development deployments and older unmarked release directories are preserved. Internal filenames and commands remain `framekeyboard`.
 
 The keyboard checks for a new stable release every few hours and puts a dot on the Settings button when there is one. To update, open Settings and press **Download and install update** at the top center, or **Check for updates** there to check right now. The keyboard verifies the archive, installs it and restarts, preserving your settings. The old production release stays until the new one confirms a healthy start, then is removed. A failed start rolls back automatically. See [updates](docs/updates.md).
 

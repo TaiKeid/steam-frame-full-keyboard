@@ -4,6 +4,8 @@ File-based layouts, language support and editable themes are core requirements. 
 
 The app implements runtime profiles, VR selectors, reload and persistent selection. The bundled resources are also embedded for fallback. Bundled XKB profiles cover English, the major European languages, Turkish, Greek, Arabic, Persian, Hebrew, Hindi, Thai, Vietnamese, Indonesian, Malay, Filipino, Georgian, Armenian, Kazakh and Azerbaijani; [languages and system settings](languages.md) lists them. The normal libei/Gamescope path resolves characters locally and sends Unicode, independently of system layouts. Physical uinput and external JIS still require a matching `--target-language` declaration; application coverage varies. Integrated Japanese, Chinese and Korean composition is available; see [languages and system settings](languages.md).
 
+The configuration defaults below apply when no setting has been saved. On a fresh install, `install.sh` saves the [installer’s default answers](installer.md#manual-installation) and starts Full Keyboard. Use `--no-defaults` for manual launch without that setup.
+
 ## Independent profiles
 
 | Profile | Owns | Example |

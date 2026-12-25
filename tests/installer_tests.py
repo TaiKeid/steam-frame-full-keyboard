@@ -2,6 +2,7 @@
 """Exercise the real installer with a host binary and an isolated install root."""
 import os
 import fcntl
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -21,11 +22,15 @@ with tempfile.TemporaryDirectory(prefix="full-keyboard-installer-") as directory
     (package / "share/framekeyboard/update").mkdir()
     shutil.copy2(source / "update/update_helper.py",
                  package / "share/framekeyboard/update/update_helper.py")
-    # Keep --check real. Only version and target architecture are test fixtures.
+    # Keep --check and setup real. Stub the version, platform and VR launch.
     wrapper = package / "bin/framekeyboard"
     wrapper.write_text('''#!/bin/sh
 if [ "$1" = --version ]; then
     echo "framekeyboard $(cat "$(dirname "$0")/version")"
+elif [ "$1" = --data-dir ]; then
+    # The service has the instance lock. Record the normal second launch
+    # without opening VR or enabling an input backend.
+    printf '%s\\n' "$@" > "$HOME/shown"
 else
     exec "$TEST_BINARY" "$@"
 fi
@@ -36,6 +41,24 @@ fi
     commands = root / "commands"
     commands.mkdir()
     (commands / "uname").write_text('#!/bin/sh\necho aarch64\n')
+    # Stand in for the user service manager. Hold the real test lock until
+    # the launcher asks the hidden instance to show, just as on the Frame.
+    (commands / "systemctl").write_text('''#!/usr/bin/env python3
+import fcntl, os, subprocess, sys
+from pathlib import Path
+home = Path.home()
+with (home / "manager").open("a") as log:
+    print(*sys.argv[1:], file=log)
+if sys.argv[1:] == ["--user", "daemon-reload"]:
+    sys.exit(0)
+assert sys.argv[1:] == ["--user", "start", "framekeyboard-autostart.service"]
+with (Path(os.environ["FRAMEKEYBOARD_INSTALL_RUNTIME_DIR"]) / "vr.lock").open("a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    subprocess.Popen(["sh", "-c", 'for i in $(seq 1 100); do test -e "$HOME/shown" && break; sleep .05; done'],
+                     pass_fds=(lock.fileno(),), stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+''')
+    (commands / "busctl").write_text('#!/bin/sh\nexit 1\n')
     real_mv = shutil.which("mv")
     real_cp = shutil.which("cp")
     (commands / "cp").write_text('''#!/bin/sh
@@ -85,6 +108,90 @@ fi
     )
     releases = install_home / ".local/share/framekeyboard/releases"
     current = releases.parent / "current"
+
+    def fresh(name, *args, script=package / "install.sh", streaming=True):
+        home = root / name
+        home.mkdir()
+        private = root / ("runtime-" + name.replace(" ", "-"))
+        private.mkdir(mode=0o700)
+        if streaming:
+            steam = home / ".local/share/Steam/steamrtarm64/libopenvr_api.so"
+            steam.parent.mkdir(parents=True)
+            steam.touch()
+        isolated = dict(env, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+                        XDG_RUNTIME_DIR=str(private), FRAMEKEYBOARD_INSTALL_HOME=str(home),
+                        FRAMEKEYBOARD_INSTALL_RUNTIME_DIR=str(private))
+        result = subprocess.run(["bash", str(script), *args], env=isolated,
+                                capture_output=True, text=True, timeout=35)
+        assert result.returncode == 0, result.stdout + result.stderr
+        if not streaming:
+            assert "Streaming support couldn't be set up" in result.stderr, result.stderr
+        return home, isolated
+
+    lib = package / "lib/framekeyboard"
+    lib.mkdir(parents=True)
+    (lib / "framekeyboard-stream.so").touch()
+    gate = lib / "framekeyboard-stream-gate"
+    gate.write_text("#!/bin/sh\nexit 0\n")
+    gate.chmod(0o755)
+    for streaming in (True, False):
+        home, isolated = fresh(f"defaults {streaming}", streaming=streaming)
+        saved = home / ".config/framekeyboard/config.json"
+        settings = json.loads(saved.read_text())
+        for key in ("replace_native_keyboard", "start_with_steamos", "swipe_typing",
+                    "typing_suggestions", "key_flicks", "curved_keyboard"):
+            assert settings[key] is True, key
+        assert settings["hide_numpad"] is False and settings["shortcuts"] is False
+        assert settings["streaming_support"] is streaming
+        units = home / ".config/systemd/user"
+        service = "framekeyboard-autostart.service"
+        assert (units / "steamvr.service.wants" / service).resolve(strict=True) == units / service
+        assert (units / "steam.service.d/50-framekeyboard-stream.conf").is_file() is streaming
+        assert (home / "manager").read_text().splitlines()[-1] == "--user start " + service
+        assert (home / "shown").read_text().splitlines()[2:] == ["--vr", "--input", "ei", "--start-enabled"]
+        # Keep a user's changes and don't launch a second time on reinstall.
+        settings["key_flicks"] = False
+        saved.write_text(json.dumps(settings))
+        (home / "shown").unlink()
+        calls = (home / "manager").read_bytes()
+        subprocess.run(["bash", str(package / "install.sh")], env=isolated, check=True,
+                       capture_output=True, timeout=10)
+        assert saved.read_text() == json.dumps(settings)
+        assert not (home / "shown").exists() and (home / "manager").read_bytes() == calls
+
+    wizard = root / "framekeyboard-installer.ABC123" / package.name
+    shutil.copytree(package, wizard)
+    for name, args, script in [
+            ("opt-out", ["--no-defaults"], package / "install.sh"),
+            ("older wizard", [], wizard / "install.sh"),
+            ("alternate", ["--no-defaults", str(package)], package / "install.sh"),
+            ("trailing flag", [str(package), "--no-defaults"], package / "install.sh")]:
+        home, isolated = fresh(name, *args, script=script)
+        assert (home / ".local/share/framekeyboard/current/bin/framekeyboard").exists()
+        assert not any((home / item).exists() for item in [".config", "manager", "shown"])
+        # Reinstalling without a config must not opt an existing installation in.
+        subprocess.run(["bash", str(package / "install.sh")], env=isolated, check=True,
+                       capture_output=True, timeout=10)
+        assert not any((home / item).exists() for item in [".config", "manager", "shown"])
+
+    for args in [["--bad-option"], [str(package), str(package)]]:
+        result = subprocess.run(["bash", str(package / "install.sh"), *args], env=env,
+                                capture_output=True, text=True)
+        assert result.returncode and "--no-defaults" in result.stderr and not current.exists()
+
+    # A user who uninstalled but kept settings may use a separate XDG directory.
+    kept = root / "kept"
+    xdg = kept / "settings/framekeyboard/config.json"
+    xdg.parent.mkdir(parents=True)
+    xdg.write_text('{"schema_version":1}')
+    kept_runtime = kept / "runtime"
+    kept_runtime.mkdir(mode=0o700)
+    kept_env = dict(env, HOME=str(kept), XDG_CONFIG_HOME=str(xdg.parent.parent),
+                    FRAMEKEYBOARD_INSTALL_RUNTIME_DIR=str(kept_runtime))
+    del kept_env["FRAMEKEYBOARD_INSTALL_HOME"]
+    subprocess.run(["bash", str(package / "install.sh")], env=kept_env, check=True,
+                   capture_output=True, timeout=10)
+    assert xdg.read_text() == '{"schema_version":1}' and not (kept / "manager").exists()
 
     def install(success, package_override=None, **extra):
         arguments = ["bash", str(package / "install.sh")]

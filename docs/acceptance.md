@@ -115,6 +115,7 @@ Use a separate test profile and a dedicated receiver. Use public recordings or n
 - A crash leaves the stock keyboard usable and does not retain a stale instance lock.
 - Input connection loss, runtime restart, sleep/wake, and reboot fail or recover predictably.
 - Install/update/rollback/uninstall follow the documented steps, with `install.sh` and with the [installer](installer.md), and preserve user profiles.
+- On a fresh profile, compare `bash install.sh` with accepting every preselected answer in the AppImage. Verify one service start and a visible keyboard. Repeat with `--no-defaults` and check that settings, autostart, streaming setup and launch are skipped. Confirm that the wizard can still decline replacement and that a reinstall preserves existing choices.
 - Reinstall the same production version and manually install an older package. Confirm `current` changes only after validation, the replaced marked release is removed, and unmarked/development directories survive. Refuse manual installation while Full Keyboard holds its instance lock. An acknowledged in-app update removes the replaced marked release and its snapshot; a failed start keeps the old release as `current`. Manual rollback reinstalls a package rather than switching a `previous` link.
 - Unsupported runtime interfaces fail without changing Steam files or global input settings.
 

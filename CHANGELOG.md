@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A fresh [manual installation](docs/installer.md#manual-installation) now uses the AppImage defaults and opens Full Keyboard. Run `bash install.sh --no-defaults` to skip setup and launch. Updates and reinstalls preserve your settings.
+
 - Fixed an in-app update handoff that could leave Steam’s keyboard invisible while its grab handle still blocked the laser. When updating from an older build, Steam’s keyboard may stay visible if its state is uncertain. Dismiss it and summon the keyboard again to resume replacement.
 
 ## 0.22.0: Offline dictation with Nano and Whisper, longer drafts and remembered languages

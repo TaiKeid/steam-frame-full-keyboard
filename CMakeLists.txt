@@ -284,7 +284,7 @@ if(FRAMEKEYBOARD_VR)
     add_library(overlay_texture third_party/overlay_texture/vk_texture.cpp)
     target_include_directories(overlay_texture PUBLIC third_party/overlay_texture third_party/openvr)
     target_link_libraries(overlay_texture PUBLIC PkgConfig::VULKAN "${OPENVR_LIBRARY}")
-    add_executable(framekeyboard src/main.cpp src/preview.cpp src/vr.cpp)
+    add_executable(framekeyboard src/main.cpp src/preview.cpp src/vr.cpp src/installer/setup.cpp)
     add_executable(framekeyboard-native-guard src/native_restore_guard.cpp)
     target_include_directories(framekeyboard-native-guard PRIVATE include third_party/openvr)
     target_link_libraries(framekeyboard-native-guard PRIVATE PkgConfig::NATIVE "${OPENVR_LIBRARY}")
@@ -334,7 +334,7 @@ add_custom_command(OUTPUT "${INSTALLER_PICTURE}"
     DEPENDS docs/images/keyboard-graphite.png tools/embed_file.py
     VERBATIM)
 add_executable(framekeyboard-installer src/installer/main.cpp src/installer/installer.cpp
-    src/installer/simulated_backend.cpp src/installer/system_backend.cpp "${INSTALLER_PICTURE}")
+    src/installer/simulated_backend.cpp src/installer/system_backend.cpp src/installer/setup.cpp "${INSTALLER_PICTURE}")
 if(CMAKE_CROSSCOMPILING)
     set_target_properties(framekeyboard-installer PROPERTIES EXCLUDE_FROM_ALL TRUE)
 endif()
@@ -750,7 +750,7 @@ if(BUILD_TESTING)
         # The installer wizard's pages and what Finish saves, through its own
         # controls with a recording backend: nothing is installed or written.
         add_executable(installer-wizard-tests tests/installer_wizard_tests.cpp
-            src/installer/installer.cpp src/installer/system_backend.cpp "${INSTALLER_PICTURE}")
+            src/installer/installer.cpp src/installer/system_backend.cpp src/installer/setup.cpp "${INSTALLER_PICTURE}")
         target_link_libraries(installer-wizard-tests PRIVATE keyboard_core)
         target_compile_options(installer-wizard-tests PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_definitions(installer-wizard-tests PRIVATE

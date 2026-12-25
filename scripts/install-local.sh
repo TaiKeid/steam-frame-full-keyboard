@@ -2,13 +2,30 @@
 # Run this from an extracted ARM64 package on the Frame. User files are preserved.
 set -euo pipefail
 installer_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-if (( $# > 1 )); then
-    echo 'Usage: bash install.sh [extracted-package-directory]' >&2
-    exit 1
-fi
+usage() {
+    echo 'Usage: bash install.sh [--no-defaults] [extracted-package-directory]'
+    echo 'On a fresh install, use the installer defaults and start Full Keyboard.'
+    echo '  --no-defaults  Install only, without setup or launch.'
+}
+defaults=true
+package_dir=''
+for argument in "$@"; do
+    case "$argument" in
+        --no-defaults) defaults=false ;;
+        --help|-h) usage; exit 0 ;;
+        -*) usage >&2; exit 1 ;;
+        *)
+            if [[ -n $package_dir || -z $argument ]]; then
+                usage >&2
+                exit 1
+            fi
+            package_dir=$argument
+            ;;
+    esac
+done
 # The current installer can also install an older package whose bundled installer
 # predates replacement/cleanup support.
-package_dir=$(cd -- "${1:-$installer_dir}" && pwd)
+package_dir=$(cd -- "${package_dir:-$installer_dir}" && pwd)
 helper="$installer_dir/share/framekeyboard/update/update_helper.py"
 if [[ $(uname -m) != aarch64 ]]; then
     echo 'This package targets the ARM64 Steam Frame.' >&2
@@ -51,6 +68,20 @@ fi
 old_release=''
 if [[ -L $install_root/current ]]; then
     old_release=$(readlink -f -- "$install_root/current" || true)
+    defaults=false
+fi
+# Older AppImages run the package script from their private staging directory
+# without --no-defaults. Their wizard still owns setup and launch.
+if [[ ${installer_dir%/*} == */framekeyboard-installer.?????? ]]; then
+    defaults=false
+fi
+if [[ -n ${FRAMEKEYBOARD_INSTALL_HOME:-} ]]; then
+    export HOME="$install_home" XDG_CONFIG_HOME="$install_home/.config"
+fi
+config_home=${XDG_CONFIG_HOME:-}
+[[ $config_home == /* ]] || config_home="$install_home/.config"
+if [[ -e $config_home/framekeyboard/config.json || -L $config_home/framekeyboard/config.json ]]; then
+    defaults=false
 fi
 release=''
 stage=''
@@ -134,4 +165,13 @@ if [[ -n $old_release ]]; then
         echo 'Installed successfully, but the replaced release could not be removed.' >&2
     fi
 fi
-printf 'Installed Full Keyboard %s. No autostart or Steam changes.\n' "$version"
+printf 'Installed Full Keyboard %s.\n' "$version"
+if $defaults; then
+    # The service must be able to acquire vr.lock. Keep the installation
+    # lock in this shell, but never pass it to the new keyboard.
+    exec 8>&-
+    if ! "$installer_dir/bin/framekeyboard" --install-defaults "$version" 9>&-; then
+        echo 'Full Keyboard is installed, but setup did not finish. Open it from the app menu and check Settings.' >&2
+        exit 1
+    fi
+fi

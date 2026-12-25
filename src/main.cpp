@@ -9,6 +9,7 @@
 #include "framekeyboard/stream_support.hpp"
 #include "framekeyboard/updates.hpp"
 #include "framekeyboard/vr_runtime.hpp"
+#include "installer/setup.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -57,6 +58,11 @@ int main(int argc, char** argv) {
     // Anthy would log every conversion to this file: nothing typed is logged.
     unsetenv("ANTHY_HISTORY_FILE");
     try {
+        // Private install.sh operation. Do not combine it with preview or VR options.
+        if (argc == 3 && std::string_view(argv[1]) == "--install-defaults") {
+            fk::installer::install_defaults(argv[2]);
+            return 0;
+        }
         fk::UpdateStartup startup;
         fk::Updates updates(FRAMEKEYBOARD_VERSION, std::vector<std::string>(argv + 1, argv + argc));
         fk::Options options;

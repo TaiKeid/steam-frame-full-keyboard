@@ -25,6 +25,8 @@ inline constexpr const char* streaming_release = "0.18.0";
 inline constexpr const char* curved_release = "0.19.0";
 // The first release with the shortcut bar.
 inline constexpr const char* shortcuts_release = "0.20.0";
+// Older install.sh scripts treat every argument as a package directory.
+inline constexpr const char* manual_defaults_release = "0.22.1";
 
 // Whether a dotted version is at least another.
 inline bool at_least(std::string_view version, std::string_view minimum) {
@@ -70,6 +72,8 @@ void apply_choices(Settings& settings, const Choices& choices);
 // with replacement on. Otherwise it is taken away, also when the version has
 // no page for it, which neither uses nor removes it; its saved choice stays.
 bool streaming_set_up(const Choices& choices);
+// Let the wizard save its own answers when the selected package supports setup.
+std::vector<std::string> install_command(const fs::path& package, std::string_view version);
 
 enum class Task { None, Releases, Install, Uninstall, Finish };
 enum class State { Idle, Running, Done, Failed };

@@ -325,6 +325,14 @@ void picture_geometry(const fk::Profiles& profiles) {
 // either way; one it doesn't have leaves its setting exactly as loaded, true or
 // false, and nothing of Streaming support is set up for Steam then.
 void saved_settings() {
+    require(in::install_command("package", "0.22.0") ==
+                std::vector<std::string>{"bash", "package/install.sh"},
+            "older install scripts only accept an optional package path");
+    for (const auto* version : {"0.22.1", "0.23.0", "1.0.0"}) {
+        require(in::install_command("package", version) ==
+                    std::vector<std::string>{"bash", "package/install.sh", "--no-defaults"},
+                "the AppImage keeps ownership of setup and launch");
+    }
     // 0.20.0 offers every page: each answer is saved, No turning off what a kept
     // configuration had on.
     in::Choices all;
