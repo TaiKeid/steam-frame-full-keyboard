@@ -178,6 +178,30 @@ int main() {
         require(stream_support_status(paths) == StreamSupportStatus{.supported = true, .active = true},
                 "off, though Steam still carries the variable");
 
+        // Installation commits the preference after the gate has prepared
+        // the live link. A failed save must undo both changes without a retry.
+        {
+            const int before = reloads;
+            bool attempted = false;
+            const auto prepare = [&](const std::vector<std::string>&) {
+                fs::remove(paths.runtime / "off");
+                fs::remove(link);
+                fs::create_symlink("framekeyboard-stream.so", link);
+                return true;
+            };
+            const auto fail_save = [&] {
+                attempted = fs::exists(drop_in) && fs::read_symlink(link) == "framekeyboard-stream.so";
+                throw std::runtime_error("cannot save settings");
+            };
+            require(throws([&] {
+                        configure_stream_support(true, paths, reload, prepare, true, fail_save);
+                    }) &&
+                        attempted && !fs::exists(drop_in) && reloads == before + 2 &&
+                        fs::read_symlink(link) == paths.steam_library &&
+                        fs::exists(paths.runtime / "off"),
+                    "a failed setup save restores Steam's startup and runtime");
+        }
+
         // A library that fails its check: the change is taken back.
         run_succeeds = false;
         require(throws([&] { configure_stream_support(true, paths, reload, run); }) &&
@@ -196,6 +220,13 @@ int main() {
         fs::remove(paths.runtime / "off");
         fs::remove(link);
         fs::create_symlink("framekeyboard-stream.so", link);
+        require(throws([&] {
+                    configure_stream_support(true, paths, reload, run, true,
+                                             [] { throw std::runtime_error("cannot save settings"); });
+                }) &&
+                    read(drop_in) == contents && fs::read_symlink(link) == "framekeyboard-stream.so" &&
+                    !fs::exists(paths.runtime / "off"),
+                "a failed save leaves a pre-existing streaming setup in place");
         reload_fails = true;
         require(throws([&] { configure_stream_support(false, paths, reload, run); }) &&
                     read(drop_in) == contents,

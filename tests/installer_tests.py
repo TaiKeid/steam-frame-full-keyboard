@@ -54,6 +54,13 @@ home = Path.home()
 with (home / "manager").open("a") as log:
     print(*sys.argv[1:], file=log)
 if sys.argv[1:] == ["--user", "daemon-reload"]:
+    drop_in = home / ".config/systemd/user/steam.service.d/50-framekeyboard-stream.conf"
+    if os.environ.get("FAIL_STREAM_SAVE") and drop_in.exists():
+        # Block the final config rename even as root, keeping the original
+        # file available for inspection and the service directory writable.
+        config = home / ".config/framekeyboard/config.json"
+        config.rename(home / "saved-before-streaming")
+        config.mkdir()
     sys.exit(0)
 assert sys.argv[1:] == ["--user", "start", "framekeyboard-autostart.service"]
 with (Path(os.environ["FRAMEKEYBOARD_INSTALL_RUNTIME_DIR"]) / "vr.lock").open("a") as lock:
@@ -117,7 +124,7 @@ fi
     releases = install_home / ".local/share/framekeyboard/releases"
     current = releases.parent / "current"
 
-    def fresh(name, *args, script=package / "install.sh", streaming=True):
+    def fresh(name, *args, script=package / "install.sh", streaming=True, fail_save=False):
         home = root / name
         home.mkdir()
         private = root / ("runtime-" + name.replace(" ", "-"))
@@ -128,8 +135,16 @@ fi
             steam.touch()
         isolated = dict(base_env, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                         XDG_RUNTIME_DIR=str(private))
+        if fail_save:
+            isolated["FAIL_STREAM_SAVE"] = "1"
+            units = home / ".config/systemd/user/steam.service.d"
+            units.mkdir(parents=True)
+            (units / "other.conf").write_text("keep")
         result = subprocess.run(["bash", str(script), *args], env=isolated,
                                 capture_output=True, text=True, timeout=35)
+        if fail_save:
+            assert result.returncode == 1 and "setup did not finish" in result.stderr
+            return home, isolated
         assert result.returncode == 0, result.stdout + result.stderr
         if not streaming:
             assert "Streaming support couldn't be set up" in result.stderr, result.stderr
@@ -187,6 +202,15 @@ fi
                        capture_output=True, timeout=10)
         assert saved.read_text() == json.dumps(settings)
         assert not (home / "shown").exists() and (home / "manager").read_bytes() == calls
+
+    failed, _ = fresh("failed save", fail_save=True)
+    drop_ins = failed / ".config/systemd/user/steam.service.d"
+    assert not json.loads((failed / "saved-before-streaming").read_text())["streaming_support"]
+    assert not (drop_ins / "50-framekeyboard-stream.conf").exists(), "unsaved streaming setup survived"
+    assert (drop_ins / "other.conf").read_text() == "keep"
+    # Reload for startup, provisional streaming setup and its rollback.
+    assert (failed / "manager").read_text().splitlines() == ["--user daemon-reload"] * 3
+    assert not (failed / "shown").exists()
 
     wizard = root / "framekeyboard-installer.ABC123" / package.name
     shutil.copytree(package, wizard)

@@ -8,6 +8,8 @@ The installer carries no package. It lists the stable releases from 0.16.0 on, t
 
 Starting with packages newer than 0.22.0, `bash install.sh` uses the wizard’s default answers when there is no current installation or saved configuration. It enables native keyboard replacement, Start with SteamOS, swipe typing, typing suggestions, Pull for Shift, the numpad, Curved keyboard and Streaming support. The shortcut bar stays off. The script starts the service and shows Full Keyboard. It never restarts SteamOS. If streaming setup fails, the script prints a warning and finishes without it.
 
+If saving preferences fails after streaming setup, the installer rolls back the new streaming configuration and reports the save error. The keyboard remains installed. Check free space and write access to your configuration folder, then open Full Keyboard from the app menu and review Settings → Integration.
+
 Use `bash install.sh --no-defaults` to install the files and launchers only. Manual updates, reinstalls and installs with a retained configuration skip setup and launch automatically. Packages through 0.22.0 already behave this way and do not accept the flag.
 
 The AppImage passes `--no-defaults` to packages that support it and applies the user’s answers on Finish. The package script also recognizes older installers’ private staging folders so those wizards can still save their answers.

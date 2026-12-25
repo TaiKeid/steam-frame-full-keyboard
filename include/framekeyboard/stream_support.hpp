@@ -46,10 +46,11 @@ using StreamSupportRun = std::function<bool(const std::vector<std::string>& comm
 // failed change leaves what was there. Outside an installed release (empty
 // `gate`) it changes nothing. Throws UiError. Without `refresh`, as
 // for an ordinary save, a running Steam is touched only when the setting
-// itself changes.
+// itself changes. First installs can supply persist_enabled to commit the
+// preference after setup succeeds, while rollback is still possible.
 void configure_stream_support(bool enabled, const StreamSupportPaths& paths,
                               std::function<void()> reload = {}, StreamSupportRun run = {},
-                              bool refresh = true);
+                              bool refresh = true, std::function<void()> persist_enabled = {});
 
 // A save's warning when streaming support could not follow: its flag went
 // back, and `saved()` is the flag as saved, for App to show what is true.

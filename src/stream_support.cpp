@@ -277,7 +277,8 @@ StreamSupportStatus stream_support_status(const StreamSupportPaths& paths) {
     return status;
 }
 void configure_stream_support(bool enabled, const StreamSupportPaths& paths,
-                              std::function<void()> reload, StreamSupportRun run, bool refresh) {
+                              std::function<void()> reload, StreamSupportRun run, bool refresh,
+                              std::function<void()> persist_enabled) {
     if (!reload) {
         reload = reload_session_manager;
     }
@@ -329,23 +330,32 @@ void configure_stream_support(bool enabled, const StreamSupportPaths& paths,
         if (changed) {
             fs::create_directories(directory, ignored);
             write_atomic(file, contents);
-            try {
-                reload();
-            } catch (...) {
-                restore();
-                throw;
-            }
         }
-        // A Steam that already has the variable can use the library with its
-        // next stream: give it this release's copy, checked, when it was just
-        // turned on, and when the keyboard starts or reloads, perhaps as a new
-        // release. Not on every save: a check that failed mid-stream would
-        // turn the running stream back to Steam's keyboard.
-        if ((changed || refresh) && steam_carries(paths) && !run({paths.gate.string(), "prepare"})) {
+        bool prepared = false;
+        try {
+            if (changed) {
+                reload();
+            }
+            // Refresh a running Steam only on enable or startup. A failed
+            // check during an unrelated save could interrupt a live stream.
+            if ((changed || refresh) && steam_carries(paths)) {
+                if (!run({paths.gate.string(), "prepare"})) {
+                    throw UiError(ui("streaming.library-failed"));
+                }
+                prepared = true;
+            }
+            if (persist_enabled) {
+                persist_enabled();
+            }
+        } catch (...) {
             if (changed) {
                 restore();
             }
-            throw UiError(ui("streaming.library-failed"));
+            // A new setup can also have changed the running client's link.
+            if (prepared && !previous) {
+                point_at_stock(paths);
+            }
+            throw;
         }
         return;
     }

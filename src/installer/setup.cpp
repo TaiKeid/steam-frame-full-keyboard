@@ -208,13 +208,18 @@ void save_choices(const Choices& choices) {
         } catch (const std::exception&) {
         }
     } else {
-        // Its own failure, so the user can go back and answer No.
+        // The saved flag is still off. Keep the drop-in provisional until
+        // the final save succeeds, even if the config directory is now full.
+        bool saving = false;
         try {
-            configure_stream_support(true, setup_stream_paths());
-            settings.streaming_support = true;
-            save_settings(config, settings);
+            configure_stream_support(true, setup_stream_paths(), {}, {}, true, [&] {
+                saving = true;
+                settings.streaming_support = true;
+                save_settings(config, settings);
+            });
         } catch (const std::exception&) {
-            throw UiError(ui("installer.error.streaming"));
+            // Only a streaming setup failure can be retried without streaming.
+            throw UiError(ui(saving ? "installer.error.settings" : "installer.error.streaming"));
         }
     }
 }
