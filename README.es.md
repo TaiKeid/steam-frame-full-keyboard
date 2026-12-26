@@ -72,14 +72,14 @@ El paquete de la versión no necesita herramientas de IA, compilación, `sudo` n
 
 En los paquetes posteriores a 0.22.0, la primera instalación usa las opciones predeterminadas de la AppImage y abre **Full Keyboard**. Así se activan el reemplazo del teclado nativo, el inicio con SteamOS y, si está disponible, la compatibilidad con streaming. Para instalar sin configurar ni abrir la aplicación, usa `bash install.sh --no-defaults`. La versión 0.22.0 y las anteriores ya se instalaban así y no aceptan esa opción.
 
-1. En el **Steam Frame**, abre la [página de versiones de GitHub](https://github.com/TaiKeid/steam-frame-full-keyboard/releases) en un navegador. Descarga `framekeyboard-0.22.0-aarch64.tar.gz` y `SHA256SUMS` de los archivos de la versión en **Descargas**. No descargues para esta instalación el archivo de código fuente que GitHub genera automáticamente.
+1. En el **Steam Frame**, abre la [página de versiones de GitHub](https://github.com/TaiKeid/steam-frame-full-keyboard/releases) en un navegador. Descarga `framekeyboard-0.22.1-aarch64.tar.gz` y `SHA256SUMS` de los archivos de la versión en **Descargas**. No descargues para esta instalación el archivo de código fuente que GitHub genera automáticamente.
 2. Abre un terminal en el entorno de escritorio del Frame y ejecuta:
 
    ```sh
    cd ~/Downloads
    sha256sum -c SHA256SUMS
-   tar -xzf framekeyboard-0.22.0-aarch64.tar.gz
-   cd framekeyboard-0.22.0-aarch64
+   tar -xzf framekeyboard-0.22.1-aarch64.tar.gz
+   cd framekeyboard-0.22.1-aarch64
    bash install.sh
    ```
 

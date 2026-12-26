@@ -72,14 +72,14 @@ Full Keyboard 专为 **设备端体验** 而设计：Frame 仪表板、Steam 自
 
 对于 0.22.0 之后的版本，首次安装会采用与 AppImage 相同的默认设置并打开 **Full Keyboard**。这会启用原生键盘替换、随 SteamOS 启动以及串流支持（若可用）。如果只想安装，跳过设置和启动，请改用 `bash install.sh --no-defaults`。0.22.0 及更早版本默认只安装，不支持此选项。
 
-1. 在 **Steam Frame** 上，用浏览器打开 [GitHub 发布页面](https://github.com/TaiKeid/steam-frame-full-keyboard/releases)。从发布资源中将 `framekeyboard-0.22.0-aarch64.tar.gz` 和 `SHA256SUMS` 下载到 **Downloads**。本次安装请勿下载 GitHub 自动生成的源代码压缩包。
+1. 在 **Steam Frame** 上，用浏览器打开 [GitHub 发布页面](https://github.com/TaiKeid/steam-frame-full-keyboard/releases)。从发布资源中将 `framekeyboard-0.22.1-aarch64.tar.gz` 和 `SHA256SUMS` 下载到 **Downloads**。本次安装请勿下载 GitHub 自动生成的源代码压缩包。
 2. 在 Frame 的桌面环境中打开终端并运行：
 
    ```sh
    cd ~/Downloads
    sha256sum -c SHA256SUMS
-   tar -xzf framekeyboard-0.22.0-aarch64.tar.gz
-   cd framekeyboard-0.22.0-aarch64
+   tar -xzf framekeyboard-0.22.1-aarch64.tar.gz
+   cd framekeyboard-0.22.1-aarch64
    bash install.sh
    ```
 

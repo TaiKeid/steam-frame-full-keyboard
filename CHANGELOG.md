@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.22.1 — Smoother updates and simpler manual installation
 
+- Fixed an [in-app update](docs/updates.md) issue that could leave Steam’s invisible keyboard and grab handle blocking the laser. If both keyboards appear when upgrading from 0.22.0 or earlier, dismiss Steam’s keyboard and summon it again.
 - A fresh [manual installation](docs/installer.md#manual-installation) now uses the AppImage defaults and opens Full Keyboard. Run `bash install.sh --no-defaults` to skip setup and launch. Updates and reinstalls preserve your settings.
-
-- Fixed an in-app update handoff that could leave Steam’s keyboard invisible while its grab handle still blocked the laser. When updating from an older build, Steam’s keyboard may stay visible if its state is uncertain. Dismiss it and summon the keyboard again to resume replacement.
+- Turning off Streaming support now preserves symbolic links to directories containing other Steam service settings.
 
 ## 0.22.0: Offline dictation with Nano and Whisper, longer drafts and remembered languages
 

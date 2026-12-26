@@ -72,14 +72,14 @@ Full Keyboard сделана для **работы на самом устрой�
 
 В пакетах новее 0.22.0 при первой установке применяются настройки AppImage по умолчанию и открывается **Full Keyboard**. Включаются замена встроенной клавиатуры, запуск вместе со SteamOS и поддержка стриминга, если она доступна. Для установки без настройки и запуска используйте `bash install.sh --no-defaults`. В версии 0.22.0 и более ранних установка уже работала так, и этот параметр не поддерживается.
 
-1. На **Steam Frame** откройте в браузере [страницу выпусков на GitHub](https://github.com/TaiKeid/steam-frame-full-keyboard/releases). Скачайте `framekeyboard-0.22.0-aarch64.tar.gz` и `SHA256SUMS` из файлов выпуска в папку **Downloads**. Не скачивайте для этой установки автоматический архив исходного кода GitHub.
+1. На **Steam Frame** откройте в браузере [страницу выпусков на GitHub](https://github.com/TaiKeid/steam-frame-full-keyboard/releases). Скачайте `framekeyboard-0.22.1-aarch64.tar.gz` и `SHA256SUMS` из файлов выпуска в папку **Downloads**. Не скачивайте для этой установки автоматический архив исходного кода GitHub.
 2. Откройте терминал в режиме рабочего стола Frame и выполните:
 
    ```sh
    cd ~/Downloads
    sha256sum -c SHA256SUMS
-   tar -xzf framekeyboard-0.22.0-aarch64.tar.gz
-   cd framekeyboard-0.22.0-aarch64
+   tar -xzf framekeyboard-0.22.1-aarch64.tar.gz
+   cd framekeyboard-0.22.1-aarch64
    bash install.sh
    ```
 

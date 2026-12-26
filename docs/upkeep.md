@@ -105,6 +105,11 @@ After any update above, run these in order and stop at the first failure:
 
 ## Last check
 
+2026-12-26, for 0.22.1
+
+- The upstream check matched the Chinese model release at v1.1.0, whisper.cpp 1.9.6, OpenVR 2.18.4 and both AppImage runtimes. The clean source tree had no built simulator for the optional libhangul check.
+- Kept the tested dependency and data versions from 0.22.0. ExecuTorch 1.7.0, ibus-table-chinese 1.8.17-1, newer Mozc and rime-cantonese data and pypinyin 0.56.0 remain candidates for separate testing.
+
 2026-12-23, for 0.22.0
 
 - The upstream check matched whisper.cpp 1.9.6, OpenVR 2.18.4, the AppImage tools and the Chinese model release at v1.1.0. The simulator's optional libhangul version check needs a packaged image and was skipped in the clean source tree.

@@ -34,6 +34,7 @@ Full Keyboard for Steam Frame is an alternative keyboard for local dashboard app
 - Optional [Remember last language](configuration.md#additional-languages) for the layout and language last chosen on the toolbar. The main keyboard remains the default (0.22.0).
 - [Offline dictation](dictation.md#on-device-recognition) with one download for Cohere Transcribe 2.0 Nano and Whisper small. The active language and Chinese script select the model, including when the headset takes over from a speech server (0.22.0).
 - [Longer dictation drafts](dictation.md#editor) with up to 4,000 typed characters and room for speech up to 5,000 characters. [Self-hosted dictation](dictation.md#entering-the-server-address) accepts a host, IP address or URL (0.22.0).
+- [Update handoff](updates.md) fixes and [manual installation](installer.md#manual-installation) with the wizard defaults or `--no-defaults` (0.22.1).
 
 ## Before each release
 
