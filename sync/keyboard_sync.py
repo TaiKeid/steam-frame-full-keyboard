@@ -14,6 +14,7 @@ import struct
 import subprocess
 import tempfile
 import time
+import uuid
 
 PORT = 48732
 MAX = 768 * 1024
@@ -84,6 +85,21 @@ def markers(values, limit):
     return list(dict.fromkeys(values))
 
 
+def migration_id(tag):
+    return uuid.uuid5(uuid.UUID(hex=tag), "shortcut-profile").hex
+
+
+def run_owner(profile, run_tag):
+    # Only the originating installation has Run markers from before the
+    # migration. Two headsets can each have had a p1 on the same PC.
+    legacy = profile.get("legacy_id")
+    if legacy:
+        original = run_tag(legacy)
+        if migration_id(original) == profile["id"]:
+            return original
+    return run_tag(profile["id"])
+
+
 def profiles(obj, run_tag=None, device=None):
     if obj.get("schema_version") != 1:
         raise ValueError
@@ -94,7 +110,7 @@ def profiles(obj, run_tag=None, device=None):
         references = []
         own = None
         if run_tag and tags:
-            own = run_tag(p["id"])
+            own = run_owner(p, run_tag)
             tags.discard(own)
         for ref in p.get("remote_buttons", []):
             # Allowlist metadata only. No action, path or command is ever
@@ -111,7 +127,7 @@ def profiles(obj, run_tag=None, device=None):
             a = b["action"]
             if a["kind"] == "run":
                 if run_tag:
-                    own = own or run_tag(p["id"])
+                    own = own or run_owner(p, run_tag)
                     tags.add(own)
                     # Older files acquire a persistent ID on the first round
                     # trip. Never derive it from the label or executable.
@@ -136,6 +152,18 @@ def profiles(obj, run_tag=None, device=None):
                           "repeat": {k: repeat[k] for k in ("mode", "count") if k in repeat}}
             buttons.append({"label": b["label"], "action": action})
         profile = {"id": p["id"], "name": p["name"], "buttons": buttons}
+        for field in ("legacy_id", "created_on"):
+            if field in p:
+                profile[field] = p[field]
+        # Give every recipient of the same legacy profile the same GUID,
+        # even if another PC disconnected before returning its upgrade.
+        # Keep pN on the wire until its owner has saved the returned GUID.
+        identity = p["id"]
+        if identity.startswith("p") and identity.isascii() and identity[1:].isdecimal():
+            if run_tag:
+                profile["migration_id"] = migration_id(run_tag(identity))
+            elif "migration_id" in p:
+                profile["migration_id"] = markers([p["migration_id"]], 1)[0]
         if tags:
             profile["remote_runs"] = sorted(tags)
         if references:
@@ -148,8 +176,9 @@ def profiles(obj, run_tag=None, device=None):
     return doc
 
 
-def run_metadata(doc):
-    return ({p["id"]: p["remote_runs"] for p in doc["profiles"] if p.get("remote_runs")},
+def profile_metadata(doc):
+    return ({p["id"]: p["legacy_id"] for p in doc["profiles"] if p.get("legacy_id")},
+            {p["id"]: p["remote_runs"] for p in doc["profiles"] if p.get("remote_runs")},
             {(p["id"], ref["id"], ref["owner"], ref["device"], ref["label"])
              for p in doc["profiles"] for ref in p.get("remote_buttons", [])},
             set(doc.get("removed_runs", [])))
@@ -214,6 +243,10 @@ class Replica:
 
     def checkpoint(self, meta):
         # Publish the new state in memory only after the atomic rename.
+        # A later local save must not erase another link's unacknowledged
+        # first copy, including across a worker restart.
+        if "completed" not in meta and self.meta.get("completed"):
+            meta["completed"] = self.meta["completed"]
         write(self.record, meta)
         directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
         try:
@@ -262,18 +295,35 @@ class Replica:
         if busy or digest(encode(self.local())) == self.meta["hash"]:
             self.checkpoint({k: v for k, v in self.meta.items() if k != "pending"})
 
-    def finish_import(self, incoming, data, receipt, recovered_edit=False):
+    def completed_copy(self, link, source, data):
+        record = self.meta.get("completed", {}).get(link)
+        if record and record["version"][1] == source and record["hash"] == digest(encode(data)):
+            return record["version"]
+        return None
+
+    def retire_copy(self, link):
+        completed = self.meta.get("completed", {})
+        if link in completed:
+            self.checkpoint({**self.meta, "completed": {k: v for k, v in completed.items() if k != link}})
+
+    def finish_import(self, incoming, data, receipt, recovered_edit=False, setup_link=None):
         # A later App save can coalesce with the import. Another edit can
         # also land between the acknowledgment and the worker's file read.
         current = self.local()
         marks = self.cache[0]
         edited = receipt[0] == "edited" or marks != list(map(int, receipt[1:]))
-        # The owner remains authoritative for Run references even when a
-        # newer unrelated preference arrives with an old label/device name.
+        # Publish newly assigned profile GUIDs and owner corrections, even
+        # when an unrelated preference on the peer was the newer edit.
+        meta = {"hash": digest(encode(current)), "version": incoming}
+        if setup_link:
+            # Commit the original offer and its receipt together. The saved
+            # local revision may already be newer than the offered revision.
+            meta["completed"] = {**self.meta.get("completed", {}),
+                                 setup_link: {"hash": digest(encode(data)), "version": incoming}}
         if ((edited or recovered_edit) and current != data or
-                run_metadata(current[1]) != run_metadata(data[1])):
-            incoming = [max(incoming[0] + 1, *marks), self.role]
-        self.checkpoint({"hash": digest(encode(current)), "version": incoming})
+                profile_metadata(current[1]) != profile_metadata(data[1])):
+            meta["version"] = [max(incoming[0] + 1, *marks), self.role]
+        self.checkpoint(meta)
 
     def summary(self):
         return {"version": self.version()}
@@ -295,8 +345,14 @@ class Replica:
         bars = profiles(data[1])
         returned = []
         for profile in bars["profiles"]:
+            # Stage the ordinary upgraded model. The metadata difference
+            # triggers the same return trip as a receiver-generated GUID.
+            if "migration_id" in profile:
+                profile["legacy_id"] = profile["id"]
+                profile["id"] = profile.pop("migration_id")
+                profile.setdefault("created_on", "frame")
             if profile.get("remote_runs"):
-                tag = self.run_tag(profile["id"])
+                tag = run_owner(profile, self.run_tag)
                 if tag in profile["remote_runs"]:
                     returned.append(profile["id"])
                     profile["remote_runs"].remove(tag)
@@ -305,11 +361,15 @@ class Replica:
         # Only a confirmed deletion containing this profile's own marker
         # can remove a Run button. Missing profiles alone are insufficient.
         removed = set(bars.get("removed_runs", []))
-        deleted, local = [], []
+        deleted, local, migrations = [], [], {}
         for p in self.local()[1]["profiles"]:
+            # A pre-PC pN on a PC may be an earlier copy from Steam Frame.
+            # Only the originating installation can identify its own pN.
+            if "migration_id" in p and p.get("created_on", "frame") == self.role:
+                migrations[p["id"]] = p["migration_id"]
             if not p.get("remote_runs"):
                 continue
-            tag = self.run_tag(p["id"])
+            tag = run_owner(p, self.run_tag)
             if tag in removed:
                 deleted.append(p["id"])
             for ref in p.get("remote_buttons", []):
@@ -323,7 +383,8 @@ class Replica:
                 local.append(row)
         write(folder / "shortcuts.json", bars)
         write(folder / "request.json", {"id": serial, "marks": marks, "setup_device": setup_device,
-                                       "returned": returned, "deleted": deleted, "local_runs": local})
+                                       "migrations": migrations, "returned": returned,
+                                       "deleted": deleted, "local_runs": local})
 
 
 def panel_value(data):
@@ -454,6 +515,7 @@ def local_interface(address):
 
 class Links:
     def __init__(self, replica, ui):
+        self.replica = replica
         self.path = replica.root / "peers.json"
         self.ui = ui
         self.pc = replica.role == "pc"
@@ -490,6 +552,7 @@ class Links:
             self.revoked[key] = {"certificate": peer["certificate"],
                                  "receipt": digest(("forget:" + peer["token"]).encode())}
         self.save()
+        self.replica.retire_copy(key)
         self.publish()
 
 
@@ -848,7 +911,7 @@ class Service:
                 self.refused_import = signature
             self.ui.state("invalid")
             return False
-        self.r.finish_import(incoming, data, reply.split()[2:], retry != data)
+        self.r.finish_import(incoming, data, reply.split()[2:], retry != data, setup_link)
         if setup_device:
             # Persist consent before retiring the first-copy decision. An
             # interrupted queue can then resume on this link only.
@@ -1043,6 +1106,9 @@ class Service:
             remote = version(there["version"])
             local = here["version"]
             source = initial
+            if initial == "auto":
+                # A subsequent heartbeat proves the peer retired setup.
+                self.r.retire_copy(self.active)
             if source == "auto" and local != remote:
                 source = self.r.role if local > remote else ("pc" if self.r.role == "frame" else "frame")
             success = True
@@ -1056,13 +1122,24 @@ class Service:
                 if self.r.version() != local:
                     raise ValueError
                 await send(writer, version=revision, **self.r.outgoing(initial))
-                success = (await receive(reader, 24)).get("saved") is True
+                reply = await receive(reader, 24)
+                success = reply.get("saved") is True
                 if success and initial != "auto" and self.r.version() == local:
-                    self.r.version(revision)
+                    # Never stamp a replay as newer than the receiver's
+                    # offline edits. Older peers only return the saved flag.
+                    accepted = version(reply.get("applied", revision))
+                    if accepted[1] != source or accepted > revision:
+                        raise ValueError
+                    self.r.version(accepted)
             elif source != "auto":
                 packet = await receive(reader)
-                success = await self.import_data(packet, local, initial)
-                await send(writer, saved=success)
+                done = (self.r.completed_copy(self.active, source, packet["data"])
+                        if initial != "auto" else None)
+                if done:
+                    await send(writer, saved=True, applied=done)
+                else:
+                    success = await self.import_data(packet, local, initial)
+                    await send(writer, saved=success)
             self.check_route()
             if success:
                 if initial != "auto" and self.r.role == "pc":

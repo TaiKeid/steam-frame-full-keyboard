@@ -33,7 +33,7 @@ class ShortcutEditor {
 
     bool can_add_profile() const { return model_.profiles.size() < shortcut_limits::profiles; }
     // A new, empty bar named `name`, selected. Its ID is new in the model.
-    void add_profile(std::string name);
+    void add_profile(std::string name, bool pc = false);
     // Names are cut to the limit, as a field typed in already keeps them.
     void rename_profile(std::string name);
     // The selected profile goes, with the ties to it and the free profile naming it.

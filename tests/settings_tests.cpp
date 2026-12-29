@@ -8174,6 +8174,38 @@ void carry_buttons() {
     require(!popover() && labels(1).size() == 3,
             "another laser's press elsewhere closes it, nothing carried");
 }
+void shortened_bar_scroll() {
+    TemporaryDirectory directory;
+    Settings settings;
+    settings.shortcuts = true;
+    save_settings(directory.path, settings);
+    ShortcutModel model;
+    model.profiles.push_back({"tools", "Tools", {}});
+    for (int i = 0; i < 38; ++i) {
+        model.profiles.front().buttons.push_back(shortcut_button(std::to_string(i), {{{}, "KeyA"}}));
+    }
+    model.free_profile = "tools";
+    write_shortcuts(directory.path, model);
+    Options options;
+    options.mode = Mode::Render;
+    options.config_dir = directory.path;
+    NullSink sink;
+    App app(options, sink);
+    const auto bar = [&] { return app.view().shortcut_bar.value(); };
+    const double pitch = bar().buttons.at(1).bounds.x - bar().buttons.at(0).bounds.x;
+    drag(app, bar().buttons.at(3).bounds, -50 * pitch, 0);
+    require(bar().more_before && !bar().more_after, "at end of long strip");
+    open_editor(app);
+    for (int i = 0; i < 4; ++i) {
+        drag(app, control(app.view(), "shortcuts-button-3").bounds, 30, 180);
+    }
+    tap_control(app, "shortcuts-save");
+    require(saved_shortcuts(app).profiles.front().buttons.size() == 34, "shortened the strip");
+    const auto first = bar().buttons.at(0).label;
+    drag(app, bar().buttons.at(3).bounds, pitch, 0);
+    require(bar().more_after && first != bar().buttons.at(0).label,
+            "first horizontal drag must move from the new end");
+}
 void hide_empty_profiles() {
     TemporaryDirectory directory;
     Settings settings;
@@ -8686,6 +8718,7 @@ int main() {
         shortcut_editor_settings();
         remote_only_profile();
         hide_empty_profiles();
+        shortened_bar_scroll();
         shortcut_popup_flick();
         long_combinations();
         shortcut_macro_view();

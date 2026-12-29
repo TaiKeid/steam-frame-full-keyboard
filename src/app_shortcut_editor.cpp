@@ -351,6 +351,7 @@ void App::close_shortcut_editor(bool save) {
             }
         }
         shortcuts_ = model;
+        reconcile_bar_scroll();
         auto changes = profile_choice_.model_changed(shortcuts_);
         if (!shown.empty()) {
             const auto picked = profile_choice_.pick(shortcuts_, shown);
@@ -1125,7 +1126,8 @@ void App::editor_action(const ControlAction& command) {
         }
     } else if (value == "new-profile") {
         const auto number = static_cast<long long>(shortcut_editor_->model().profiles.size() + 1);
-        shortcut_editor_->add_profile(tr("shortcuts.editor.profile-name", {{"number", number}}));
+        shortcut_editor_->add_profile(tr("shortcuts.editor.profile-name", {{"number", number}}),
+                                      pc_desktop());
         editor_strip_scroll_ = editor_used_scroll_ = {};
         // The new row in view, then its name to type.
         const auto l = editor_layout(panel_case_bounds(geometry()), bar_geometry(0), shown_theme().depth,

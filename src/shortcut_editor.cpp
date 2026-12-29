@@ -294,12 +294,13 @@ void ShortcutEditor::select_button(std::optional<std::size_t> index) {
     const auto* profile = selected_profile();
     button_ = profile && index && *index < profile->buttons.size() ? index : std::nullopt;
 }
-void ShortcutEditor::add_profile(std::string name) {
+void ShortcutEditor::add_profile(std::string name, bool pc) {
     if (!can_add_profile()) {
         return;
     }
     auto id = new_shortcut_profile_id();
     model_.profiles.push_back({std::move(id), fits_profile_name(name) ? name : std::string(), {}});
+    model_.profiles.back().created_on = pc ? "pc" : "frame";
     profile_ = model_.profiles.size() - 1;
     button_.reset();
 }

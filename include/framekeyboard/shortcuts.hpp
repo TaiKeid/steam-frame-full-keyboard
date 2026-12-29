@@ -101,8 +101,12 @@ struct ShortcutProfile {
     // shortcut runner use only buttons, even when this is the only content.
     std::vector<std::string> remote_runs{};
     std::vector<RemoteRun> remote_buttons{};
+    // The old pN follows its replacement until older paired copies have
+    // caught up. Creation platform is independent of local Run ownership.
+    std::string legacy_id{}, created_on{};
     bool operator==(const ShortcutProfile&) const = default;
 };
+bool sequential_profile_id(const std::string& id);
 // An assigned app (AppIdentity, app_identity.hpp): the name is looked up
 // once when it is assigned.
 struct AppTie {

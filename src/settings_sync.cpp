@@ -45,6 +45,15 @@ bool same_files(const fs::path& config, const std::string& id, bool& setup_devic
     };
     read_ids("returned", changes.returned);
     read_ids("deleted", changes.deleted);
+    auto* migrations = json_object_object_get(msg.get(), "migrations");
+    if (json_object_is_type(migrations, json_type_object)) {
+        json_object_object_foreach(migrations, legacy, guid) {
+            if (!json_object_is_type(guid, json_type_string)) {
+                return false;
+            }
+            changes.migrations.emplace(legacy, json_object_get_string(guid));
+        }
+    }
     // The worker derived these IDs in the original local Run order. Both
     // file stamps are checked below before this correspondence can be used.
     auto* runs = json_object_object_get(msg.get(), "local_runs");
@@ -74,7 +83,19 @@ bool same_files(const fs::path& config, const std::string& id, bool& setup_devic
 ShortcutModel merge_profiles(ShortcutModel incoming, const ShortcutModel& local,
                              const ProfileChanges& changes) {
     using Kind = ShortcutAction::Kind;
-    for (const auto& profile : incoming.profiles) {
+    for (auto& profile : incoming.profiles) {
+        // Older workers sent bare pN IDs. New workers already stage the
+        // stable GUID supplied by the original installation.
+        if (sequential_profile_id(profile.id)) {
+            profile.legacy_id = profile.id;
+            if (profile.created_on.empty()) {
+                profile.created_on = "frame";
+            }
+            auto known = std::find_if(local.profiles.begin(), local.profiles.end(), [&](const auto& p) {
+                return p.legacy_id == profile.legacy_id && p.created_on == profile.created_on;
+            });
+            profile.id = known == local.profiles.end() ? new_shortcut_profile_id() : known->id;
+        }
         for (const auto& b : profile.buttons) {
             if (b.action.kind == Kind::Run || !b.action.command.empty() || !b.action.script.empty()) {
                 throw std::runtime_error("Invalid synced shortcut");
@@ -91,38 +112,52 @@ ShortcutModel merge_profiles(ShortcutModel incoming, const ShortcutModel& local,
     for (const auto& tag : removals) {
         incoming.remember_removal(tag);
     }
+    const auto remap = [&](const std::string& old, const std::string& id) {
+        for (auto& tie : incoming.apps) {
+            if (tie.profile == old) {
+                tie.profile = id;
+            }
+        }
+        if (incoming.free_profile == old) {
+            incoming.free_profile = id;
+        }
+        std::replace(incoming.earlier_picks.begin(), incoming.earlier_picks.end(), old, id);
+    };
     for (const auto& p : local.profiles) {
-        auto it = std::find_if(incoming.profiles.begin(), incoming.profiles.end(),
-                               [&](const auto& other) { return p.id == other.id; });
+        const bool legacy = sequential_profile_id(p.id);
+        const auto migration = changes.migrations.find(p.id);
+        const bool origin = legacy && migration != changes.migrations.end();
+        auto it =
+            std::find_if(incoming.profiles.begin(), incoming.profiles.end(), [&](const auto& other) {
+                // On the original headset a matching number alone cannot
+                // distinguish profiles from two different installations.
+                if (origin) {
+                    return other.id == migration->second;
+                }
+                return p.id == other.id ||
+                       (legacy && other.legacy_id == p.id &&
+                        other.created_on == (p.created_on.empty() ? "frame" : p.created_on));
+            });
         if (it == incoming.profiles.end() && changes.deleted.contains(p.id)) {
             continue;
         }
-        // Older editors independently assigned p1, p2, ... . A returning
-        // local marker disambiguates a shared profile from a namesake.
-        const bool legacy = p.id.size() > 1 && p.id[0] == 'p' &&
-                            p.id.find_first_not_of("0123456789", 1) == std::string::npos;
-        const auto run = [](const auto& b) { return b.action.kind == Kind::Run; };
-        const bool private_bar =
-            !p.buttons.empty() && std::all_of(p.buttons.begin(), p.buttons.end(), run);
-        const bool bound = !local.free(p.id) || local.free_profile == p.id ||
-                           std::find(local.earlier_picks.begin(), local.earlier_picks.end(), p.id) !=
-                               local.earlier_picks.end() ||
-                           std::any_of(p.buttons.begin(), p.buttons.end(), run);
-        if (it != incoming.profiles.end() && legacy && !changes.returned.contains(p.id) &&
-            (private_bar || (bound && p.name != it->name))) {
-            auto kept = p;
-            kept.id = new_shortcut_profile_id();
-            for (auto& tie : incoming.apps) {
-                if (tie.profile == p.id) {
-                    tie.profile = kept.id;
-                }
+        if (it != incoming.profiles.end() && legacy) {
+            // A local-only Run bar from an older development install may
+            // have reused a sequential ID independently. Keep it separate
+            // unless this device's marker came back. Names are editable.
+            const bool private_bar =
+                !p.buttons.empty() && std::all_of(p.buttons.begin(), p.buttons.end(), [](const auto& b) {
+                    return b.action.kind == Kind::Run;
+                });
+            if (!origin && private_bar && !changes.returned.contains(p.id) &&
+                !changes.returned.contains(it->id)) {
+                auto kept = p;
+                kept.id = new_shortcut_profile_id();
+                remap(p.id, kept.id);
+                incoming.profiles.push_back(std::move(kept));
+                continue;
             }
-            if (incoming.free_profile == p.id) {
-                incoming.free_profile = kept.id;
-            }
-            std::replace(incoming.earlier_picks.begin(), incoming.earlier_picks.end(), p.id, kept.id);
-            incoming.profiles.push_back(std::move(kept));
-            continue;
+            remap(p.id, it->id);
         }
         auto edits = changes.local_runs.find(p.id);
         std::size_t ordinal = 0;
@@ -143,7 +178,15 @@ ShortcutModel merge_profiles(ShortcutModel incoming, const ShortcutModel& local,
                 kept.run_id = edit.id;
             }
             if (it == incoming.profiles.end()) {
-                incoming.profiles.push_back({p.id, p.name, {}, p.remote_runs, p.remote_buttons});
+                auto local_bar = p;
+                local_bar.buttons.clear();
+                if (legacy) {
+                    local_bar.legacy_id = p.id;
+                    local_bar.id = origin ? migration->second : new_shortcut_profile_id();
+                    local_bar.created_on = p.created_on.empty() ? "frame" : p.created_on;
+                    remap(p.id, local_bar.id);
+                }
+                incoming.profiles.push_back(std::move(local_bar));
                 it = std::prev(incoming.profiles.end());
             }
             it->buttons.insert(it->buttons.begin() +

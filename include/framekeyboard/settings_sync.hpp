@@ -15,6 +15,7 @@ class App;
 // application associations stay on their original machine.
 struct ProfileChanges {
     std::set<std::string> returned, deleted;
+    std::map<std::string, std::string> migrations;
     struct LocalRun {
         std::string id;
         bool removed{};

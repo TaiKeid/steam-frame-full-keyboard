@@ -44,19 +44,62 @@ void profiles() {
     check(rejected, "received Run button accepted");
     ShortcutEditor first({}, nullptr), second({}, nullptr);
     first.add_profile("One");
-    second.add_profile("Two");
+    second.add_profile("Two", true);
     check(first.saved().profiles.front().id != second.saved().profiles.front().id,
           "independent devices allocated the same profile");
+    check(first.saved().profiles.front().created_on == "frame" &&
+              second.saved().profiles.front().created_on == "pc",
+          "creation platform lost");
     local.profiles.front().id = remote.profiles.front().id = "p1";
     local.free_profile = "p1";
     local.apps.push_back({{AppIdentity::Kind::Program, "dummy"}, "Dummy", "p1"});
     auto split = merge_profiles(remote, local);
-    check(split.profiles.size() == 2 && split.profile("p1")->buttons.size() == 1 &&
-              split.profile("p1")->buttons.front().action == keys && split.free_profile != "p1" &&
+    check(split.profiles.size() == 2 && split.profiles.front().buttons.size() == 1 &&
+              split.profiles.front().buttons.front().action == keys && split.free_profile != "p1" &&
               split.apps.front().profile == split.free_profile &&
               split.profile(split.free_profile)->buttons.front().action == run,
           "legacy profile collision redirected a local button or app");
     check(merge_profiles(remote, split) == split, "same sync must preserve the split");
+    // A shared legacy profile can be renamed on either side before or
+    // after migration. The first GUID, app tie and picks must survive.
+    auto existing = remote;
+    existing.profiles.push_back({"other", "Other", {}});
+    existing.free_profile = "other";
+    existing.earlier_picks = {"p1"};
+    existing.apps = local.apps;
+    remote.profiles.front().name = "Renamed";
+    remote.profiles.push_back(existing.profiles.back());
+    const auto upgraded = merge_profiles(remote, existing);
+    const auto id = upgraded.profiles.at(0).id;
+    check(id.size() == 32 && upgraded.profiles.size() == 2 && upgraded.profiles[0].legacy_id == "p1" &&
+              upgraded.profiles[0].created_on == "frame" && upgraded.apps.front().profile == id &&
+              upgraded.earlier_picks.front() == id,
+          "legacy rename lost profile identity or local assignments");
+    auto restarted = parse_shortcuts(serialize_shortcuts(upgraded));
+    remote.profiles[0].name = "Again";
+    restarted = merge_profiles(remote, restarted);
+    auto next = merge_profiles(restarted, existing);
+    check(next.profiles.size() == 2 && next.profiles[0].id == id && next.apps.front().profile == id &&
+              next.profiles[0].name == "Again" && next.earlier_picks.front() == id,
+          "a second PC must adopt the same GUID and keep its own bindings");
+    // The other headset also calls its mixed profile p1. A copy of the
+    // first headset's profile must not inherit the second one's local Run.
+    ProfileChanges second_headset;
+    const auto second_id = new_shortcut_profile_id();
+    second_headset.migrations["p1"] = second_id;
+    auto mixed = local;
+    mixed.profiles[0].buttons.push_back({"Copy", keys});
+    const auto separate = merge_profiles(upgraded, mixed, second_headset);
+    check(separate.profiles.size() == 3 && separate.profile(id)->buttons.size() == 1 &&
+              separate.profile(second_id) && separate.profile(second_id)->buttons.size() == 1 &&
+              separate.profile(second_id)->buttons[0].action == run &&
+              separate.apps[0].profile == second_id && separate.free_profile == second_id,
+          "unrelated legacy profiles shared an assignment or local Run");
+    second_headset.migrations["p1"] = id;
+    const auto returned = merge_profiles(upgraded, mixed, second_headset);
+    check(returned.profiles.size() == 2 && returned.profile(id)->buttons.size() == 2 &&
+              returned.apps[0].profile == id && returned.free_profile == id,
+          "originating headset failed to recognize its own renamed profile");
     // The same program can be assigned differently on each host.
     const AppIdentity app{AppIdentity::Kind::Desktop, "org.example.Editor"};
     ShortcutModel shared;
@@ -104,6 +147,8 @@ void session(const fs::path& worker, bool from_frame) {
         R"({"schema_version":1,"profiles":[{"id":"test","name":"Example","buttons":[{"label":"Copy","action":{"kind":"keys","chords":[{"modifiers":["ControlLeft"],"key":"KeyC"}]}},{"label":"Local","action":{"kind":"run","script":"private.sh"}}]}],"apps":[]})");
     const auto& source = from_frame ? frame : pc;
     const auto& dest = from_frame ? pc : frame;
+    bars.profiles[0].id = "p1";
+    bars.apps.push_back({{AppIdentity::Kind::Desktop, "org.example.Owner"}, "Owner", "p1"});
     bars.profiles.push_back({"run-only", "Tools", {bars.profiles.front().buttons.back()}});
     const auto sample = bars.profiles.front().buttons.back();
     bars.profiles.push_back({"edits", "Edit", {sample, sample, sample}});
@@ -366,6 +411,19 @@ void session(const fs::path& worker, bool from_frame) {
               loaded.model.profiles[0].buttons.size() == 1 &&
               loaded.model.profiles[0].buttons[0].action.kind == ShortcutAction::Kind::Keys,
           "unsafe shortcut copy");
+    const auto shared_id = loaded.model.profiles[0].id;
+    check(shared_id.size() == 32 && loaded.model.profiles[0].legacy_id == "p1" &&
+              loaded.model.apps.empty(),
+          "legacy migration leaked local app assignment");
+    ShortcutStore original(shortcuts_path(source.config_dir));
+    wait(
+        [&] {
+            const auto source_copy = original.load().model;
+            const auto* first = source_copy.profile(shared_id);
+            return first && first->buttons.size() == 2 && first->remote_buttons.empty() &&
+                   source_copy.apps.size() == 1 && source_copy.apps.front().profile == shared_id;
+        },
+        "first copy did not return the profile GUID to the source");
     const auto& empty = loaded.model.profiles[1];
     check(empty.id == "run-only" && empty.name == "Tools" && empty.buttons.empty() &&
               empty.remote_runs.size() == 1,
@@ -409,7 +467,6 @@ void session(const fs::path& worker, bool from_frame) {
     edit.select_profile(1);
     edit.delete_profile();
     check(!store.save(edit.saved()), "save explicit deletion");
-    ShortcutStore original(shortcuts_path(source.config_dir));
     wait(
         [&] {
             auto after = original.load().model;
@@ -417,8 +474,8 @@ void session(const fs::path& worker, bool from_frame) {
             return p && p->buttons.size() == 2 && p->buttons[0].label == sample.label &&
                    p->buttons[0].action == sample.action && p->buttons[1].action == sample.action &&
                    !p->buttons[0].run_id.empty() && p->buttons[0].run_id != p->buttons[1].run_id &&
-                   !after.profile("run-only") && after.profile("test") &&
-                   after.profile("test")->buttons.size() == 2;
+                   !after.profile("run-only") && after.profile(shared_id) &&
+                   after.profile(shared_id)->buttons.size() == 2;
         },
         "confirmed deletion should reach the owner and leave other Run buttons alone");
     check(owner.view().shortcut_bar.value().menu.value().rows.size() == 3,

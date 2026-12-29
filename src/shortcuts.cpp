@@ -23,6 +23,10 @@ std::string new_shortcut_profile_id() {
     std::erase(id, '-'); // Fit the existing 32-byte profile ID limit.
     return id;
 }
+bool sequential_profile_id(const std::string& id) {
+    return id.size() > 1 && id.front() == 'p' &&
+           id.find_first_not_of("0123456789", 1) == std::string::npos;
+}
 namespace {
 using Json = std::unique_ptr<json_object, decltype(&json_object_put)>;
 
@@ -560,6 +564,12 @@ std::optional<std::string> validate_shortcuts(const ShortcutModel& model) {
         if (!ids.insert(profile.id).second) {
             return bar_place(i) + ": the ID is used by another profile";
         }
+        if ((!profile.legacy_id.empty() &&
+             (!profile_id(profile.legacy_id) || !sequential_profile_id(profile.legacy_id))) ||
+            (!profile.created_on.empty() && profile.created_on != "frame" &&
+             profile.created_on != "pc")) {
+            return bar_place(i) + ": invalid profile origin";
+        }
         std::size_t characters = 0;
         if (!clean_text(profile.name, 0, characters)) {
             return bar_place(i) + ": the name is not valid UTF-8 or has control characters";
@@ -683,6 +693,12 @@ std::string serialize_shortcuts(const ShortcutModel& model) {
         auto* object = json_object_new_object();
         json_object_object_add(object, "id", new_string(profile.id));
         json_object_object_add(object, "name", new_string(profile.name));
+        if (!profile.legacy_id.empty()) {
+            json_object_object_add(object, "legacy_id", new_string(profile.legacy_id));
+        }
+        if (!profile.created_on.empty()) {
+            json_object_object_add(object, "created_on", new_string(profile.created_on));
+        }
         add_markers(object, "remote_runs", profile.remote_runs);
         if (!profile.remote_buttons.empty()) {
             auto* remote = json_object_new_array();
@@ -770,6 +786,12 @@ ShortcutModel parse_shortcuts(const std::string& json) {
         ShortcutProfile profile;
         profile.id = string_member(object, "id", where);
         profile.name = string_member(object, "name", where);
+        if (auto* legacy = member(object, "legacy_id", json_type_string, where, true)) {
+            profile.legacy_id = string_of(legacy);
+        }
+        if (auto* created = member(object, "created_on", json_type_string, where, true)) {
+            profile.created_on = string_of(created);
+        }
         profile.remote_runs = read_markers(object, "remote_runs", 64);
         if (auto* remote = member(object, "remote_buttons", json_type_array, where, true)) {
             if (json_object_array_length(remote) > limits::buttons) {
@@ -897,7 +919,8 @@ bool has_unknown_members(const std::string& json) {
         return root != nullptr;
     }
     for (auto* profile : items(root, "profiles")) {
-        if (unknown(profile, {"id", "name", "buttons", "remote_runs", "remote_buttons"})) {
+        if (unknown(profile, {"id", "name", "buttons", "remote_runs", "remote_buttons", "created_on",
+                              "legacy_id"})) {
             return true;
         }
         for (auto* reference : items(profile, "remote_buttons")) {

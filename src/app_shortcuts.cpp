@@ -89,7 +89,25 @@ void App::load_shortcuts(bool reloading) {
     bar_press_.reset();
     bar_menu_ = false;
 }
+void App::reconcile_bar_scroll() {
+    // Only revisit stored positions when the model changes. A shorter bar
+    // must not retain invisible space at the end of the drag or stick range.
+    for (auto it = bar_scroll_.begin(); it != bar_scroll_.end();) {
+        const auto* bar = shortcuts_.profile(it->first);
+        if (!bar) {
+            it = bar_scroll_.erase(it);
+            continue;
+        }
+        auto& scroll = it->second;
+        const double limit = bar_geometry(bar->buttons.size()).scroll_limit;
+        scroll.shown = std::clamp(scroll.shown, 0., limit);
+        scroll.target = std::clamp(scroll.target, 0., limit);
+        scroll.remainder = 0;
+        ++it;
+    }
+}
 void App::configure_bar() {
+    reconcile_bar_scroll();
     profile_choice_.configure(shortcuts_, shortcuts_enabled(), settings_.shortcuts_switch,
                               settings_.hide_empty_profiles);
     if (!bar_shown()) {
@@ -328,7 +346,10 @@ bool App::bar_down(unsigned pointer, const std::string& target, double x, double
             return false;
         }
         const auto scrolled = bar_scroll_.find(bar->id);
-        const double scroll = scrolled == bar_scroll_.end() ? 0 : scrolled->second.target;
+        const double scroll =
+            scrolled == bar_scroll_.end()
+                ? 0
+                : std::clamp(scrolled->second.shown, 0., bar_geometry(bar->buttons.size()).scroll_limit);
         const auto& button = bar->buttons[*index];
         const bool enabled = shortcut_button_enabled(button);
         const bool while_held = enabled && button.action.kind == ShortcutAction::Kind::Macro &&

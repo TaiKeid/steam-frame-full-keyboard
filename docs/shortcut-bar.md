@@ -128,7 +128,7 @@ In **Manage**, a headset or monitor marks a Run button from another device. Sele
 - The recorder offers no F13 to F24: on the headset most of them are system keys, such as System Settings and microphone mute. A hand-written file can still use them.
 - There is no list of installed apps or Steam games to start; Run starts a script or a command.
 - No icons on buttons, no keys held down by a button, no macro steps that type text, and no endless repeat.
-- Profiles can't be imported or shared, other than by copying `shortcuts.json`.
+- [Device sync](pc-linux.md#sync-with-steam-frame) shares profiles with a paired PC. Older Steam Frame profile IDs such as `p1` are upgraded to a shared GUID during sync. Renaming the profile preserves the app assignments and remembered choices on each device.
 
 The file's format, limits and backups are in [configuration](configuration.md#shortcut-bar).
 

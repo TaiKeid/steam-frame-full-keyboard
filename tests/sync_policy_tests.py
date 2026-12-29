@@ -94,6 +94,51 @@ class TestPolicy(unittest.TestCase):
             deleted = sync.read(replica.root / "incoming/request.json", {})["deleted"]
             self.assertEqual(deleted, ["one"] if replica is frame else [])
 
+    def test_legacy_profile_guid_survives_an_interrupted_first_return(self):
+        root = self.replica.config.parent
+        frame = sync.Replica(root / "hmd", root / "models", "frame")
+        second = sync.Replica(root / "second", root / "models", "pc")
+        other = sync.Replica(root / "other", root / "models", "frame")
+        bars = {"schema_version": 1, "profiles": [
+            {"id": "p1", "name": "First", "buttons": []},
+            {"id": "p2", "name": "Second", "buttons": []},
+            {"id": "personal", "name": "Custom", "buttons": []}]}
+        sync.write(frame.files[1], bars)
+        sync.write(other.files[1], bars)
+
+        def receive(source, pc):
+            config, portable = source.local()
+            self.assertEqual(sync.profiles(portable), portable)
+            pc.stage([config, portable], pc.stamps(), "1")
+            staged = sync.read(pc.root / "incoming/shortcuts.json", {})
+            self.assertNotEqual(sync.profile_metadata(staged), sync.profile_metadata(portable))
+            self.assertNotIn("migration_id", staged["profiles"][0])
+            self.assertEqual(staged["profiles"][0]["legacy_id"], "p1")
+            self.assertEqual(staged["profiles"][0]["created_on"], "frame")
+            ids = [p["id"] for p in staged["profiles"]]
+            self.assertEqual(ids[2], "personal")
+            self.assertNotEqual(ids[0], ids[1])
+            return ids
+
+        first = receive(frame, self.replica)
+        # No reply from the first PC. Restart and rename before switching PCs.
+        bars["profiles"][0]["name"] = "Renamed"
+        sync.write(frame.files[1], bars)
+        frame = sync.Replica(frame.config, frame.models, "frame")
+        self.assertEqual(receive(frame, second), first)
+        other_id = receive(other, second)[0]
+        self.assertNotEqual(other_id, first[0])
+        other.stage(frame.local(), other.stamps(), "2")
+        request = sync.read(other.root / "incoming/request.json", {})
+        self.assertEqual(request["migrations"]["p1"], other_id)
+        # The same host can own Run buttons on both bars independently.
+        for r in (other, second):
+            tags = [sync.run_owner({"legacy_id": "p1", "id": identity}, r.run_tag)
+                    for identity in (first[0], other_id)]
+            self.assertNotEqual(*tags)
+        self.assertEqual(sync.run_owner({"legacy_id": "p1", "id": other_id}, other.run_tag),
+                         other.run_tag("p1"))
+
     def test_owner_corrects_stale_run_description_once(self):
         owner = self.replica
         peer = sync.Replica(owner.config.parent / "other", owner.models, "frame")
@@ -214,6 +259,55 @@ class TestPolicy(unittest.TestCase):
             self.assertEqual(r.retry_data(incoming, revision, "other"), incoming)
             changed = [config, bars]
             self.assertEqual(r.retry_data(changed, revision, "first"), changed)
+
+    def test_lost_network_ack_does_not_repeat_setup_or_advance_source(self):
+        root = self.replica.config.parent
+        pc = self.replica
+        frame = sync.Replica(root / "frame", root / "speech", "frame")
+        original = pc.local()
+        offered = [pc.version()[0] + 1, "pc"]
+        # Both documents were saved but the sender never got its reply.
+        frame.finish_import(offered, original, ["clean", *frame.stamps()], setup_link="pair")
+        sync.write(frame.files[0], {**original[0], "hide_numpad": True})
+        sync.write(frame.files[1], {**original[1], "profiles": [
+            {"id": "mine", "name": "Offline", "buttons": []}]})
+        newer = frame.version()
+        frame = sync.Replica(frame.config, frame.models, "frame")
+        self.assertGreater(newer, offered)
+        self.assertIsNone(frame.completed_copy("other", "pc", original))
+        self.assertIsNone(frame.completed_copy("pair", "frame", original))
+        self.assertIsNone(frame.completed_copy("pair", "pc", frame.local()))
+
+        async def reconnect():
+            source, receiver = sync.Service(pc, Events()), sync.Service(frame, Events())
+            for svc in (source, receiver):
+                svc.headset = svc.active = svc.host = "pair"
+                svc.links.saved = {"pair": {"name": "test", "initial": "pc"}}
+            to_pc, to_frame = asyncio.Queue(), asyncio.Queue()
+            async def deliver(queue, **packet):
+                await queue.put(packet)
+            with patch.object(sync, "stream_host", return_value="pair"), patch.object(sync, "send", deliver):
+                tasks = [asyncio.create_task(source.exchange(to_pc, to_frame, "pc")),
+                         asyncio.create_task(receiver.exchange(to_frame, to_pc, "pc"))]
+                try:
+                    for _ in range(50):
+                        await asyncio.sleep(0)
+                        if source.links.saved["pair"]["initial"] == "auto":
+                            break
+                    self.assertEqual(source.links.saved["pair"]["initial"], "auto")
+                    self.assertEqual(receiver.serial, 0, "already saved documents were restaged")
+                finally:
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+
+        asyncio.run(reconnect())
+        self.assertEqual(pc.version(), offered)
+        self.assertEqual(frame.version(), newer)
+        self.assertTrue(frame.local()[0]["hide_numpad"])
+        self.assertEqual(frame.local()[1]["profiles"][0]["id"], "mine")
+        frame.retire_copy("pair")
+        self.assertIsNone(frame.completed_copy("pair", "pc", original))
 
     def test_speech_is_local_except_for_explicit_setup(self):
         for role in ("pc", "frame"):

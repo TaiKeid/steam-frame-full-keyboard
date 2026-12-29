@@ -2351,6 +2351,7 @@ class App {
     // invalid keeps the bars already loaded and reports it.
     void load_shortcuts(bool reloading = false);
     void configure_bar();
+    void reconcile_bar_scroll();
     // Saves the model on the preference worker.
     void save_shortcuts();
     // A finished save's result: a failure's status, or, for one that worked,
