@@ -163,6 +163,11 @@ class VrLifecycle {
         double now{};
     };
     void begin_frame(const Frame& frame);
+    // A handoff owns presentation only. It cannot acknowledge a Steam request.
+    void set_stream_away(bool away);
+    void accept_transfer();
+    void cancel_transfer();
+    bool transferred() const { return transferred_; }
     void dashboard_visibility(bool visible);
     void hide();
     void dismiss();
@@ -218,13 +223,16 @@ class VrLifecycle {
     TrackingReadiness tracking_;
     NativeReplacement::State native_;
     bool requested() const {
-        return hosted_ ? shell_visible_ : update_revealed_ || presentation_.show();
+        return hosted_ ? shell_visible_
+                       : !transfer_hidden_ && (transferred_ || update_revealed_ || presentation_.show());
     }
     bool interactive() const {
-        return hosted_ ? shell_visible_ : update_revealed_ || presentation_.interactive();
+        return hosted_ ? shell_visible_
+                       : transferred_ || update_revealed_ || presentation_.interactive();
     }
     std::uint64_t last_request_{};
     bool visible_{}, show_pending_{};
+    bool transferred_{}, away_{}, transfer_hidden_{};
     // A user-started update must show even without an adoptable native request.
     // Keep it up until a presented panel acquires a field, X or native fallback.
     // field_needed() gates typing separately while the panel's controls remain usable.

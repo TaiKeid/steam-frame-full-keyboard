@@ -595,6 +595,27 @@ void writer_tests() {
     require(fine.take_result() == fk::PlacementWriter::Result::Worked,
             "a save that worked is reported too (R308)");
 }
+void panel_transfer_tests() {
+    const fk::Transform source{{{0, 0, 1, 12}, {0, 1, 0, 4}, {-1, 0, 0, 16}}};
+    const fk::Transform destination{{{1, 0, 0, -7}, {0, 1, 0, 0}, {0, 0, 1, -3}}};
+    const fk::Transform offset{{{1, 0, 0, .1}, {0, 1, 0, -.3}, {0, 0, 1, .25}}};
+    fk::SavedPlacement saved{fk::compose(source, offset), 1.15, 77, source};
+    saved.curvature = .13;
+    auto transfer = fk::panel_snapshot(true, saved, {});
+    auto decoded = fk::PanelSnapshot::decode(transfer.encode());
+    require(decoded && decoded->encode() == transfer.encode() && decoded->dashboard && decoded->offset,
+            "portable snapshot");
+    auto moved = fk::compose(destination, *decoded->offset);
+    near(moved[0][3], -6.9, "tracking spaces must stay local");
+    near(moved[1][3], -.3, "dashboard-relative height");
+    near(moved[2][3], -2.75, "dashboard-relative depth");
+    saved.dashboard.reset();
+    require(!fk::panel_snapshot(false, saved, {}).offset, "no world coordinates without a reference");
+    for (const auto* bad : {"1 5 0", "0 1 -.1", "1 nan 0", "1 1 0 d 1 0 0 0 0 1 0 0 0 0 -1 0",
+                            "1 1 0 h 1 0 0 8 0 1 0 0 0 0 1 0", "2", "0 1 0 extra"}) {
+        require(!fk::PanelSnapshot::decode(bad), "invalid sync placement");
+    }
+}
 void persistence_tests() {
     TemporaryDirectory temp;
     const auto path = temp.path / "placement.json";
@@ -1727,6 +1748,7 @@ int main() {
         stick_depth_tests();
         grip_tests();
         trigger_release_tests();
+        panel_transfer_tests();
         persistence_tests();
         settle_tests();
         writer_tests();

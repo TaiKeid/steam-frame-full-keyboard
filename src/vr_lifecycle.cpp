@@ -6,8 +6,50 @@ VrLifecycle::VrLifecycle(bool background_start, VrLifecycleEffects effects)
     : effects_(std::move(effects)), presentation_(background_start) {
 }
 
+void VrLifecycle::set_stream_away(bool away) {
+    if (hosted_ || away_ == away) {
+        return;
+    }
+    away_ = away;
+    if (away) {
+        // This is a one-time handoff, not a suspension of the local bridge.
+        // Gamescope can still request a keyboard while the PC is streaming.
+        // End only our own request. Never dismiss a competing Steam keyboard.
+        if (visible_ && native_.active) {
+            dismiss();
+        } else {
+            hide();
+            presentation_.dismiss();
+        }
+        update_revealed_ = transferred_ = keep_armed_ = false;
+        transfer_hidden_ = true;
+    }
+}
+void VrLifecycle::accept_transfer() {
+    if (!hosted_ && !away_ && !native_.open && !native_.steam) {
+        transfer_hidden_ = false;
+        transferred_ = true;
+        show_pending_ = true;
+        tracking_.request_sample();
+    }
+}
+void VrLifecycle::cancel_transfer() {
+    if (transferred_) {
+        transferred_ = false;
+        keep_armed_ = false;
+        presentation_.hold(false);
+        presentation_.dismiss();
+        hide();
+    }
+}
 void VrLifecycle::begin_frame(const Frame& frame) {
     const auto& native = frame.native;
+    if (frame.relaunch || frame.reveal || (native.available && native.open)) {
+        transfer_hidden_ = false;
+    }
+    if (native.open || native.steam || frame.watchdog_stalled || frame.relaunch) {
+        transferred_ = false;
+    }
     // A helper lost during a request is a fallback too: its cleanup reopens
     // Steam's keyboard for that field, which no state reports until a helper
     // runs again. Both holds wait until one reports that keyboard closed, or
@@ -102,6 +144,7 @@ void VrLifecycle::dashboard_visibility(bool visible) {
     }
 }
 void VrLifecycle::dismiss() {
+    transferred_ = false;
     update_revealed_ = false;
     presentation_.hold(false); // X discarded dictation; never reshown this frame.
     keep_armed_ = false;
@@ -113,6 +156,7 @@ void VrLifecycle::dismiss() {
     show_pending_ = false;
 }
 void VrLifecycle::fallback() {
+    transferred_ = false;
     update_revealed_ = false;
     presentation_.hold(false);
     keep_armed_ = false;

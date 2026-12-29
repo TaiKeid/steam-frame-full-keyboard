@@ -163,7 +163,18 @@ class Replica:
         write(folder / "request.json", {"id": serial, "marks": marks})
 
 
+def panel_value(data):
+    # The renderer also validates the width, rigid basis and offset limits.
+    if (not isinstance(data, str) or len(data) > 512 or not data or data[0] not in "01"
+            or any(c not in "0123456789.dh- " for c in data)):
+        raise ValueError
+    return data
+
+
 async def receive(reader, timeout=15):
+    if isinstance(reader, asyncio.Queue):
+        return await asyncio.wait_for(reader.get(), timeout)
+
     async def packet():
         n, = struct.unpack("!I", await reader.readexactly(4))
         if not 1 <= n <= MAX:
@@ -175,11 +186,15 @@ async def receive(reader, timeout=15):
     return await asyncio.wait_for(packet(), timeout)
 
 
-async def send(writer, **packet):
+def write_packet(writer, **packet):
     data = encode(packet)
     if len(data) > MAX:
         raise ValueError
     writer.write(struct.pack("!I", len(data)) + data)
+
+
+async def send(writer, **packet):
+    write_packet(writer, **packet)
     await asyncio.wait_for(writer.drain(), 8)
 
 
@@ -337,7 +352,7 @@ class Control:
 
     async def listen(self):
         while True:
-            msg = await self.loop.sock_recv(self.sock, 128)
+            msg = await self.loop.sock_recv(self.sock, 768)
             if not msg:
                 return
             self.command(msg.decode())
@@ -370,10 +385,36 @@ class Service:
         self.serial = 0
         self.status = "idle"
         self.last_address = None
+        self.local_panel = self.remote_panel = "0"
+        self.panel_writer = self.returning = None
         self.links.publish()
 
     def command(self, message):
+        if message.startswith("choose ") and self.r.role == "pc":
+            _, key, direction = message.split()
+            peer = self.links.saved.get(key)
+            if peer and peer["initial"] == "ask" and direction in ("pc", "frame"):
+                peer["initial"] = direction
+                self.links.save()
+                self.status = "idle"
+                # A live panel session picks this up on its next heartbeat.
+                # Never interrupt the keyboard just to change copy direction.
+                if self.active != key:
+                    self.changed.set()
+                else:
+                    self.ui.state("copying")
+            return
+        if message.startswith("panel "):
+            _, generation, value = message.split(" ", 2)
+            if self.generation == generation and self.headset:
+                self.local_panel = panel_value(value)
+                writer = self.panel_writer
+                if writer and not writer.is_closing() and writer.transport.get_write_buffer_size() < MAX:
+                    write_packet(writer, panel=self.local_panel)
+            return
         if message.startswith("route "):
+            self.local_panel = "0"
+            self.panel_writer = None
             _, self.generation, device = message.split()
             self.headset = None if device == "-" else hex_id(device)
             if self.session:
@@ -552,14 +593,12 @@ class Service:
         self.last_address = address
         self.status = "idle"
 
-    async def direction(self, key):
-        self.active = key
-        self.ui.state("direction")
-        choice = await self.ui.wait({"pc", "frame"}, None)
-        self.links.saved[key]["initial"] = choice
-        self.links.save()
-        self.active = None
-        self.status = "idle"
+    def pending_copy(self):
+        # A pending choice for a different PC/Frame must not block the
+        # matched headset. Leave its choice available when disconnected.
+        live = next((k for k, p in self.links.saved.items() if self.matches(p)), None)
+        return next((k for k, p in self.links.saved.items()
+                     if p["initial"] == "ask" and (not live or k == live)), None)
 
     def check_route(self):
         if not self.headset or self.active not in self.links.saved:
@@ -604,7 +643,87 @@ class Service:
         peer["models"] = available
         self.links.save()
 
+    def transfer(self, state):
+        self.ui.state(f"transfer {self.generation} {state}")
+
+    async def finish_transfer(self, key, host, generation):
+        # The PC can exit just before VR Link releases its socket. Never
+        # interpret a sync toggle, unpair or transient TLS loss as a return.
+        for _ in range(25):
+            if key not in self.links.saved or generation != self.generation:
+                break
+            current = stream_host()
+            if not current:
+                self.transfer(self.remote_panel)
+                self.returning = None
+                return
+            if current != host:
+                break
+            await asyncio.sleep(.2)
+        self.transfer("end")
+        self.returning = None
+
+    async def frame_exchange(self, reader, writer, choice):
+        # A reconnect to the same stream resumes the PC's last state instead
+        # of replaying the original visibility decision.
+        resume = self.returning and self.returning[:2] == (self.active, self.host)
+        opening = self.remote_panel if resume else self.local_panel
+        await send(writer, opening=opening)
+        if (await receive(reader, 5)).get("take") is not True:
+            raise ValueError
+        self.check_route()
+        if self.returning:
+            self.returning[2].cancel()
+            self.returning = None
+        self.remote_panel = opening
+        self.transfer("away")
+        queue = asyncio.Queue(8)
+
+        async def read_updates():
+            # Consume state changes immediately, including while a settings
+            # writer is busy or the normal two-second poll is sleeping.
+            while True:
+                packet = await receive(reader, 40)
+                if "panel" in packet:
+                    self.remote_panel = panel_value(packet["panel"])
+                else:
+                    if queue.full():
+                        raise ValueError
+                    queue.put_nowait(packet)
+
+        tasks = [asyncio.create_task(read_updates()),
+                 asyncio.create_task(self.exchange(queue, writer, choice))]
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            end = asyncio.create_task(self.finish_transfer(self.active, self.host, self.generation))
+            self.returning = self.active, self.host, end
+
     async def exchange(self, reader, writer, initial):
+        # Pairing grants presentation. Settings, profiles, revision numbers
+        # and model inventory all wait for an explicit first-copy decision.
+        if initial == "ask":
+            pc = self.r.role == "pc"
+            self.ui.state(("direction " if pc else "linked ") + self.active)
+            while initial == "ask":
+                self.check_route()
+                if pc:
+                    initial = self.links.saved[self.active]["initial"]
+                    await send(writer, decision=initial)
+                    if (await receive(reader, 10)).get("confirmed") != initial:
+                        raise ValueError
+                    if initial == "ask":
+                        await asyncio.sleep(1)
+                else:
+                    initial = (await receive(reader, 10))["decision"]
+                    if initial not in ("ask", "pc", "frame"):
+                        raise ValueError
+                    await send(writer, confirmed=initial)
         while True:
             self.check_route()
             here = self.r.summary()
@@ -676,11 +795,17 @@ class Service:
                 return
             self.session = asyncio.current_task()
             self.active = key
-            await send(writer, device=self.headset, host=self.host)
-            choice = (await receive(reader))["direction"]
-            if choice not in ("pc", "frame", "auto"):
+            await send(writer, device=self.headset, host=self.host, panels=True, pending_copy=True)
+            selection = await receive(reader)
+            choice = selection["direction"]
+            if choice not in ("pc", "frame", "auto", "ask"):
                 return
-            await self.exchange(reader, writer, choice)
+            if choice == "ask" and selection.get("panels") is not True:
+                return
+            if selection.get("panels") is True:
+                await self.frame_exchange(reader, writer, choice)
+            else:
+                await self.exchange(reader, writer, choice)
         except NETWORK_ERRORS:
             pass
         finally:
@@ -776,14 +901,31 @@ class Service:
             self.links.save()
         self.active = key
         self.last_address = address
-        await send(writer, direction=peer["initial"])
-        await self.exchange(reader, writer, peer["initial"])
+        panels = reply.get("panels") is True
+        # Use the same immutable decision for negotiation and exchange,
+        # even if a click arrives while the handshake is in flight.
+        initial = peer["initial"]
+        if initial == "ask" and not (panels and reply.get("pending_copy") is True):
+            return
+        await send(writer, direction=initial, panels=panels)
+        if panels:
+            opening = panel_value((await receive(reader, 6))["opening"])
+            self.check_route()
+            await send(writer, take=True)
+            self.panel_writer = writer
+            self.transfer(opening)
+        try:
+            await self.exchange(reader, writer, initial)
+        finally:
+            if panels:
+                self.panel_writer = None
+                self.transfer("end")
 
     async def scan(self):
         candidates = {}
         if self.pairing:
             self.ui.state("discover")
-        elif self.headset and self.links.saved:
+        elif self.headset and self.links.saved and not self.pending_copy():
             self.ui.state("looking")
         for address in await self.addresses():
             writer = None
@@ -814,20 +956,21 @@ class Service:
 
     async def pc(self):
         # Idle unpaired PCs never discover or request a code. One task owns
-        # the PC link at a time, including its first-copy decision.
+        # the PC link at a time. Copy decisions are independent UI events.
         while True:
             self.changed.clear()
             while not self.ui.inbox.empty():
                 self.ui.inbox.get_nowait()
-            ask = next((k for k, p in self.links.saved.items() if p["initial"] == "ask"), None)
+            ask = self.pending_copy()
             live = any(self.matches(p) for p in self.links.saved.values())
             pairing = self.pairing
             if ask and not pairing:
-                self.job = asyncio.create_task(self.direction(ask))
-            elif pairing or live or self.links.revoked:
+                self.ui.state("direction " + ask)
+            if pairing or live or self.links.revoked:
                 self.job = asyncio.create_task(self.scan())
             else:
-                self.ui.state(self.status)
+                if not ask:
+                    self.ui.state(self.status)
                 await self.changed.wait()
                 continue
             try:
@@ -846,9 +989,8 @@ class Service:
                 self.pairing = False
                 self.ui.state(self.status)
                 continue
-            if ask:
-                continue
-            self.ui.state("looking" if live else self.status)
+            ask = self.pending_copy()
+            self.ui.state("direction " + ask if ask else "looking" if live else self.status)
             try:
                 await asyncio.wait_for(self.changed.wait(), 4 if live else 60)
             except asyncio.TimeoutError:

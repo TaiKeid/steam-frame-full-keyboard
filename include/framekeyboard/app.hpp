@@ -257,6 +257,7 @@ class App {
     // Both editors use one set of pending values. Only presentation is independent.
     void show_desktop_settings();
     void start_device_sync();
+    SettingsSync* panel_sync() { return device_sync_.get(); }
     bool sync_enabled() const { return device_sync_ && device_sync_->enabled(); }
     void sync_headset(std::string id) {
         if (device_sync_) {
@@ -314,9 +315,15 @@ class App {
     }
     // Stay open over apps: the panel stays open while the dashboard is closed,
     // and VR reads the controllers itself so the focused app keeps its input.
-    // Either the user's toggle or dictation's own, which keeps the panel open
-    // while it listens with the dashboard closed.
-    bool passthrough() const { return passthrough_ || dictation_passthrough_; }
+    // Temporary holds for dictation and an incoming keyboard do not
+    // change the saved toolbar preference.
+    bool passthrough() const { return passthrough_ || dictation_passthrough_ || transfer_passthrough_; }
+    void transfer_passthrough(bool active) {
+        if (transfer_passthrough_ != active) {
+            transfer_passthrough_ = active;
+            dirty = true;
+        }
+    }
     // Turning passthrough off also ends dictation's.
     void set_passthrough(bool on);
     // VR reports the dashboard each frame before deciding whether the panel
@@ -1658,7 +1665,7 @@ class App {
     bool settings_open_{false}, quit_{false}, recenter_{false};
     std::map<unsigned, std::pair<double, double>> pointer_positions_;
     bool dragging_{}, resizing_{};
-    bool passthrough_{};
+    bool passthrough_{}, transfer_passthrough_{};
     bool dictation_passthrough_{}; // Tracked apart from the user's toggle.
     // Since when the message explaining it has shown; negative until the next
     // tick times it. Empty once it is gone or another message replaced it.

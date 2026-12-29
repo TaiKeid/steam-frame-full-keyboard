@@ -1277,7 +1277,7 @@ void App::update_settings_ui() {
         }
     }
     if (device_sync_) {
-        cards.push_back(device_sync_->card());
+        cards.push_back(device_sync_->card(true));
     }
     settings_ui_.set_cards(std::move(cards));
     if (languages_) {
@@ -3604,6 +3604,12 @@ PanelView App::desktop_dialog() const {
 }
 void App::desktop_settings_action(const ControlAction& command) {
     if (!desktop_settings_) {
+        return;
+    }
+    // The SteamVR card is informational, even when both editors are open.
+    if (command.kind == ControlKind::DeviceSync && device_sync_ && pc_desktop()) {
+        device_sync_->command(command.value);
+        ++desktop_revision_;
         return;
     }
     try {
@@ -6851,7 +6857,7 @@ void App::action(const ControlAction& command) {
         ++desktop_revision_;
     }
     if (command.kind == ControlKind::DeviceSync) {
-        if (device_sync_ && (settings_open_ || desktop_settings_)) {
+        if (device_sync_ && !pc_desktop() && settings_open_) {
             device_sync_->command(command.value);
             update_settings_ui();
             dirty = true;
@@ -9452,6 +9458,7 @@ void App::close_with_x() {
 void App::set_passthrough(bool on) {
     const bool was = passthrough();
     passthrough_ = on;
+    transfer_passthrough_ = false;
     // The toolbar's state survives a restart, however it was turned on.
     if (settings_.passthrough != on && !hosted()) {
         settings_.passthrough = on;

@@ -1670,6 +1670,62 @@ void cancellation_respects_device_ownership() {
     require(!h.drag_owner && h.pointers.empty(), "hiding must forget movement and pointer captures");
 }
 
+void paired_handoff() {
+    Headset frame;
+    frame.request();
+    frame.display();
+    frame.lifecycle->set_stream_away(true);
+    require(!frame.compositor && frame.report().ready && frame.dismissals == 1,
+            "Frame must release the old request and remain ready for Gamescope");
+    frame.request();
+    frame.display();
+    require(!frame.compositor, "a stale request must not resurrect a transferred panel");
+    frame.status({});
+    frame.request(2, true, false);
+    frame.display();
+    require(frame.compositor && frame.report().acknowledgement == 2 && !frame.remote,
+            "Gamescope must get a fresh local panel during a paired stream");
+    frame.request(2);
+    frame.click(4, "KeyA");
+    require(frame.receiver.text == std::vector<std::pair<int, std::string>>{{2, "a"}},
+            "the in-stream Gamescope request must keep its own input target");
+    frame.lifecycle->dismiss();
+    frame.status({});
+    frame.display();
+    require(!frame.compositor && frame.report().ready, "a local dismissal must not disable the bridge");
+    frame.lifecycle->set_stream_away(false);
+    frame.display();
+    require(!frame.compositor, "a closed PC keyboard must leave Frame closed");
+    frame.lifecycle->accept_transfer();
+    frame.display();
+    require(frame.compositor && !frame.report().acknowledgement,
+            "return must not forge a native target");
+    frame.lifecycle->dismiss();
+    frame.status({});
+    frame.display();
+    require(!frame.compositor, "dismissed transfer must stay closed");
+    Headset pc;
+    pc.status({});
+    pc.lifecycle->accept_transfer();
+    pc.dashboard = false;
+    pc.display();
+    require(!pc.compositor, "the handoff still respects dashboard visibility");
+    pc.app->transfer_passthrough(true);
+    pc.display();
+    require(pc.compositor && pc.app->passthrough(), "scene arrival should be visible");
+    pc.dashboard = true;
+    pc.app->transfer_passthrough(false);
+    require(!pc.app->passthrough(), "arrival must not persist the scene preference");
+    pc.display();
+    require(pc.compositor && pc.lifecycle->transferred(), "missing transferred presentation");
+    pc.lifecycle->cancel_transfer();
+    require(!pc.compositor, "unpair must end a transfer-only panel");
+    pc.lifecycle->accept_transfer();
+    pc.display();
+    pc.request(31);
+    pc.lifecycle->cancel_transfer();
+    require(pc.compositor && !pc.lifecycle->transferred(), "fresh local request wins");
+}
 void overlay_watchdog_slows_in_standby() {
     require(overlay_watchdog_poll_ms(true, true) == 50,
             "a watched panel stays responsive while the headset is worn");
@@ -1757,6 +1813,7 @@ void watchdog_fallback_is_request_scoped() {
 
 int main() {
     try {
+        paired_handoff();
         overlay_watchdog_slows_in_standby();
         overlay_registry_hides_every_overlay();
         stall_check_arms_for_the_window_laser();

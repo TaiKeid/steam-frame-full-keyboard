@@ -4,9 +4,11 @@
 #include <cmath>
 #include <cstdlib>
 #include <fcntl.h>
+#include <iomanip>
 #include <iostream>
 #include <json-c/json.h>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unistd.h>
@@ -90,6 +92,78 @@ json_object* write_transform(const Transform& transform) {
     return rows;
 }
 } // namespace
+PanelSnapshot panel_snapshot(bool open, const SavedPlacement& pose,
+                             const std::optional<Transform>& fallback) {
+    PanelSnapshot result{open, pose.width, pose.curvature};
+    const auto& reference = pose.dashboard ? pose.dashboard : fallback;
+    if (reference) {
+        constexpr Transform identity{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
+        auto relative = move_with_dashboard(pose.transform, *reference, identity);
+        if (std::hypot(relative[0][3], relative[1][3], relative[2][3]) <= 5) {
+            result.offset = relative;
+            result.dashboard = pose.dashboard.has_value();
+        }
+    }
+    return result;
+}
+std::string PanelSnapshot::encode() const {
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << open;
+    if (width > 0) {
+        out << std::fixed << std::setprecision(6) << ' ' << width << ' ' << curvature;
+        if (offset) {
+            out << (dashboard ? " d" : " h");
+            for (const auto& row : *offset) {
+                for (double value : row) {
+                    out << ' ' << value;
+                }
+            }
+        }
+    }
+    return out.str();
+}
+std::optional<PanelSnapshot> PanelSnapshot::decode(const std::string& wire) {
+    std::istringstream in(wire);
+    in.imbue(std::locale::classic());
+    PanelSnapshot result;
+    if (!(in >> result.open)) {
+        return {};
+    }
+    if (!in.eof()) {
+        if (!(in >> result.width >> result.curvature) ||
+            !(result.width >= PanelPlacement::minimum_width &&
+              result.width <= PanelPlacement::maximum_width && result.curvature >= 0 &&
+              result.curvature <= maximum_curvature)) {
+            return {};
+        }
+        if (!in.eof()) {
+            char kind{};
+            if (!(in >> kind) || (kind != 'd' && kind != 'h')) {
+                return {};
+            }
+            result.dashboard = kind == 'd';
+            Transform m{};
+            for (auto& row : m) {
+                for (auto& value : row) {
+                    if (!(in >> value)) {
+                        return {};
+                    }
+                }
+            }
+            if (!in.eof() || std::hypot(m[0][3], m[1][3], m[2][3]) > 5) {
+                return {};
+            }
+            try {
+                validate_transform(m);
+            } catch (const std::runtime_error&) {
+                return {};
+            }
+            result.offset = m;
+        }
+    }
+    return result;
+}
 std::optional<SavedPlacement> load_placement(const std::filesystem::path& path) {
     if (!std::filesystem::exists(path)) {
         return {};

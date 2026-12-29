@@ -104,9 +104,19 @@ void session(const fs::path& worker, bool from_frame) {
     };
     wait([&] { return client->notice().starts_with("Start pairing"); }, "idle state");
     check(!fs::exists(root / "window"), "automatic pairing window");
+    auto check_pc_vr = [&] {
+        const auto card = client->card(true);
+        check(card.id == "sync" && card.fields.size() == 1, "PC VR exposes pairing details");
+        const auto& row = card.fields.front();
+        check(row.style == ControlStyle::Note && row.action.kind != ControlKind::DeviceSync &&
+                  row.value.empty() && row.note.empty() && row.label.find("PC app") != std::string::npos,
+              "PC VR must only direct the user to the desktop app");
+    };
+    check_pc_vr();
     client->command("start");
     auto prompt = [&] { return fs::exists(root / "window") && !action(*client, "code").empty(); };
     wait(prompt, "missing code window");
+    check_pc_vr();
     client->command("pair 123456");
     wait([&] { return !action(*client, "wrong").empty(); }, "wrong code not rejected");
     check(fs::exists(root / "window") && action(server, "forget ").empty() &&
@@ -122,11 +132,23 @@ void session(const fs::path& worker, bool from_frame) {
     check(a.use_drag_to_move() != b.use_drag_to_move(), "copied before choosing");
     a.show_desktop_settings();
     b.show_settings();
-    client->command(from_frame ? "frame" : "pc");
-    wait([&] { return client->notice().starts_with("Waiting for a paired"); }, "no idle link");
+    check_pc_vr();
+    check(server.card(true).fields.size() > 1, "Frame must retain its own pairing controls");
+    if (from_frame) {
+        // Reproduce a saved pairing left at the first-copy prompt across a PC restart.
+        client.reset();
+        connect();
+        wait([&] { return client->notice().starts_with("Choose"); }, "lost pending first copy");
+    } else {
+        client->command("pc");
+        wait([&] { return client->notice().starts_with("Waiting for a paired"); }, "no idle link");
+    }
     check(!fs::exists(root / "window") && a.use_drag_to_move() != b.use_drag_to_move(),
           "pairing required VR or copied without VR");
     check(write_private_file(root / "stream", "connected"), "mock stream");
+    PanelSnapshot opening{from_frame, .82, .1,
+                          Transform{{{1, 0, 0, .14}, {0, 1, 0, -.2}, {0, 0, 1, .32}}}, true};
+    server.publish_panel(opening);
     client->headset(std::string(64, 'b'));
     auto until = monotonic_seconds() + .65;
     wait(
@@ -136,9 +158,51 @@ void session(const fs::path& worker, bool from_frame) {
             return monotonic_seconds() > until;
         },
         "route timeout");
+    check(!server.streaming() && !client->streaming(), "unmatched route took keyboard");
     client->headset(headset);
+    if (from_frame) {
+        wait(
+            [&] {
+                return server.streaming() && client->streaming() &&
+                       client->notice().starts_with("Keyboard connected");
+            },
+            "pending first copy blocked the panel");
+        check_pc_vr();
+        check(client->take_panel() == opening, "pending copy blocked initial handoff");
+        auto pending = opening;
+        pending.open = false;
+        pending.width = .91;
+        client->publish_panel(pending);
+        auto heartbeat = monotonic_seconds() + 1.3;
+        wait(
+            [&] {
+                check(a.use_drag_to_move() != b.use_drag_to_move() &&
+                          !fs::exists(pc.config_dir / ".sync/incoming/request.json") &&
+                          !fs::exists(frame.config_dir / ".sync/incoming/request.json"),
+                      "settings transferred without explicit direction");
+                return monotonic_seconds() > heartbeat;
+            },
+            "heartbeat");
+        client->headset({});
+        fs::remove(root / "stream");
+        wait([&] { return !server.streaming() && !client->streaming(); }, "pending stream ended");
+        check(server.take_panel() == pending, "pending copy blocked return to Frame");
+        server.publish_panel(opening);
+        check(write_private_file(root / "stream", "connected"), "resume pending stream");
+        client->headset(headset);
+        wait([&] { return client->streaming() && server.streaming(); }, "lost pending pairing");
+        client->command("frame");
+    }
     wait([&] { return server.notice() == "Connected" && client->notice() == "Connected"; },
          "first copy failed");
+    check_pc_vr();
+    check(server.streaming() && client->streaming() && client->take_panel() == opening,
+          "Frame panel visibility or placement lost on arrival");
+    auto returning = opening;
+    returning.open = !opening.open;
+    returning.width = 1.26;
+    (*returning.offset)[0][3] = .42;
+    client->publish_panel(returning);
     check(a.use_drag_to_move() == !from_frame && b.use_drag_to_move() == !from_frame,
           "incorrect first direction");
     check(a.desktop_settings_open() && b.view().settings, "untouched editors closed during sync");
@@ -161,18 +225,26 @@ void session(const fs::path& worker, bool from_frame) {
     wait([&] { return a.use_drag_to_move() == from_frame && b.use_drag_to_move() == from_frame; },
          "later desktop edit did not reach Frame");
     client->headset({});
+    // SteamVR can close the PC process before VR Link drops its socket.
+    std::this_thread::sleep_for(220ms);
+    fs::remove(root / "stream");
     wait(
         [&] {
             return server.notice().starts_with("Waiting for a paired") &&
                    client->notice().starts_with("Waiting for a paired");
         },
         "stream end");
+    wait([&] { return !server.streaming(); }, "return to Frame timed out");
+    check(server.take_panel() == returning && !client->streaming(), "PC panel state did not return");
+    server.publish_panel(returning);
+    check(write_private_file(root / "stream", "connected"), "mock reconnect");
     client.reset();
     wait([&] { return server.notice().starts_with("Waiting for a paired"); }, "disconnect");
     connect();
     client->headset(headset);
     wait([&] { return client->notice() == "Connected"; }, "trusted reconnect prompted again");
     client->command("toggle");
+    check(!client->streaming() && !client->take_panel(), "disabled panel handoff");
     check(fs::exists(pc.config_dir / "sync-disabled"), "disable did not persist");
     check(!action(*client, "forget ").empty(), "disable lost the pairing");
     client->command("toggle");

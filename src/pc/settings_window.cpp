@@ -76,17 +76,8 @@ bool SettingsWindow::tick() {
         page_change(page);
     }
     std::string pairing;
-    if (page_ == Page::Fields && tab_ == "sync") {
-        for (const auto& card : app_.settings_fields().cards()) {
-            if (card.id == "sync") {
-                for (const auto& field : card.fields) {
-                    if (field.id == "sync-code" || field.id == "sync-wrong" ||
-                        field.id == "sync-reopen") {
-                        pairing = field.id;
-                    }
-                }
-            }
-        }
+    if (page_ == Page::Fields && tab_ == "sync" && app_.panel_sync()) {
+        pairing = app_.panel_sync()->pairing_field();
     }
     if (pairing != pairing_) {
         pairing_ = pairing;
@@ -737,7 +728,11 @@ void SettingsWindow::navigation(cairo_t* cr) {
         modes(cr);
     } else if (card) {
         label(cr, card->title, {263, 21, 638, 50}, 24);
-        fields(cr, *card);
+        if (card->id == "sync" && app_.panel_sync()) {
+            fields(cr, app_.panel_sync()->card());
+        } else {
+            fields(cr, *card);
+        }
     }
     button(cr, {257, 591, 118, 40}, "Reload", "reload", {ControlKind::Reload});
     button(cr, {683, 591, 118, 40}, "Cancel", "close");

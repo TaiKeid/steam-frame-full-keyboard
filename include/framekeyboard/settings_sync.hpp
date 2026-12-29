@@ -1,10 +1,12 @@
 #pragma once
+#include "placement_store.hpp"
 #include "settings_ui.hpp"
 #include "shortcuts.hpp"
 #include <filesystem>
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
 
 namespace framekeyboard {
 class App;
@@ -18,11 +20,15 @@ class SettingsSync {
     ~SettingsSync();
     SettingsSync(const SettingsSync&) = delete;
     SettingsSync& operator=(const SettingsSync&) = delete;
-    SettingsCard card() const;
+    SettingsCard card(bool in_vr = false) const;
+    std::string pairing_field() const;
     void command(const std::string& op);
     void poll(App& app, double now);
     bool enabled() const { return enabled_; }
     void headset(std::string id);
+    bool streaming() const { return streaming_; }
+    void publish_panel(const PanelSnapshot& panel);
+    std::optional<PanelSnapshot> take_panel() { return std::exchange(incoming_panel_, {}); }
     std::string notice() const;
     void save_failed() {
         if (!writing_.empty()) {
@@ -41,6 +47,9 @@ class SettingsSync {
     double next_{}, retry_{};
     std::string state_, writing_, headset_;
     unsigned route_{};
+    bool streaming_{};
+    std::string sent_panel_;
+    std::optional<PanelSnapshot> incoming_panel_;
     std::map<std::string, std::string> peers_, candidates_;
     std::set<std::string> downloads_;
 };

@@ -97,6 +97,9 @@ void SettingsSync::stop() {
     }
     writing_.clear();
     downloads_.clear();
+    streaming_ = false;
+    sent_panel_.clear();
+    incoming_panel_.reset();
 }
 void SettingsSync::start() {
     stop();
@@ -143,10 +146,23 @@ void SettingsSync::headset(std::string id) {
     if (headset_ != id) {
         headset_ = std::move(id);
         ++route_;
+        streaming_ = false;
+        sent_panel_.clear();
+        incoming_panel_.reset();
         downloads_.clear();
         if (enabled_) {
             send("route " + std::to_string(route_) + " " + (headset_.empty() ? "-" : headset_));
         }
+    }
+}
+void SettingsSync::publish_panel(const PanelSnapshot& panel) {
+    if (!enabled_ || socket_ < 0 || headset_.empty() || pc_ != streaming_) {
+        return;
+    }
+    auto wire = panel.encode();
+    if (sent_panel_ != wire) {
+        sent_panel_ = wire;
+        send("panel " + std::to_string(route_) + " " + wire);
     }
 }
 std::string SettingsSync::notice() const {
@@ -181,8 +197,12 @@ std::string SettingsSync::notice() const {
         return peers_.empty() ? "Start pairing to connect a Steam Frame"
                               : "Waiting for a paired SteamVR connection";
     }
-    if (state_ == "direction") {
-        return "Choose which settings to copy first";
+    if (state_.starts_with("direction ")) {
+        return streaming_ ? "Keyboard connected. Choose which settings to copy first."
+                          : "Choose which settings to copy first";
+    }
+    if (state_ == "copying") {
+        return "Keyboard connected. Starting settings sync…";
     }
     if (state_ == "cooldown") {
         return "Too many attempts. Wait 30 seconds before trying again.";
@@ -210,8 +230,22 @@ std::string SettingsSync::notice() const {
     }
     return "Sync unavailable";
 }
-SettingsCard SettingsSync::card() const {
+std::string SettingsSync::pairing_field() const {
+    return enabled_ && pc_ && (state_ == "code" || state_ == "wrong" || state_ == "reopen")
+               ? "sync-" + state_
+               : "";
+}
+SettingsCard SettingsSync::card(bool in_vr) const {
     SettingsCard result{"sync", "Device sync", {}};
+    if (pc_ && in_vr) {
+        SettingField note{"sync-pc-note",
+                          "Configure pairing in the Full Keyboard PC app under Settings → Device sync.",
+                          "", ControlStyle::Note};
+        note.plain = true;
+        note.enabled = false;
+        result.fields.push_back(std::move(note));
+        return result;
+    }
     auto add = [&](std::string id, std::string title, std::string label) {
         SettingField f{"sync-" + id, std::move(title), std::move(label), ControlStyle::Button};
         f.action = {ControlKind::DeviceSync, 0, std::move(id)};
@@ -223,13 +257,11 @@ SettingsCard SettingsSync::card() const {
     toggle.checked = enabled_;
     toggle.note = notice();
     if (enabled_) {
-        if (pc_ && state_ == "direction") {
+        if (pc_ && state_.starts_with("direction ")) {
             add("frame", "Use Frame settings", "Frame → PC");
             add("pc", "Use PC settings", "PC → Frame");
-        } else if (pc_ && (state_ == "code" || state_ == "wrong" || state_ == "reopen")) {
-            // The desktop renders this row as an input and Pair button.
-            // The VR card never receives the entered digits.
-            add(state_, "", "Continue in PC settings");
+        } else if (!pairing_field().empty()) {
+            add(state_, "", "Pair");
             result.fields.back().enabled = false;
             add("cancel", "", "Cancel pairing");
         } else if (pc_ && (state_ == "discover" || state_ == "choose")) {
@@ -253,7 +285,8 @@ SettingsCard SettingsSync::card() const {
         }
     }
     for (auto& [id, name] : peers_) {
-        add("forget " + id, state_ == "linked " + id ? "✓ " + name : name, "Unpair");
+        const bool active = state_ == "linked " + id || (streaming_ && state_ == "direction " + id);
+        add("forget " + id, active ? "✓ " + name : name, "Unpair");
     }
     return result;
 }
@@ -280,9 +313,11 @@ void SettingsSync::command(const std::string& op) {
         const bool digits = (state_ == "code" || state_ == "wrong") && op.starts_with("pair ") &&
                             op.size() == 11 &&
                             op.find_first_not_of("0123456789", 5) == std::string::npos;
-        if (op == "cancel" || op == "start" || digits || (state_ == "reopen" && op == "retry") ||
-            (state_ == "choose" && op.starts_with("select ") && candidates_.contains(op.substr(7))) ||
-            (state_ == "direction" && (op == "pc" || op == "frame"))) {
+        if (state_.starts_with("direction ") && (op == "pc" || op == "frame")) {
+            send("choose " + state_.substr(10) + " " + op);
+        } else if (op == "cancel" || op == "start" || digits || (state_ == "reopen" && op == "retry") ||
+                   (state_ == "choose" && op.starts_with("select ") &&
+                    candidates_.contains(op.substr(7)))) {
             send(op);
         }
     }
@@ -376,7 +411,7 @@ void SettingsSync::poll(App& app, double now) {
         writing_.clear();
     }
     for (int i = 0; i < 10 && socket_ >= 0; ++i) {
-        char buf[160];
+        char buf[768];
         const auto count = recv(socket_, buf, sizeof(buf), MSG_DONTWAIT | MSG_TRUNC);
         if (count < 0 && (errno == EAGAIN || errno == EINTR)) {
             break;
@@ -388,7 +423,21 @@ void SettingsSync::poll(App& app, double now) {
             break;
         }
         const std::string event(buf, static_cast<std::size_t>(count));
-        if (event == "peers" || event == "candidates") {
+        if (event.starts_with("transfer ")) {
+            const auto prefix = "transfer " + std::to_string(route_) + " ";
+            if (enabled_ && !headset_.empty() && event.starts_with(prefix)) {
+                const auto value = event.substr(prefix.size());
+                if (value == "end" || (!pc_ && value == "away")) {
+                    streaming_ = value == "away";
+                    incoming_panel_.reset();
+                } else if (auto panel = PanelSnapshot::decode(value)) {
+                    streaming_ = pc_;
+                    incoming_panel_ = *panel;
+                }
+                sent_panel_.clear();
+                lists_changed = true;
+            }
+        } else if (event == "peers" || event == "candidates") {
             (event == "peers" ? peers_ : candidates_).clear();
             lists_changed = true;
         } else if (event.starts_with("peer ") || event.starts_with("candidate ")) {

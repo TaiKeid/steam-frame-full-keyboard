@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
 
 namespace framekeyboard {
@@ -20,6 +21,19 @@ struct SavedPlacement {
     // The curved keyboard's bend, kept while Curved keyboard is off; 0 flat.
     double curvature{};
 };
+// A link never imports room coordinates, tracking universe IDs or a raw HMD pose.
+// The rigid offset is relative to the dashboard or a local recenter fallback.
+struct PanelSnapshot {
+    bool open{};
+    double width{}, curvature{};
+    std::optional<Transform> offset{};
+    bool dashboard{};
+    std::string encode() const;
+    static std::optional<PanelSnapshot> decode(const std::string& wire);
+    bool operator==(const PanelSnapshot&) const = default;
+};
+PanelSnapshot panel_snapshot(bool open, const SavedPlacement& pose,
+                             const std::optional<Transform>& fallback);
 std::optional<SavedPlacement> load_placement(const std::filesystem::path& path);
 void save_placement(const std::filesystem::path& path, const SavedPlacement& placement);
 

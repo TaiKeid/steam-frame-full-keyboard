@@ -55,16 +55,20 @@ Cut, Copy and Paste use the target application's shortcuts. Unicode delivery and
 
 ## Sync with Steam Frame
 
-Run the sync-enabled build on both devices. The switch in **Settings → Device sync** starts on. You can turn it off on either device to pause sync and keep the saved pairings. Turning it back on never opens a code window.
+Run the sync-enabled build on both devices. The switch in **Settings → Device sync** starts on. Manage pairing in the PC window. In SteamVR the PC keyboard shows only a reminder to use the PC app. You can turn it off on either device to pause sync and keep the saved pairings. Turning it back on never opens a code window.
 
 1. Open **Settings → Device sync** in the PC window and press **Start pairing**. If several unpaired headsets respond, select the one to pair. Frame shows a single Gamescope window. The local keyboard can stay hidden.
 2. Enter the six digits on the PC and press **Pair**. An incorrect entry leaves the same window open for another attempt. If you close the Frame window, press **Pair** again on the PC to get a fresh code. After three incorrect attempts, wait 30 seconds before starting again. **Cancel pairing** ends the request.
-3. Choose **Frame → PC** or **PC → Frame** to decide which saved preferences and shortcut profiles to use first. You can pair before starting SteamVR. The first copy waits for that Frame to stream from that PC.
+3. Choose **Frame → PC** or **PC → Frame** to decide which saved preferences and shortcut profiles to use first. You can pair before starting SteamVR. The first copy waits for that Frame to stream from that PC. Keyboard handoff and dashboard following work as soon as the paired stream connects, even while you decide which preferences to copy. Settings, shortcut profiles and speech model downloads wait for that choice.
 4. After the first copy, the latest saved set wins. An untouched editor follows incoming changes. Pending edits, composition or typing defer incoming changes. Keep both system clocks set automatically.
 
 Both devices can remember several links. A check mark identifies the connected device. Only the current SteamVR connection exchanges settings and model availability. To remove one link, press **Unpair** beside its name on either device. This takes effect locally at once. If the other device is offline it can still list the old link until the next contact. You can remove its entry there too.
 
-Both sides use local copies of layouts, languages and themes. Sync copies the selected IDs and favorites. Install any custom profiles on both devices before selecting them. Shortcut and macro buttons travel with their profiles. Run buttons, commands, scripts, application assignments, learned words, server addresses, startup and replacement options, placement, and PC input overrides stay local.
+While both devices have sync enabled, starting a paired stream moves an open keyboard from Frame to the PC. Ending the stream brings it back if it was open on the PC. A closed keyboard stays closed. While streaming, opening a new local Gamescope field still summons Frame’s own Full Keyboard. If the destination dashboard is closed, the incoming keyboard can appear over the scene until you open the dashboard. This leaves your saved **Stay open over apps** choice unchanged.
+
+The paired PC panel follows the SteamVR dashboard. Size, bend and the offset from the dashboard travel with the panel. Each side uses its own tracking space. With no dashboard reference, the app uses a local recenter position and applies any pending dashboard offset when the dashboard appears. The handoff sends no held keys, typing target or draft text.
+
+Both sides use local copies of layouts, languages and themes. Sync copies the selected IDs and favorites. Install any custom profiles on both devices before selecting them. Shortcut and macro buttons travel with their profiles. Run buttons, commands, scripts, application assignments, learned words, server addresses, startup and replacement options, absolute room coordinates, and PC input overrides stay local.
 
 A new speech model on either device requests the matching download through the other device's own downloader. This can use several hundred MB. Deletion never removes the other copy. With on-device dictation, the app in use runs its own CPU speech engines. The link carries neither speech audio nor typing.
 
