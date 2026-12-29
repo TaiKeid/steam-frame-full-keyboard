@@ -365,7 +365,7 @@ std::string SettingsSync::notice() const {
     }
     if (state_ == "idle" || state_ == "ready") {
         if (peers_.empty()) {
-            return locale_.text(pc_ ? "sync.start" : "sync.pc-start");
+            return locale_.text(pc_ ? "sync.unpaired" : "sync.pc-start");
         }
         return locale_.text("sync.waiting");
     }

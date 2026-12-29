@@ -71,6 +71,7 @@ A bar of the user's own buttons above the keyboard: shortcuts, macros, and scrip
 
 ## Further work
 
+- Keep **Typing methods** and **Use Ctrl+Shift+U for Unicode** specific to Linux. For Windows, test native Unicode and emoji entry in desktop apps and games before deciding whether any per-app controls are needed.
 - Broader local-app, nested-desktop, and language testing.
 - Fluent Japanese-user feedback on composition and candidate controls.
 - Broader application testing for Unicode delivery and native shortcuts across system keymaps.

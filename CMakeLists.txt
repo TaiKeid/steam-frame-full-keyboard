@@ -408,6 +408,7 @@ configure_file(dictation/dictation_helper.py dictation/dictation_helper.py COPYO
 include(CTest)
 if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     add_executable(pc-desktop-tests tests/pc_desktop_tests.cpp src/pc/desktop_session.cpp src/pc/steamvr_session.cpp ${PC_WINDOW_SOURCES})
+    target_include_directories(pc-desktop-tests PRIVATE third_party/openvr)
     target_link_libraries(pc-desktop-tests PRIVATE simulator_core PkgConfig::SDL PkgConfig::PC_BUS)
     target_compile_options(pc-desktop-tests PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME pc-desktop COMMAND pc-desktop-tests)

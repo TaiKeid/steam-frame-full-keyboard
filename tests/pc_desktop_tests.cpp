@@ -2,6 +2,7 @@
 #include "framekeyboard/grip.hpp"
 #include "framekeyboard/native_replacement.hpp"
 #include "pc/desktop_session.hpp"
+#include "pc/desktop_view.hpp"
 #include "pc/drag_scroll.hpp"
 #include "pc/settings_window.hpp"
 #include "pc/status_window.hpp"
@@ -47,6 +48,79 @@ void dashboard_routes() {
     check(pc::dismiss_transfer(Steam, false, false) && pc::dismiss_transfer(Steam, true, true) &&
               pc::dismiss_transfer(Desktop, true, true),
           "native keyboards always displace a transfer");
+}
+
+void desktop_window() {
+    // Captured on Steam Frame in the Desktop app: the tab was visible
+    // with a keyboard control, but the dashboard and active tab were off.
+    struct Overlays {
+        bool visible{true}, active{}, missing{}, bad_flags{};
+        vr::VROverlayTransformType transform{vr::VROverlayTransform_DashboardTab};
+        std::uint32_t flags{vr::VROverlayFlags_EnableControlBarKeyboard};
+        vr::EVROverlayError FindOverlay(const char* name, vr::VROverlayHandle_t* out) {
+            if (missing || std::string_view(name) != "valve.steam.desktop") {
+                return vr::VROverlayError_UnknownOverlay;
+            }
+            *out = 42;
+            return vr::VROverlayError_None;
+        }
+        bool IsActiveDashboardOverlay(vr::VROverlayHandle_t) { return active; }
+        bool IsOverlayVisible(vr::VROverlayHandle_t) { return visible; }
+        vr::EVROverlayError GetOverlayTransformType(vr::VROverlayHandle_t,
+                                                    vr::VROverlayTransformType* type) {
+            *type = transform;
+            return vr::VROverlayError_None;
+        }
+        vr::EVROverlayError GetOverlayFlags(vr::VROverlayHandle_t, std::uint32_t* out) {
+            *out = flags;
+            return bad_flags ? vr::VROverlayError_InvalidHandle : vr::VROverlayError_None;
+        }
+    } overlays;
+    auto window = [&] { return pc::desktop_view(&overlays, false); };
+    check(window().selected && !pc::desktop_view(&overlays, true).selected,
+          "desktop window must not bypass the active tab in the dashboard");
+    overlays.active = true;
+    check(pc::desktop_view(&overlays, true).selected, "regular Desktop tab lost");
+    overlays.active = false;
+    overlays.visible = false;
+    check(!window().selected, "hidden Desktop window");
+    overlays.visible = true;
+    overlays.flags = 0;
+    check(!window().selected, "missing Desktop keyboard control");
+    overlays.flags = vr::VROverlayFlags_EnableControlBarKeyboard;
+    overlays.bad_flags = true;
+    check(!window().selected, "unreadable Desktop flags");
+    overlays.bad_flags = false;
+    overlays.transform = vr::VROverlayTransform_Absolute;
+    check(!window().selected, "wrong Desktop transform");
+    overlays.transform = vr::VROverlayTransform_DashboardTab;
+    overlays.missing = true;
+    check(!window().handle && !window().selected, "missing Desktop overlay");
+    overlays.missing = false;
+
+    Session s;
+    s.frame(1, true, 0, 0);
+    auto sample = [&](bool stock_visible, bool ours) {
+        auto view = window();
+        return Session::Snapshot{view.handle, view.selected, stock_visible, false, ours, false};
+    };
+    s.keyboard(true, 77, 42, .005, 1.01);
+    check(!s.busy(), "window took a different owner's keyboard");
+    s.keyboard(true, 42, 42, .005, 1.02);
+    check(s.step(sample(true, false), 1.03) == Action::HideStock, "standalone Desktop button ignored");
+    s.keyboard(false, 42, 42, .001, 1.04);
+    s.step(sample(false, false), 1.05);
+    check(s.report().open && !s.report().active, "present before typing");
+    s.frame(1.06, true, s.report().request, 0);
+    s.step(sample(false, true), 1.07);
+    check(s.report().active, "standalone Desktop failed to activate");
+    auto lost = s;
+    lost.stop();
+    lost.step(sample(false, false), 1.08);
+    check(lost.step(sample(false, false), 1.09) == Action::RestoreStock, "missing window fallback");
+    overlays.visible = false;
+    check(s.step(sample(false, true), 1.08) == Action::None && !s.busy(),
+          "invisible window retained the keyboard");
 }
 
 Session closing() {
@@ -898,6 +972,7 @@ while data:=peer.recv(65536):
 int main() {
     try {
         dashboard_routes();
+        desktop_window();
         sessions();
         motion();
         window();

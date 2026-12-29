@@ -265,14 +265,15 @@ void session(const fs::path& worker, bool from_frame) {
         }
         return std::string{};
     };
-    wait([&] { return client->notice().starts_with("Start pairing"); }, "idle state");
+    wait([&] { return client->notice() == a.localization().text("sync.unpaired"); }, "idle state");
     check(!fs::exists(root / "window"), "automatic pairing window");
     auto check_pc_vr = [&] {
         const auto card = client->card(true);
         check(card.id == "sync" && card.fields.size() == 1, "PC VR exposes pairing details");
         const auto& row = card.fields.front();
-        check(row.style == ControlStyle::Note && row.action.kind != ControlKind::DeviceSync &&
-                  row.value.empty() && row.note.empty() && row.label.find("PC app") != std::string::npos,
+        check(row.style == ControlStyle::Note && !row.enabled &&
+                  row.action.kind != ControlKind::DeviceSync && row.value.empty() && row.note.empty() &&
+                  row.label == a.localization().text("sync.pc-note"),
               "PC VR must only direct the user to the desktop app");
     };
     check_pc_vr();
@@ -304,7 +305,8 @@ void session(const fs::path& worker, bool from_frame) {
     client->command("retry");
     wait(prompt, "Pair did not reopen the window");
     client->command("pair 012345");
-    wait([&] { return client->notice().starts_with("Choose"); }, "no direction choice");
+    wait([&] { return client->notice() == a.localization().text("sync.direction"); },
+         "no direction choice");
     check(a.use_drag_to_move() != b.use_drag_to_move(), "copied before choosing");
     a.show_desktop_settings();
     b.show_settings();
@@ -314,10 +316,11 @@ void session(const fs::path& worker, bool from_frame) {
         // Reproduce a saved pairing left at the first-copy prompt across a PC restart.
         client.reset();
         connect();
-        wait([&] { return client->notice().starts_with("Choose"); }, "lost pending first copy");
+        wait([&] { return client->notice() == a.localization().text("sync.direction"); },
+             "lost pending first copy");
     } else {
         client->command("pc");
-        wait([&] { return client->notice().starts_with("Waiting for a paired"); }, "no idle link");
+        wait([&] { return client->notice() == a.localization().text("sync.waiting"); }, "no idle link");
     }
     check(!fs::exists(root / "window") && a.use_drag_to_move() != b.use_drag_to_move(),
           "pairing required VR or copied without VR");
@@ -552,8 +555,8 @@ void session(const fs::path& worker, bool from_frame) {
     fs::remove(root / "stream");
     wait(
         [&] {
-            return server.notice().starts_with("Waiting for a paired") &&
-                   client->notice().starts_with("Waiting for a paired");
+            return server.notice() == b.localization().text("sync.waiting") &&
+                   client->notice() == a.localization().text("sync.waiting");
         },
         "stream end");
     wait([&] { return !server.streaming(); }, "return to Frame timed out");
@@ -561,7 +564,7 @@ void session(const fs::path& worker, bool from_frame) {
     server.publish_panel(returning);
     check(write_private_file(root / "stream", "connected"), "mock reconnect");
     client.reset();
-    wait([&] { return server.notice().starts_with("Waiting for a paired"); }, "disconnect");
+    wait([&] { return server.notice() == b.localization().text("sync.waiting"); }, "disconnect");
     connect();
     client->headset(headset);
     client->desktop_page(false);

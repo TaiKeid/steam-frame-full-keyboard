@@ -18,6 +18,7 @@
 #include "framekeyboard/vr_texture.hpp"
 #include "openvr.h"
 #include "pc/desktop_session.hpp"
+#include "pc/desktop_view.hpp"
 #include "pc/drag_scroll.hpp"
 
 #include <algorithm>
@@ -2099,12 +2100,13 @@ class VrPanel {
         }
         return true;
     }
-    std::optional<Transform> read_dashboard(const char* key, bool bottom_center) {
+    std::optional<Transform> read_dashboard(const char* key, bool bottom_center,
+                                            vr::VROverlayHandle_t desktop_window = 0) {
         auto overlay = vr_overlay();
         vr::VROverlayHandle_t dashboard{};
-        if (!overlay->IsDashboardVisible() ||
+        if ((!desktop_window && !overlay->IsDashboardVisible()) ||
             overlay->FindOverlay(key, &dashboard) != vr::VROverlayError_None ||
-            !overlay->IsOverlayVisible(dashboard)) {
+            (desktop_window && desktop_window != dashboard) || !overlay->IsOverlayVisible(dashboard)) {
             return {};
         }
         vr::HmdVector2_t scale{};
@@ -2946,9 +2948,14 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         }
         return false;
     };
-    // Passthrough keeps the panel open while the dashboard is closed. Under a
-    // shell the dashboard gate does not apply: the shell decides.
-    auto presentable = [&] { return hosted || app.passthrough() || vr_overlay()->IsDashboardVisible(); };
+    // The streamed Desktop window uses Steam's laser and has its own
+    // visible mount. Recheck that exact handle before taking pointer input.
+    vr::VROverlayHandle_t desktop_window{};
+    auto dashboard_present = [&] {
+        return vr_overlay()->IsDashboardVisible() ||
+               (desktop_window && vr_overlay()->IsOverlayVisible(desktop_window));
+    };
+    auto presentable = [&] { return hosted || app.passthrough() || dashboard_present(); };
     lifecycle.set_hosted(hosted);
     auto update_native_input = [&](bool allow_enable = false) {
         const bool wanted = NativePointerInputPolicy::wants_mouse(
@@ -3833,23 +3840,29 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         // Decide which device owns the page before the Desktop guard
         // retires its old request. Never treat Steam Search as Gamescope.
         // A closed dashboard alone is not a switch (passthrough).
-        const bool dashboard_visible = vr_overlay()->IsDashboardVisible();
+        const bool steam_dashboard = vr_overlay()->IsDashboardVisible();
+        desktop_window = 0;
+        pc::DesktopView desktop;
+        if (app.pc_desktop() &&
+            (steam_dashboard || (native.open && native.local) || (link && link->streaming()))) {
+            desktop = pc::desktop_view(vr_overlay(), steam_dashboard);
+            if (!steam_dashboard && desktop.selected) {
+                desktop_window = desktop.handle;
+            }
+        }
+        const bool dashboard_visible = steam_dashboard || desktop_window;
         auto page = pc::DashboardPage::Unknown;
         bool native_page_keyboard = false;
         if (app.pc_desktop() && dashboard_visible) {
-            auto selected = [](vr::VROverlayHandle_t overlay) {
-                return vr_overlay()->IsActiveDashboardOverlay(overlay) &&
-                       vr_overlay()->IsOverlayVisible(overlay);
-            };
-            vr::VROverlayHandle_t desktop{}, main{};
-            const bool known =
-                vr_overlay()->FindOverlay("valve.steam.desktop", &desktop) == vr::VROverlayError_None;
-            const bool on_desktop = known && selected(desktop);
-            const bool on_steam = vr_overlay()->FindOverlay("valve.steam.gamepadui.main", &main) ==
+            const bool on_desktop = desktop.selected;
+            vr::VROverlayHandle_t main{};
+            const bool on_steam = steam_dashboard &&
+                                  vr_overlay()->FindOverlay("valve.steam.gamepadui.main", &main) ==
                                       vr::VROverlayError_None &&
-                                  selected(main);
+                                  vr_overlay()->IsActiveDashboardOverlay(main) &&
+                                  vr_overlay()->IsOverlayVisible(main);
             native_page_keyboard = (!on_desktop || on_steam) && stock_visible();
-            page = pc::dashboard_page(known, on_desktop, on_steam, native_page_keyboard);
+            page = pc::dashboard_page(desktop.handle != 0, on_desktop, on_steam, native_page_keyboard);
             if (link && page != pc::DashboardPage::Unknown) {
                 if (linked && !panel_away && last_pc_page && !pc::pc_page(page)) {
                     if (auto current = page_pose(lifecycle.visible() || lifecycle.transferred())) {
@@ -3895,10 +3908,10 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                     app.transfer_passthrough(false);
                 }
                 if (app.pc_desktop() && !linked) {
+                    // Only the transfer ends. The local dashboard still owns
+                    // the same placement reference after a disconnect.
                     lifecycle.cancel_transfer();
                     pending_panel.reset();
-                    previous_dashboard.reset();
-                    dashboard_anchor = {};
                 }
             }
             if (auto incoming = link->take_panel()) {
@@ -4521,8 +4534,8 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
             // Laser events queued before the dashboard closed belong to the
             // old pointer; the passthrough pointer owns input until it reopens.
             // A forwarding shell owns every pointer; SteamVR's laser is off.
-            if (headset_input.blocked() || !lifecycle.visible() || scene_input ||
-                !vr_overlay()->IsDashboardVisible() || app.forwarded()) {
+            if (headset_input.blocked() || !lifecycle.visible() || scene_input || !dashboard_present() ||
+                app.forwarded()) {
                 continue;
             }
             // OpenVR reports bottom-left coordinates; Cairo uses top-left.
@@ -5156,14 +5169,15 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                 if (recenter_pending) {
                     dashboard_anchor = {}; // Recalibrate the mount only on an explicit reset.
                 }
-                // SteamVR Desktop can be the only live tab on PC. Prefer
-                // its bottom center and carry that mount with the bar when
-                // the user changes tabs. Never follow a frozen hidden tab.
+                // Dashboard tracking is local, independent of pairing.
+                // Only a shell-hosted panel gets its pose from elsewhere.
+                // Desktop can be the only live tab on PC. Carry its bottom
+                // center with the bar when the user changes tabs.
                 std::optional<Transform> dashboard;
-                if (!hosted && (!app.pc_desktop() || linked)) {
+                if (!hosted && dashboard_visible) {
                     auto bar = panel.read_dashboard("valve.steam.gamepadui.bar", false);
                     if (app.pc_desktop()) {
-                        dashboard = panel.read_dashboard("valve.steam.desktop", true);
+                        dashboard = panel.read_dashboard(pc::desktop_key, true, desktop_window);
                     }
                     if (dashboard) {
                         dashboard_anchor.restore(dashboard, bar);

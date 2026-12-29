@@ -9,7 +9,7 @@
 
 namespace framekeyboard::pc {
 namespace {
-constexpr int width = 418, base_height = 203, help_height = 116;
+constexpr int width = 418, base_height = 203, help_height = 154;
 constexpr Rect companion_toggle{16, 149, 335, 41};
 constexpr Rect help_button{358, 153, 34, 34};
 constexpr Rect settings_button{295, 89, 103, 37};
@@ -115,7 +115,8 @@ bool StatusWindow::focused() const {
     return (editor_ && editor_->focused()) ||
            (SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_INPUT_FOCUS) != 0;
 }
-bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input) {
+bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input, Connection connection,
+                        bool needs_access) {
     const auto tray_action = tray_ ? tray_->poll() : Tray::Action::None;
     if (tray_action == Tray::Action::Quit) {
         return false;
@@ -125,10 +126,10 @@ bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input)
         raise = true;
     }
     const auto next = !ready ? State::Connecting : visible ? State::Visible : State::Ready;
-    bool repaint = raise || state_ != next || input_ != input || shown_play_ != playing_;
-    shown_play_ = playing_;
-    if (shown_access_ != needs_access_) {
-        shown_access_ = needs_access_;
+    bool repaint = raise || state_ != next || input_ != input || connection_ != connection;
+    connection_ = connection;
+    if (needs_access_ != needs_access) {
+        needs_access_ = needs_access;
         access_pressed_ = false;
         repaint = true;
     }
@@ -259,12 +260,14 @@ void StatusWindow::paint() {
     auto text = [&](const std::string& message, Rect r, double size, Color color) {
         paint::label(cr, message, r, size, "Noto Sans, sans-serif", color, PANGO_ALIGN_LEFT);
     };
-    text("Full Keyboard", {78, 15, 200, 27}, 19, ink);
-    const bool offline = input_ == InputStatus::WaitingForVR || input_ == InputStatus::StartingVR;
-    text(playing_  ? "Steam Remote Play"
-         : offline ? "SteamVR  ·  PC"
-                   : "SteamVR  ·  " + tr("pc.typing"),
-         {78, 40, 205, 22}, 13, muted);
+    text("Full Keyboard", {78, 15, 188, 27}, 19, ink);
+    // The PC can request permission before connecting to either service.
+    // The subtitle identifies the session. The badge reports input readiness.
+    const auto subtitle = connection_ == Connection::RemotePlay ? "pc.connected-remote-play"
+                          : connection_ == Connection::SteamVR  ? "pc.connected-steamvr"
+                                                                : "pc.idle";
+    const bool idle = connection_ == Connection::Idle && input_ == InputStatus::WaitingForVR;
+    text(tr(subtitle), {78, 40, 188, 22}, 13, muted);
     const bool failed = input_ == InputStatus::Denied || input_ == InputStatus::Unsupported ||
                         input_ == InputStatus::NoFocus || input_ == InputStatus::Lost;
     const bool waiting = input_ != InputStatus::Ready;
@@ -277,18 +280,22 @@ void StatusWindow::paint() {
                       : waiting || state_ == State::Connecting ? muted
                                                                : active;
     const double badge = 128;
-    fill(cr, {398 - badge, 26, badge, 28}, 14, paint::mix(background, tint, .10));
-    fill(cr, {409 - badge, 36, 8, 8}, 4, tint);
-    text(tr(status), {424 - badge, 27, badge - 32, 26}, 13, tint);
+    if (!idle) {
+        fill(cr, {398 - badge, 26, badge, 28}, 14, paint::mix(background, tint, .10));
+        fill(cr, {409 - badge, 36, 8, 8}, 4, tint);
+        text(tr(status), {424 - badge, 27, badge - 32, 26}, 13, tint);
+    }
     fill(cr, settings_button, 7, {.14, .24, .32});
     paint::label(cr, tr("tooltip.settings"), settings_button, 14, "Noto Sans, sans-serif", accent);
     fill(cr, {20, 77, 378, 1}, 0, {.21, .235, .27});
-    const char* message = playing_ || state_ == State::Visible ? "pc.focus"
-                          : state_ == State::Ready             ? "pc.open"
-                                                               : "pc.connect-vr";
+    const char* message = connection_ == Connection::RemotePlay || state_ == State::Visible ? "pc.focus"
+                          : state_ == State::Ready ? "pc.open"
+                                                   : "pc.connect-vr";
     switch (input_) {
     case InputStatus::WaitingForVR:
-        message = companion_ && app_ && app_->sync_enabled() ? "pc.wait-play" : "pc.start";
+        message = !idle                                        ? "pc.connect-keyboard"
+                  : companion_ && app_ && app_->sync_enabled() ? "pc.wait-play"
+                                                               : "pc.start";
         break;
     case InputStatus::StartingVR:
         message = "pc.starting";

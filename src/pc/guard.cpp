@@ -2,6 +2,7 @@
 // dismiss Steam's keyboard. No input, text or field values go over this channel.
 #include "guard.hpp"
 #include "desktop_session.hpp"
+#include "desktop_view.hpp"
 #include "openvr.h"
 #include <cerrno>
 #include <chrono>
@@ -17,7 +18,7 @@
 namespace {
 using Session = framekeyboard::pc::DesktopSession;
 using Handle = Session::Handle;
-constexpr char desktop[] = "valve.steam.desktop";
+using framekeyboard::pc::desktop_key;
 volatile std::sig_atomic_t interrupted{};
 void stop(int) {
     interrupted = 1;
@@ -151,7 +152,7 @@ class Guard {
             case vr::VREvent_KeyboardOpened_Global:
             case vr::VREvent_KeyboardClosed_Global:
                 session_.keyboard(event.eventType == vr::VREvent_KeyboardOpened_Global,
-                                  event.data.keyboard.overlayHandle, find(desktop),
+                                  event.data.keyboard.overlayHandle, find(desktop_key),
                                   event.eventAgeSeconds, seconds());
                 changed = true;
                 break;
@@ -162,17 +163,17 @@ class Guard {
         return changed;
     }
     void update() {
-        const auto target = find(desktop);
+        const bool dashboard = overlay_.IsDashboardVisible();
+        const auto desktop = framekeyboard::pc::desktop_view(&overlay_, dashboard);
+        const auto target = desktop.handle;
         const auto gamepad = find("valve.steam.gamepadui.keyboard");
         const auto legacy = find("system.keyboard");
-        const bool dashboard = overlay_.IsDashboardVisible();
         if ((!gamepad && !legacy) || !system_.IsTrackedDeviceConnected(vr::k_unTrackedDeviceIndex_Hmd)) {
             session_.cancel();
             return;
         }
         Session::Snapshot sample{target,
-                                 target && dashboard && overlay_.IsActiveDashboardOverlay(target) &&
-                                     visible(target),
+                                 desktop.selected,
                                  visible(gamepad),
                                  visible(legacy),
                                  visible(find("org.framekeyboard.panel")),

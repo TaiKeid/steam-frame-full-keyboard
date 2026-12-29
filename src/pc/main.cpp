@@ -158,6 +158,7 @@ int run(const fs::path& root, bool check) {
     // Settings and portable data are separate from Frame, with no update
     // helper, login service, Steam startup changes or automatic registration.
     using Status = fk::pc::InputStatus;
+    using Connection = fk::pc::StatusWindow::Connection;
     using Phase = fk::pc::SteamVrSession::Phase;
     fk::pc::SteamVrSession session;
     // Wayland resolves the task switcher icon from the desktop ID even
@@ -180,8 +181,9 @@ int run(const fs::path& root, bool check) {
         if (!window.focused()) {
             window.target(sink.target());
         }
-        return window.poll(ready, visible, raise, sink.status()) ? DesktopAction::Continue
-                                                                 : DesktopAction::Quit;
+        return window.poll(ready, visible, raise, sink.status(), Connection::SteamVR)
+                   ? DesktopAction::Continue
+                   : DesktopAction::Quit;
     };
     options.desktop_accepts_input = [&] { return !window.focused() && sink.focused_window() != 0; };
     options.desktop_wait = [&](int timeout) { return window.wait_for_editor(timeout); };
@@ -210,13 +212,14 @@ int run(const fs::path& root, bool check) {
         const auto waiting = phase == Phase::Waiting;
         const bool enabled = waiting && window.companion() && sync && sync->enabled();
         const bool playing = enabled && sync->companion().connected();
-        window.remote_play(playing, enabled && !remote_input.authorized() &&
-                                        remote_input.status() != Status::Permission);
+        const bool needs_access =
+            enabled && !remote_input.authorized() && remote_input.status() != Status::Permission;
         if (!window.poll(playing && remote_input.status() == Status::Ready, false,
                          request == fk::VrInstance::Request::Recenter,
                          enabled   ? remote_input.status()
                          : waiting ? Status::WaitingForVR
-                                   : Status::StartingVR)) {
+                                   : Status::StartingVR,
+                         playing ? Connection::RemotePlay : Connection::Idle, needs_access)) {
             break;
         }
         if (phase == Phase::Finished) {
@@ -309,7 +312,8 @@ int main(int argc, char** argv) {
             // requiring a headset, registering an overlay or requesting input.
             fk::pc::StatusWindow window;
             for (int i = 0; i < 50 && !fk::interrupted; ++i) {
-                if (!window.poll(i >= 10, false, false)) {
+                if (!window.poll(i >= 10, false, false, fk::pc::InputStatus::Ready,
+                                 fk::pc::StatusWindow::Connection::SteamVR)) {
                     break;
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));

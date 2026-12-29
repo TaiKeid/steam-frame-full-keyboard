@@ -4,26 +4,30 @@ Launch **FullKeyboard** to type into the focused PC application through KDE Plas
 
 ## Launch
 
-1. Run `./FullKeyboard` from `out/pc-linux/FullKeyboard` before or after starting SteamVR. While waiting, you can edit **Settings** and pair a Steam Frame. A second launch raises the same window.
-2. Start SteamVR and connect your headset. If using Steam Frame, enter PC VR. Full Keyboard connects automatically. Approve the desktop keyboard control request. The window should say **PC typing** and **Ready**.
+1. Run `./FullKeyboard` from `out/pc-linux/FullKeyboard` before or after starting SteamVR. While the window says **Idle**, you can change settings or pair a Steam Frame. If the app is already running, launching it again brings the window forward.
+2. Start SteamVR and connect your headset. On Steam Frame, enter PC VR. Look for **Connected to SteamVR** under the app name. If KDE asks for permission to type, check that the prompt names Full Keyboard before allowing access. The **Ready** badge means you can start typing.
 3. In SteamVR, open **Desktop**, focus an empty document in a PC application and press the Desktop keyboard button once. Steam's keyboard may appear briefly. Test typing, Shift, a held arrow, and Ctrl+A. Try another language and an emoji. Steam’s streamed dashboard search uses Steam’s own keyboard. Full Keyboard keeps the Steam Frame panel hidden for this request. Other applications’ own VR keyboard requests stay native.
-4. **Focus mode** keeps the panel visible when switching dashboard pages. PC typing pauses on other Steam pages. **Stay open over apps** allows typing into the focused PC app after closing the dashboard. Both switches save immediately. Outside the dashboard, SteamVR Input supplies the pointer and trigger for Valve Index, Oculus Touch (including Quest when reported as Touch) and Vive controllers. Steam Frame controllers retain the component-based pointer. For other controller profiles, bind the **Stay open over apps** aim and click actions in SteamVR or reopen the dashboard to use its laser. Trigger presses can also reach the game underneath.
+4. **Focus mode** keeps the panel visible when switching dashboard pages. You can type into PC apps only on the Desktop page while the dashboard is open. **Stay open over apps** allows typing into the focused PC app after closing the dashboard. Both switches save immediately. Outside the dashboard, SteamVR Input supplies the pointer and trigger for Valve Index, Oculus Touch (including Quest when reported as Touch) and Vive controllers. Steam Frame controllers retain the component-based pointer. For other controller profiles, bind the **Stay open over apps** aim and click actions in SteamVR or reopen the dashboard to use its laser. Trigger presses can also reach the game underneath.
 5. Press **×** in VR to dismiss just the panel. Summon it again with the same Desktop button. **Settings → Use Steam keyboard** gives the request back to Steam when Desktop is selected. By default, closing the **PC window**, choosing **Settings → Quit Full Keyboard**, or exiting SteamVR quits the app.
 
 The top-level `FullKeyboard` points to the keyboard executable in `bin`. Keep it together with `bin`, `lib`, `share` and the manifest. The background guard runs as a separate process of the same executable.
 
+On Steam Frame, you can also open the streamed **Desktop** window directly. With Full Keyboard running on the PC, press the keyboard button under the video to type on that PC. You can leave the SteamVR dashboard closed. This works independently of **Steam Frame Companion mode**, which is for flatscreen Steam Remote Play.
+
+The PC keyboard follows the SteamVR dashboard on every headset, even with **Device sync** off. Move or rotate the dashboard and the keyboard keeps its relative position. Drag the keyboard to change that position.
+
 ## Flatscreen Steam Remote Play
 
-The experimental companion lets Steam Frame show Full Keyboard while the paired PC delivers text and keyboard shortcuts to its focused window. It uses the same PC Unicode choices as SteamVR Desktop. You can leave SteamVR off.
+To type in a non-VR game or desktop app over Steam Remote Play, use **Steam Frame Companion mode**. Open the keyboard on Steam Frame as usual. The paired PC enters your text in the active window using the same typing method you chose for SteamVR Desktop. After setup you can leave SteamVR closed.
 
 1. Pair once in **Device sync** and finish the initial settings copy in SteamVR. Keep sync enabled on both devices. On Steam Frame, enable **Streaming support**.
-2. On the PC main window, turn on **Companion mode**. It starts off and saves only on this PC. Before streaming, click **Allow keyboard access**. Check that KDE names Full Keyboard and approve keyboard access. You can let KDE remember that choice if offered.
-3. Start a flatscreen Steam Remote Play stream from that PC. The status window shows **Steam Remote Play** while connected. Connecting or reconnecting a stream does not request permission.
-4. Open Full Keyboard on the stream. Steam Frame continues handling its local windows. Closing the stream releases held keys and disconnects the companion.
+2. In the main PC window, turn on **Steam Frame Companion mode**. Before you start streaming, click **Request typing permissions**. Check that the KDE prompt names Full Keyboard, then allow access. If KDE offers to remember your choice, you can avoid repeating this step next time.
+3. Start streaming from this PC to Steam Frame using Steam Remote Play. Look for **Connected to Remote Play** in the PC window. Starting or reconnecting a stream won't bring up a permission prompt.
+4. Click where you want to type and open Full Keyboard on Steam Frame. You can still type in local headset windows. Ending the stream releases any held keys and disconnects the companion.
 
-The shortcut bar follows the focused PC application. Picks and assignments made on the stream belong to this PC. The bar combines shared keys and macros with Run buttons that are already known to Steam Frame and available on this PC. A press refers to an existing button on the displayed PC profile. Commands and script paths stay on the PC. **Manage** still edits the Steam Frame model and retains its device ownership rules.
+The shortcut bar shows the profile for the active PC app, including any **Run** buttons available on that PC. You can share shortcuts and macros between devices. Each PC keeps its own commands, script paths and app assignments. Use **Manage** on Steam Frame to edit the headset's profiles.
 
-The first implementation targets direct IPv4 LAN streams with one identifiable PC. If broadcast discovery gets no reply, the PC checks the Steam Frame hostname. When that name uses a VPN, the paired headset can supply its local streaming address. The PC verifies the same pairing again on the direct connection. The PC checks for an active stream before opening a companion session. Sharing a network alone does not enable PC input. An unavailable companion leaves Steam’s existing stream keyboard path in place. The companion does not take over VR panel placement, run a settings copy or change another computer’s preferences.
+Full Keyboard checks for an active stream on your local IPv4 network. The companion needs to identify a single streaming PC. If Wi-Fi blocks discovery broadcasts, it tries the Steam Frame hostname. If that name points to a VPN, it verifies the pairing again at the headset's local streaming address. If the companion can't connect, you can still type through Steam Remote Play as usual. A flatscreen stream won't copy settings or move the VR keyboard between devices.
 
 ## Meta keys
 
@@ -34,7 +38,7 @@ The standard layouts use the same Meta keys on every system. The left key shows 
 | Data | Location |
 | --- | --- |
 | Settings, app overrides, shortcut profiles and pairing state | `~/.config/framekeyboard-pc/` or `$XDG_CONFIG_HOME/framekeyboard-pc/` when set to an absolute path |
-| Companion mode enabled | `companion-enabled` in the PC configuration folder |
+| Steam Frame Companion mode | `companion-enabled` in the PC configuration folder |
 | Downloaded speech models | `~/.local/share/framekeyboard-pc/models/` |
 | Theme previews | `~/.cache/framekeyboard-pc/theme-previews/` |
 | Local Run scripts | `scripts/` inside this PC’s configuration folder |
@@ -45,9 +49,11 @@ To change the distance, hold the movement line and push that hand's thumbstick u
 
 ## Editing settings on the PC
 
-Choose **Settings** in the PC window. The PC and VR views open independently and edit the same draft. **Apply** in either saves the shared changes and closes both. **Cancel** in the PC editor discards the draft and closes both. Closing the main status window quits the app unless **Companion mode** is enabled.
+You can open **Settings** on the PC, in VR or in both places. With both views open, you can see changes in either one as you make them. Choose **Apply** in either view to save and close both, or **Cancel** on the PC to discard the draft and close both. Changes under **Typing methods** take effect immediately, even if you cancel other edits.
 
-The main window’s **Companion mode** checkbox starts off and saves immediately on this PC. The **?** button explains the option. When enabled, Full Keyboard stays open between SteamVR sessions. Closing the main window hides it in the system tray. If the desktop has no tray, the window minimizes instead. Click the tray icon or launch Full Keyboard again to restore the window. Right-click the icon and choose **Quit Full Keyboard** to exit.
+By default, closing the main PC window or exiting SteamVR quits Full Keyboard. Turn on **Steam Frame Companion mode** in the main window to keep using the keyboard between SteamVR sessions. This choice applies immediately and only on this PC. Select **?** beside it for help.
+
+With this option on, closing the window minimizes Full Keyboard to the system tray. Click the tray icon or launch Full Keyboard again to reopen it. To exit, right-click the icon and choose **Quit Full Keyboard**. On desktops without a tray, the window minimizes to the taskbar instead.
 
 - Use the mouse wheel or drag the scrollbar in long lists. Press **Esc** or click outside an open dropdown to dismiss it.
 - In **Languages and Layouts → Additional languages**, choose a layout and search for a language by name. Drag a language to the insertion line in **Cycle order**, drag within the list to reorder, or drop on **Main language** to change the default. Drag an entry back to the available list to remove it. Press **Esc** to cancel a drag.
@@ -60,20 +66,22 @@ With **Grab to move** enabled, point at the panel before squeezing the grip. The
 
 ## PC input and privacy
 
-PC input needs the RemoteDesktop portal, a KWin session with libei keyboard and UTF-8 text support, and permission to follow window activations. The keyboard requests keyboard access alone. A temporary KWin script reports activation changes and application IDs for cancellation and terminal shortcuts. For a focused Gamescope window it also reports the process ID so the keyboard can verify the compositor. It does not read titles or field values. Declining or losing access leaves Steam's keyboard available. For Companion mode you can retry from the PC window. For SteamVR, quit Full Keyboard and relaunch it.
+PC input needs the RemoteDesktop portal, a KWin session with libei keyboard and UTF-8 text support, and permission to follow window activations. The keyboard requests keyboard access alone. A temporary KWin script reports activation changes and application IDs for cancellation and terminal shortcuts. For a focused Gamescope window it also reports the process ID so the keyboard can verify the compositor. It does not read titles or field values. Declining or losing access leaves Steam's keyboard available. For Steam Frame Companion mode, you can retry from the PC window. For SteamVR, quit Full Keyboard and relaunch it.
 
 Full Keyboard registers a hidden, per-user desktop entry in the applications folder under `$XDG_DATA_HOME` (normally `~/.local/share/applications/org.framekeyboard.pc.desktop`) so the portal can name it. This does not enable autostart. If you allow KDE to remember the keyboard-only permission, its restore token is stored in an owner-only file in the PC settings folder. It is never synced. KDE may still require consent again after permission is revoked or cannot be restored.
 
-Between streams, the approved companion session stays open while Companion mode and device sync remain enabled. Held keys are released, emulation stops and the app stops tracking window focus. Disable Companion mode or quit to end the session.
+If you keep **Steam Frame Companion mode** and **Device sync** on, you can reconnect without another permission request. Between streams, Full Keyboard releases held keys and stops sending input and tracking window focus. To end the approved session, turn off the companion or quit Full Keyboard.
 
 The keyboard sends shortcuts and controls as physical presses and releases. A matching plain or shifted ASCII key can also stay physically held. On Linux, Automatic checks KWin for native text input before choosing how to send non-ASCII text and emoji. ASCII text stays direct. Applications that only handle physical keys can ignore those text events. For held letter controls, turn off **Swipe typing** and **Pull for Shift**, which can defer typing until release.
 
-Open **Settings → Application modes** and toggle **Use Ctrl+Shift+U for Unicode** to choose the fallback for Automatic. The switch starts on. To set an exception, choose a mode for the last focused application and return focus to it. You can also edit saved overrides here before starting SteamVR. Changes take effect immediately and stay on this PC in `input-modes.json`, outside the shared settings draft and device sync.
+To change how Full Keyboard types in a particular app, switch to that app, return to Full Keyboard and open **Settings → Typing methods**. Choose a method under **Last active app**. You can also change previous choices under **Other apps**. Select **Automatic** to remove an exception.
 
-- **Automatic** is the default and removes a saved override. For games running in a nested Gamescope window it sends non-ASCII text through Gamescope’s input method. Full Keyboard checks that the focused process owns the socket and stops if the compositor cannot accept input. For other apps Full Keyboard asks KWin whether the focused client supports native Wayland text input. If it does, Automatic sends UTF-8 directly, even when the input method is inactive, as it can be in Kate. Otherwise it follows the switch above, including when KWin cannot answer. Detection updates as you switch apps or fields. A delivery already in progress keeps the same method. Automatic never uses the clipboard.
+Changes take effect immediately. Full Keyboard saves them in `input-modes.json` on this PC and never syncs them. **Use Ctrl+Shift+U for Unicode** controls what Automatic does when native text input is unavailable. It's on by default.
+
+- **Automatic** uses Direct when KWin reports native Wayland text support. This works in Kate even when its input method is inactive. For other apps, including those running under XWayland, the keyboard follows your **Use Ctrl+Shift+U for Unicode** setting. It also uses that setting if KWin can't answer. When you switch apps, the new choice applies to the next text you type. In nested Gamescope, Full Keyboard verifies the compositor and sends Unicode through its input method.
 - **Direct** always sends UTF-8. Use this for native Qt fields on Wayland.
 - **Compatibility** enters non-ASCII characters with Ctrl+Shift+U. It needs an active layout with U, hexadecimal digits and Space available. Unsupported apps can run shortcuts or insert literal codes. Neither method worked in the tested Qt field on XWayland.
-- **Clipboard paste** is an opt-in fallback for apps that reject both methods. Full Keyboard replaces the PC clipboard with each text chunk containing non-ASCII characters, including emoji and mixed-language phrases, then uses the app’s paste shortcut. ASCII-only text and physical shortcuts stay direct. The previous clipboard is never read or restored. Clipboard history may retain this text. This mode applies to SteamVR and Companion mode on this PC.
+- **Clipboard paste** is a last resort if neither method works. For each chunk of text containing non-ASCII characters or emoji, Full Keyboard copies the entire chunk to the PC clipboard and presses the app's paste shortcut. You'll lose the previous clipboard contents, and your clipboard history may keep the new text. Plain ASCII and shortcuts work as usual. This choice applies to both SteamVR and **Steam Frame Companion mode** on this PC.
 
 There is no automatic retry after sending text. The desktop cannot confirm whether a field inserted it.
 
@@ -81,20 +89,20 @@ Cut, Copy and Paste use the target application's shortcuts. Automatic, Direct an
 
 ## Sync with Steam Frame
 
-Run the sync-enabled build on both devices. The switch in **Settings → Device sync** starts on. Manage pairing in the PC window. In SteamVR the PC keyboard shows only a reminder to use the PC app. You can turn it off on either device to pause sync and keep the saved pairings. Turning it back on never opens a code window.
+To pair a headset, open **Settings → Device sync** in Full Keyboard on your PC. Pairing controls are available in the PC window, even when you're using SteamVR. Device sync is on by default. You can turn it off on either device without losing your pairings. Turning it back on won't open a pairing window.
 
-1. Open **Settings → Device sync** in the PC window and press **Start pairing**. If several unpaired headsets respond, select the one to pair. A window opens on Steam Frame with a six-digit code. The local keyboard can stay hidden.
-2. Enter those six digits on the PC and press **Pair**. An incorrect entry leaves the same window open for another attempt. If you close the Steam Frame window, press **Pair** again on the PC to get a fresh code. After three incorrect attempts, wait 30 seconds before starting again. **Cancel pairing** ends the request.
-3. Choose **Steam Frame → PC** or **PC → Steam Frame** to decide which saved preferences and shortcut profiles to use first. You can pair before starting SteamVR. The first copy waits for that Steam Frame to stream from that PC. Keyboard handoff and dashboard following work as soon as the paired stream connects, even while you decide which preferences to copy. Settings, shortcut profiles and speech model downloads wait for that choice.
-4. After the first copy, the latest saved set wins. An untouched editor follows incoming changes. Pending edits, composition or typing defer incoming changes. Keep both system clocks set automatically.
+1. Select **Start pairing**. If you see several headsets, select yours. A separate Full Keyboard window on Steam Frame will show a six-digit code.
+2. Enter the code on your PC and select **Pair**. If you mistype it, try again in the same window. If you closed the window on Steam Frame, select **Pair** again to get a new code. After three incorrect attempts, wait 30 seconds. Choose **Cancel** to stop pairing.
+3. Choose **Steam Frame → PC** or **PC → Steam Frame** to decide whose settings and shortcut profiles to use. You can pair before starting SteamVR. Once you choose a direction and start a SteamVR stream, Full Keyboard copies your preferences and profiles and begins downloading any missing speech models. Keyboard handoff works as soon as the paired stream connects.
+4. From then on, both devices use the most recently saved settings and profiles. Keep both clocks set automatically. If you're typing or editing settings, Full Keyboard waits for you to finish before applying changes from the other device.
 
-Both devices can remember several links. A check mark identifies the connected device. Only the current SteamVR connection exchanges settings and shortcut profiles. To remove one link, press **Unpair** beside its name on either device. This takes effect locally at once. If the other device is offline it can still list the old link until the next contact. You can remove its entry there too.
+Both devices can remember several links. A check mark identifies the connected device. Settings and shortcut profiles sync only between the PC and headset in the current SteamVR session. To remove one link, press **Unpair** beside its name on either device. This takes effect locally at once. If the other device is offline it can still list the old link until the next contact. You can remove its entry there too.
 
 With sync enabled on both devices, the keyboard follows the selected dashboard page throughout the stream. Switch from a local window on Steam Frame to SteamVR Desktop and an open Steam Frame keyboard moves to the PC. Switch back and the PC keyboard moves to Steam Frame. A closed keyboard stays closed. Ending the stream while using Desktop also returns an open PC keyboard to Steam Frame. You can summon Steam Frame’s keyboard directly in a local window on Steam Frame.
 
 The streamed Steam library and Search belong to the PC, so opening Search does not hand the keyboard to Steam Frame. Steam handles search input directly. No special Steam launch options are needed. Closing the dashboard alone does not switch devices. If the destination dashboard is closed, the incoming keyboard can appear over the scene until you open the dashboard. This leaves your saved **Stay open over apps** choice unchanged.
 
-The paired PC panel follows the SteamVR dashboard. Size and bend travel with the panel. When connecting or switching pages, the keyboard uses its position relative to the headset at that instant, then follows the destination dashboard. This accounts for the different heights of the SteamVR Desktop and Gamescope bar. Each side uses its own tracking space. If a link drops, the other device can use the last headset-relative placement saved when the keyboard moved. Looking around alone does not send new placement updates. The handoff sends no held keys, typing target or draft text.
+Size and bend travel with the panel. When connecting or switching pages, the keyboard uses its position relative to the headset at that instant, then follows the destination dashboard. This accounts for the different heights of the SteamVR Desktop and Gamescope bar. Each side uses its own tracking space. If a link drops, the other device can use the last headset-relative placement saved when the keyboard moved. Looking around alone does not send new placement updates. The handoff sends no held keys, typing target or draft text.
 
 Both sides use local copies of layouts, languages and themes. Sync copies the selected IDs and favorites. Install any custom profiles on both devices before selecting them. Shortcut and macro buttons travel with their profiles. Run buttons, commands, scripts, application assignments, learned words, server addresses, startup and replacement options, absolute room coordinates, and PC input overrides stay local.
 
@@ -110,7 +118,7 @@ On Linux the PC checks the remote SteamVR headset identity against the pairing. 
 
 ## Optional startup
 
-With **Companion mode** off, each launch waits for one SteamVR session and exits when that session ends. To register this folder for future sessions, run `./FullKeyboard --enable-autostart` while SteamVR is running. Before moving or deleting the folder, use `./FullKeyboard --disable-autostart` from the same location. These commands only configure startup. SteamVR starts the same PC typing app, subject to the same keyboard permission.
+With **Steam Frame Companion mode** off, each launch waits for one SteamVR session and exits when that session ends. To register this folder for future sessions, run `./FullKeyboard --enable-autostart` while SteamVR is running. Before moving or deleting the folder, use `./FullKeyboard --disable-autostart` from the same location. These commands only configure startup. SteamVR starts the same PC typing app, subject to the same keyboard permission.
 
 ## Checks
 
@@ -120,7 +128,7 @@ Run `./FullKeyboard --check-window` on the PC to show the status window for one 
 
 `./FullKeyboard --check` loads the profiles and renders offscreen without initializing SteamVR. For a live test, use a normal desktop session with the native Linux Steam client, a working Vulkan driver and SteamVR. The package relies on a compatible system C/C++ runtime, display and graphics stack, fonts and XKB data. Dictation uses the host's Python 3 and PipeWire recorder. SteamOS replacement, the Steam Frame updater and game streaming integration are excluded.
 
-The background guard acts only on fresh Desktop keyboard openings while that overlay is active and visible. It waits for the matching close event and checks both native panels are hidden. The VR process must present its keyboard and acknowledge that request. On a stall, failure or explicit fallback, the guard tries to reopen the stock keyboard for the same selected Desktop. A competing request always wins. Only an already active panel can stay open across dashboard changes. OpenVR's hide call has no target argument. A race between the final event check and that call remains possible.
+The background guard only handles new requests from the visible SteamVR Desktop overlay. With the dashboard open, Desktop must be the active tab. With it closed, the streamed Desktop window must have its own keyboard control. It waits for the matching close event and checks both native panels are hidden. The VR process must present its keyboard and acknowledge that request. On a stall, failure or explicit fallback, the guard tries to reopen the stock keyboard for the same selected Desktop. A competing request always wins. Only an already active panel can stay open across dashboard changes. OpenVR's hide call has no target argument. A race between the final event check and that call remains possible.
 
 ## Build
 

@@ -2,6 +2,7 @@
 #include "framekeyboard/app.hpp"
 #include "pc/status_window.hpp"
 #include <SDL.h>
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -109,10 +110,31 @@ void exercise() {
     window.bind(app);
     auto* desktop = window.handle();
     check(desktop && !window.companion(), "companion must default off");
+    using Connection = pc::StatusWindow::Connection;
+    Connection connection = Connection::Idle;
+    bool needs_access = false;
+    const auto subtitle = [&](Connection session, pc::InputStatus input, const char* key) {
+        std::vector<LabelFit> labels;
+        record_label_fits(&labels);
+        const bool open = window.poll(input == pc::InputStatus::Ready, false, false, input, session);
+        record_label_fits(nullptr);
+        const auto expected = app.localization().text(key);
+        check(open && std::any_of(
+                          labels.begin(), labels.end(),
+                          [&](const LabelFit& label) { return label.text == expected && !label.cut; }),
+              "missing or truncated connection subtitle");
+    };
+    // Permission can be requested before a stream. Changing sessions alone
+    // must update the subtitle even when keyboard readiness is unchanged.
+    subtitle(Connection::Idle, pc::InputStatus::Permission, "pc.idle");
+    subtitle(Connection::SteamVR, pc::InputStatus::Permission, "pc.connected-steamvr");
+    subtitle(Connection::SteamVR, pc::InputStatus::Ready, "pc.connected-steamvr");
+    subtitle(Connection::RemotePlay, pc::InputStatus::Ready, "pc.connected-remote-play");
+    subtitle(Connection::Idle, pc::InputStatus::WaitingForVR, "pc.idle");
     const auto poll = [&]() {
         while (sd_bus_process(raw, nullptr) > 0) {
         }
-        return window.poll(false, false, false, pc::InputStatus::WaitingForVR);
+        return window.poll(false, false, false, pc::InputStatus::WaitingForVR, connection, needs_access);
     };
     auto wait = [&](auto test, const char* message) {
         const auto end = std::chrono::steady_clock::now() + 3s;
@@ -145,11 +167,14 @@ void exercise() {
     click(374, 169);
     click(50, 171);
     check(window.companion() && fs::is_regular_file(opts.config_dir / "companion-enabled"), "enable");
-    window.remote_play(true, true);
+    needs_access = true;
     check(poll() && !window.take_access_request(), "stream triggered a permission prompt");
     click(100, 104);
     check(window.take_access_request() && !window.take_access_request(), "manual access request");
-    window.remote_play(false, false);
+    needs_access = false;
+    connection = Connection::RemotePlay;
+    check(poll() && !window.take_access_request(), "stream triggered a second permission prompt");
+    connection = Connection::Idle;
     wait([&] { return !service.empty(); }, "registration");
     bool icon{};
     check(sd_bus_call_method_async(raw, nullptr, service.c_str(), "/StatusNotifierItem",

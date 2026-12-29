@@ -15,11 +15,13 @@ class SettingsWindow;
 // including the hidden-panel path; there is no second rendering timer.
 class StatusWindow {
   public:
+    enum class Connection { Idle, SteamVR, RemotePlay };
     explicit StatusWindow(InputStatus input = InputStatus::Ready);
     ~StatusWindow();
     StatusWindow(const StatusWindow&) = delete;
     StatusWindow& operator=(const StatusWindow&) = delete;
-    bool poll(bool ready, bool visible, bool raise, InputStatus input = InputStatus::Ready);
+    bool poll(bool ready, bool visible, bool raise, InputStatus input = InputStatus::Ready,
+              Connection connection = Connection::Idle, bool needs_access = false);
     void bind(App& app, ModeControls modes = {});
     bool companion() const { return companion_; }
     bool tray_ready() const { return tray_ && tray_->available(); }
@@ -27,10 +29,6 @@ class StatusWindow {
     bool focused() const;
     bool wait_for_editor(int timeout) const;
     void target(const ModeTarget& target);
-    void remote_play(bool active, bool needs_access = false) {
-        playing_ = active;
-        needs_access_ = needs_access;
-    }
     bool take_access_request() { return std::exchange(access_request_, false); }
 
   private:
@@ -43,8 +41,9 @@ class StatusWindow {
     std::unique_ptr<SDL_Window, void (*)(SDL_Window*)> window_;
     State state_{State::Connecting};
     InputStatus input_;
-    bool companion_{}, hidden_{}, help_{}, save_failed_{}, playing_{}, shown_play_{};
-    bool needs_access_{}, shown_access_{}, access_pressed_{}, access_request_{};
+    Connection connection_{Connection::Idle};
+    bool companion_{}, hidden_{}, help_{}, save_failed_{};
+    bool needs_access_{}, access_pressed_{}, access_request_{};
     bool companion_pressed_{}, help_pressed_{};
     std::unique_ptr<Tray> tray_;
     bool pressed_{};
