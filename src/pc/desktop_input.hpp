@@ -6,8 +6,10 @@
 #include "unicode_mode.hpp"
 #include <chrono>
 #include <liboeffis.h>
+#include <map>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace framekeyboard::pc {
 // One keyboard-only RemoteDesktop grant per explicit PC typing launch.
@@ -76,6 +78,7 @@ class DesktopInput final : public KeySink {
     void connect(int fd);
     void portal_events();
     void device_event(ei_event* event);
+    void select_devices();
     void release_all();
     void key(int code, bool pressed);
     Delivery unicode_modifiers();
@@ -94,8 +97,18 @@ class DesktopInput final : public KeySink {
     Status status_{Status::WaitingForVR};
     std::chrono::steady_clock::time_point deadline_{};
     ei* connection_{};
-    ei_seat* seat_{};
-    ei_device* keyboard_{};
+    using Seat = std::unique_ptr<ei_seat, decltype(&ei_seat_unref)>;
+    std::vector<Seat> seats_;
+    ei_seat* seat_{}; // borrowed from seats_ until this seat is removed
+    struct Device {
+        std::unique_ptr<ei_device, decltype(&ei_device_unref)> handle;
+        bool resumed{}, emulating{};
+        xkb_mod_mask_t depressed{}, latched{}, locked{};
+        xkb_layout_index_t group{};
+        explicit Device(ei_device* d) : handle(ei_device_ref(d), ei_device_unref) {}
+    };
+    std::map<ei_device*, Device> devices_;
+    ei_device* keyboard_{}; // both borrowed from devices_, possibly the same device
     ei_device* text_{};
     bool keys_live_{}, text_live_{}, reset_{};
     struct Entry {

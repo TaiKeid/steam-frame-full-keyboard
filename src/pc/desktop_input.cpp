@@ -190,15 +190,10 @@ void DesktopInput::end(Status reason) {
         ei_dispatch(connection_);
     }
     keys_live_ = text_live_ = false;
-    if (keyboard_) {
-        keyboard_ = ei_device_unref(keyboard_);
-    }
-    if (text_) {
-        text_ = ei_device_unref(text_);
-    }
-    if (seat_) {
-        seat_ = ei_seat_unref(seat_);
-    }
+    keyboard_ = text_ = nullptr;
+    devices_.clear();
+    seat_ = nullptr;
+    seats_.clear();
     if (connection_) {
         connection_ = ei_unref(connection_);
     }
@@ -219,10 +214,9 @@ void DesktopInput::device_event(ei_event* event) {
     switch (ei_event_get_type(event)) {
     case EI_EVENT_SEAT_ADDED: {
         auto* seat = ei_event_get_seat(event);
-        if (!seat_ && ei_seat_has_capability(seat, EI_DEVICE_CAP_KEYBOARD) &&
+        if (ei_seat_has_capability(seat, EI_DEVICE_CAP_KEYBOARD) &&
             ei_seat_has_capability(seat, EI_DEVICE_CAP_TEXT)) {
-            seat_ = ei_seat_ref(seat);
-            ei_seat_bind_capabilities(seat_, EI_DEVICE_CAP_KEYBOARD, EI_DEVICE_CAP_TEXT, nullptr);
+            seats_.push_back(Seat(ei_seat_ref(seat), ei_seat_unref));
         }
         break;
     }
@@ -230,70 +224,72 @@ void DesktopInput::device_event(ei_event* event) {
         if (seat_ && ei_event_get_seat(event) == seat_) {
             // libei has already removed the devices. Drop this seat too,
             // keeping the authorized connection for its replacement.
-            seat_ = ei_seat_unref(seat_);
+            seat_ = nullptr;
             reset_ = true;
             status_ = Status::Connecting;
             deadline_ = Clock::now() + negotiation_limit;
         }
+        std::erase_if(seats_, [&](const Seat& seat) { return seat.get() == ei_event_get_seat(event); });
         break;
     case EI_EVENT_DEVICE_ADDED:
-        if (!seat_ || ei_device_get_seat(d) != seat_) {
-            break;
-        }
-        if (!keyboard_ && ei_device_has_capability(d, EI_DEVICE_CAP_KEYBOARD)) {
-            keyboard_ = ei_device_ref(d);
-            group_ = 0;
-            read_ei_keymap(d, context_, keymap_);
-            state_.reset(keymap_ ? xkb_state_new(keymap_.get()) : nullptr);
-        }
-        if (!text_ && ei_device_has_capability(d, EI_DEVICE_CAP_TEXT)) {
-            text_ = ei_device_ref(d);
+        if (seat_ && ei_device_get_seat(d) == seat_ &&
+            (ei_device_has_capability(d, EI_DEVICE_CAP_KEYBOARD) ||
+             ei_device_has_capability(d, EI_DEVICE_CAP_TEXT))) {
+            devices_.try_emplace(d, d);
         }
         break;
     case EI_EVENT_KEYBOARD_MODIFIERS:
-        if (d == keyboard_ && state_) {
-            group_ = ei_event_keyboard_get_xkb_group(event);
-            xkb_state_update_mask(state_.get(), ei_event_keyboard_get_xkb_mods_depressed(event),
-                                  ei_event_keyboard_get_xkb_mods_latched(event),
-                                  ei_event_keyboard_get_xkb_mods_locked(event), 0, 0, group_);
+        if (auto it = devices_.find(d); it != devices_.end()) {
+            // The compositor may send a replacement's current modifiers
+            // before retiring the previous keyboard.
+            auto& info = it->second;
+            info.group = ei_event_keyboard_get_xkb_group(event);
+            info.depressed = ei_event_keyboard_get_xkb_mods_depressed(event);
+            info.latched = ei_event_keyboard_get_xkb_mods_latched(event);
+            info.locked = ei_event_keyboard_get_xkb_mods_locked(event);
+            if (d == keyboard_ && state_) {
+                group_ = info.group;
+                xkb_state_update_mask(state_.get(), info.depressed, info.latched, info.locked, 0, 0,
+                                      group_);
+            }
         }
         break;
     case EI_EVENT_DEVICE_RESUMED:
-        if (d == keyboard_ || d == text_) {
-            ei_device_start_emulating(d, ++sequence_);
-            if (d == keyboard_) {
-                keys_live_ = true;
-            }
-            if (d == text_) {
-                text_live_ = true;
-            }
+        if (auto it = devices_.find(d); it != devices_.end()) {
+            it->second.resumed = true;
         }
         break;
     case EI_EVENT_DEVICE_PAUSED:
     case EI_EVENT_DEVICE_REMOVED:
-        if (d == keyboard_ || d == text_) {
-            reset_ = true;
-            // Pause/removal releases keys at the compositor. Loss of just
-            // the text device must still release the separate keyboard.
-            if (d == keyboard_) {
-                keys_live_ = false;
+        if (auto it = devices_.find(d); it != devices_.end()) {
+            auto& info = it->second;
+            info.resumed = info.emulating = false;
+            info.depressed = info.latched = info.locked = 0;
+            if (d == keyboard_ || d == text_) {
+                reset_ = true;
+                // A paused keyboard has already dropped its keys. Losing
+                // just the text device still requires releasing our holds.
+                if (d == keyboard_) {
+                    keys_live_ = false;
+                }
+                if (d == text_) {
+                    text_live_ = false;
+                }
+                release_all();
+                status_ = Status::Connecting;
+                deadline_ = Clock::now() + negotiation_limit;
             }
-            if (d == text_) {
-                text_live_ = false;
-            }
-            release_all();
             if (ei_event_get_type(event) == EI_EVENT_DEVICE_REMOVED) {
                 if (d == keyboard_) {
-                    keyboard_ = ei_device_unref(keyboard_);
+                    keyboard_ = nullptr;
                     state_.reset();
                     keymap_.reset();
                 }
                 if (d == text_) {
-                    text_ = ei_device_unref(text_);
+                    text_ = nullptr;
                 }
+                devices_.erase(it);
             }
-            status_ = Status::Connecting;
-            deadline_ = Clock::now() + negotiation_limit;
         }
         break;
     case EI_EVENT_DISCONNECT:
@@ -303,6 +299,51 @@ void DesktopInput::device_event(ei_event* event) {
         break;
     default:
         break;
+    }
+}
+
+void DesktopInput::select_devices() {
+    // Keep an existing assignment through a pause. After removal, use
+    // only a single eligible survivor, regardless of announcement order.
+    auto select = [&](ei_device*& current, ei_device_capability capability) {
+        if (!current) {
+            ei_device* candidate = nullptr;
+            for (const auto& [d, info] : devices_) {
+                if (info.resumed && ei_device_has_capability(d, capability)) {
+                    if (candidate) {
+                        return false;
+                    }
+                    candidate = d;
+                }
+            }
+            if (!candidate) {
+                return false;
+            }
+            current = candidate;
+            if (capability == EI_DEVICE_CAP_KEYBOARD) {
+                read_ei_keymap(current, context_, keymap_);
+                state_.reset(keymap_ ? xkb_state_new(keymap_.get()) : nullptr);
+            }
+        }
+        auto& info = devices_.at(current);
+        if (!info.resumed) {
+            return false;
+        }
+        if (capability == EI_DEVICE_CAP_KEYBOARD && state_) {
+            group_ = info.group;
+            xkb_state_update_mask(state_.get(), info.depressed, info.latched, info.locked, 0, 0, group_);
+        }
+        if (!info.emulating) {
+            ei_device_start_emulating(current, ++sequence_);
+            info.emulating = true;
+        }
+        return true;
+    };
+    if (!keys_live_) {
+        keys_live_ = select(keyboard_, EI_DEVICE_CAP_KEYBOARD);
+    }
+    if (!text_live_) {
+        text_live_ = select(text_, EI_DEVICE_CAP_TEXT);
     }
 }
 
@@ -321,6 +362,15 @@ bool DesktopInput::pump() {
             end(status_);
             return false;
         }
+    }
+    // A replacement can arrive before its predecessor leaves. Process the
+    // entire batch before binding, without guessing between eligible seats.
+    if (!seat_ && seats_.size() == 1) {
+        seat_ = seats_.front().get();
+        ei_seat_bind_capabilities(seat_, EI_DEVICE_CAP_KEYBOARD, EI_DEVICE_CAP_TEXT, nullptr);
+    }
+    if (seat_ && (!keys_live_ || !text_live_)) {
+        select_devices();
     }
     auto next = read_focus_();
     if (portal_ && (!terminal_->attached() || (!terminal_->reported() && Clock::now() >= deadline_))) {

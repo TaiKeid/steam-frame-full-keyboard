@@ -37,6 +37,7 @@ struct Receiver {
     std::vector<std::string> commits;
     std::vector<char> order;
     bool closed{};
+    int resumed{};
     int connect() {
         check(server && eis_set_flag(server, EIS_FLAG_DEVICE_READY) == 0 &&
                   eis_setup_backend_fd(server) == 0,
@@ -95,6 +96,7 @@ struct Receiver {
                 break;
             case EIS_EVENT_DEVICE_READY:
                 eis_device_resume(eis_event_get_device(e));
+                ++resumed;
                 break;
             case EIS_EVENT_KEYBOARD_KEY:
                 order.push_back('K');
@@ -207,11 +209,69 @@ void transport() {
     check(!input.commit_text("x") && input.take_input_reset() && input.commit_text("x"),
           "replacement must bind and keep the input reset barrier");
     r.until([&] { return r.commits.size() == 3; });
+    // Advertise two candidates before losing the original. Neither is
+    // usable until the receiver withdraws the extra one.
+    const auto add_seat = [&](const char* name) {
+        auto* candidate = eis_client_new_seat(r.client, name);
+        eis_seat_configure_capability(candidate, EIS_DEVICE_CAP_KEYBOARD);
+        eis_seat_configure_capability(candidate, EIS_DEVICE_CAP_TEXT);
+        eis_seat_add(candidate);
+        return candidate;
+    };
+    auto* early = add_seat("early");
+    auto* extra = add_seat("extra");
+    eis_seat_remove(r.seat);
+    r.keyboard = eis_device_unref(r.keyboard);
+    r.text = eis_device_unref(r.text);
+    eis_seat_unref(r.seat);
+    r.seat = early;
+    r.until([&] { return !input.pump(); });
+    r.dispatch();
+    check(!r.keyboard && !input.text_available(), "ambiguous seat bound");
+    eis_seat_remove(extra);
+    eis_seat_unref(extra);
+    r.until([&] { return input.pump(); });
+    check(!input.commit_text("x") && input.take_input_reset(), "early seat lost reset barrier");
     input.send(KEY_F2, 1);
     r.until([&] { return r.keys.size() == 11; });
     eis_client_disconnect(r.client);
     r.until([&] { return !input.pump(); });
     check(input.take_input_reset() && !input.commit_text("x"), "disconnect gate");
+}
+void overlapping_devices() {
+    for (bool keyboard : {true, false}) {
+        Receiver r;
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        auto* original = keyboard ? r.keyboard : r.text;
+        const int before = r.resumed;
+        if (keyboard) {
+            r.layout = "us";
+            r.add_keyboard();
+        } else {
+            r.text = eis_seat_new_device(r.seat);
+            eis_device_configure_name(r.text, "Replacement text");
+            eis_device_configure_capability(r.text, EIS_DEVICE_CAP_TEXT);
+            eis_device_add(r.text);
+        }
+        r.until([&] {
+            check(input.pump(), "early device interrupted current input");
+            return r.resumed > before;
+        });
+        if (keyboard) {
+            eis_device_keyboard_send_xkb_modifiers(r.keyboard, 1, 0, 0, 0);
+        }
+        r.dispatch();
+        check(input.pump() && !input.take_input_reset(), "replacement took over early");
+        eis_device_remove(original);
+        eis_device_unref(original);
+        r.until([&] { return input.pump() && input.take_input_reset(); });
+        if (keyboard) {
+            check(input.matches_plain_key(KEY_Z, XKB_KEY_Z), "lost new keymap or modifier mask");
+        }
+        check(input.commit_text("x"), "replacement unable to type");
+        r.until([&] { return r.commits.size() == 1; });
+    }
 }
 void unicode_entry() {
     Receiver r;
@@ -627,6 +687,7 @@ void app_input() {
 int main() {
     try {
         transport();
+        overlapping_devices();
         unicode_entry();
         unicode_modifiers();
         remapped_modifiers();
