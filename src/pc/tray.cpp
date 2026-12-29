@@ -1,4 +1,7 @@
 #include "tray.hpp"
+#include "app_icon.hpp"
+#include <arpa/inet.h>
+#include <cerrno>
 #include <string_view>
 #include <systemd/sd-bus.h>
 #include <utility>
@@ -13,6 +16,34 @@ constexpr auto item_type = "org.kde.StatusNotifierItem";
 constexpr auto menu_type = "com.canonical.dbusmenu";
 constexpr auto unprivileged = SD_BUS_VTABLE_UNPRIVILEGED;
 constexpr auto constant = SD_BUS_VTABLE_PROPERTY_CONST;
+
+// Supply the pixels directly. Tray hosts can run outside the app's icon
+// search path and may choose a different size when the panel moves.
+int icon_pixmaps(sd_bus_message* reply) {
+    int result = sd_bus_message_open_container(reply, 'a', "(iiay)");
+    if (result < 0) {
+        return result;
+    }
+    for (int size : {16, 22, 32, 44, 64}) {
+        auto image = app_icon::pixels(size);
+        if (!image) {
+            return -ENOMEM;
+        }
+        // StatusNotifierItem expects packed ARGB32 in network byte order.
+        auto* pixels = reinterpret_cast<std::uint32_t*>(cairo_image_surface_get_data(image.get()));
+        for (int i = 0; i < size * size; ++i) {
+            pixels[i] = htonl(pixels[i]);
+        }
+        if ((result = sd_bus_message_open_container(reply, 'r', "iiay")) < 0 ||
+            (result = sd_bus_message_append(reply, "ii", size, size)) < 0 ||
+            (result = sd_bus_message_append_array(reply, 'y', pixels, sizeof(*pixels) * size * size)) <
+                0 ||
+            (result = sd_bus_message_close_container(reply)) < 0) {
+            return result;
+        }
+    }
+    return sd_bus_message_close_container(reply);
+}
 } // namespace
 
 struct Tray::State {
@@ -65,6 +96,9 @@ struct Tray::State {
     static int property(sd_bus*, const char*, const char*, const char* name, sd_bus_message* reply,
                         void*, sd_bus_error*) {
         std::string_view key(name);
+        if (key == "IconPixmap") {
+            return icon_pixmaps(reply);
+        }
         if (key == "Menu") {
             return sd_bus_message_append(reply, "o", menu);
         }
@@ -77,7 +111,7 @@ struct Tray::State {
         const char* value = key == "Category"        ? "ApplicationStatus"
                             : key == "Id"            ? "framekeyboard-pc"
                             : key == "Status"        ? "Active"
-                            : key == "IconName"      ? "input-keyboard"
+                            : key == "IconName"      ? ""
                             : key == "TextDirection" ? "ltr"
                                                      : "Full Keyboard";
         return sd_bus_message_append(reply, "s", value);
@@ -127,6 +161,7 @@ struct Tray::State {
             SD_BUS_PROPERTY("Title", "s", property, 0, constant),
             SD_BUS_PROPERTY("Status", "s", property, 0, constant),
             SD_BUS_PROPERTY("IconName", "s", property, 0, constant),
+            SD_BUS_PROPERTY("IconPixmap", "a(iiay)", property, 0, constant),
             SD_BUS_PROPERTY("Menu", "o", property, 0, constant),
             SD_BUS_PROPERTY("ItemIsMenu", "b", property, 0, constant),
             SD_BUS_METHOD("Activate", "ii", "", activate, unprivileged),

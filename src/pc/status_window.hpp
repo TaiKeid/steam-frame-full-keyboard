@@ -27,7 +27,11 @@ class StatusWindow {
     bool focused() const;
     bool wait_for_editor(int timeout) const;
     void target(const ModeTarget& target);
-    void remote_play(bool active) { playing_ = active; }
+    void remote_play(bool active, bool needs_access = false) {
+        playing_ = active;
+        needs_access_ = needs_access;
+    }
+    bool take_access_request() { return std::exchange(access_request_, false); }
 
   private:
     enum class State { Connecting, Ready, Visible };
@@ -40,6 +44,7 @@ class StatusWindow {
     State state_{State::Connecting};
     InputStatus input_;
     bool companion_{}, hidden_{}, help_{}, save_failed_{}, playing_{}, shown_play_{};
+    bool needs_access_{}, shown_access_{}, access_pressed_{}, access_request_{};
     bool companion_pressed_{}, help_pressed_{};
     std::unique_ptr<Tray> tray_;
     bool pressed_{};

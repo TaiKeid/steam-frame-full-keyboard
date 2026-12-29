@@ -91,7 +91,8 @@ for file in "$stage"/bin/* "$stage"/lib/lib{anthy,anthydic,ibus}*.so* "$stage"/l
     done <<< "$deps"
 done
 # Check from outside the tree, with a disposable user profile.
-test -f "$stage/lib/liboeffis.so.1"
+# The keyboard-only portal and the tray use the host's libsystemd.
+test -x "$stage/bin/framekeyboard-pc"
 for engine in framekeyboard-whisper framekeyboard-cohere; do
     deps=$(env -u LD_LIBRARY_PATH ldd "$stage/lib/framekeyboard/$engine")
     if grep -q 'not found' <<<"$deps"; then

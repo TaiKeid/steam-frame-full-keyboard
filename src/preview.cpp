@@ -1,3 +1,4 @@
+#include "app_icon.hpp"
 #include "framekeyboard/app.hpp"
 #include "framekeyboard/updates.hpp"
 #include <SDL.h>
@@ -16,6 +17,7 @@ struct QuitSDL {
 };
 } // namespace
 int run_preview(App& app, double duration) {
+    SDL_SetHint("SDL_APP_ID", "framekeyboard");
     require(SDL_Init(SDL_INIT_VIDEO) == 0);
     QuitSDL cleanup;
     std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
@@ -23,6 +25,7 @@ int run_preview(App& app, double duration) {
                          800, SDL_WINDOW_RESIZABLE),
         SDL_DestroyWindow);
     require(window != nullptr);
+    app_icon::set_window(window.get());
     std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> renderer(
         SDL_CreateRenderer(window.get(), -1, SDL_RENDERER_SOFTWARE), SDL_DestroyRenderer);
     require(renderer != nullptr);

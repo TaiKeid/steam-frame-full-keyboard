@@ -28,6 +28,32 @@ int register_item(sd_bus_message* msg, void* data, sd_bus_error*) {
 int hosted(sd_bus*, const char*, const char*, const char*, sd_bus_message* reply, void*, sd_bus_error*) {
     return sd_bus_message_append(reply, "b", 1);
 }
+int icon_reply(sd_bus_message* msg, void* data, sd_bus_error*) {
+    if (sd_bus_message_enter_container(msg, 'v', "a(iiay)") <= 0 ||
+        sd_bus_message_enter_container(msg, 'a', "(iiay)") <= 0) {
+        return 1;
+    }
+    for (int size : {16, 22, 32, 44, 64}) {
+        int w{}, h{};
+        const void* bytes{};
+        std::size_t length{};
+        if (sd_bus_message_enter_container(msg, 'r', "iiay") <= 0 ||
+            sd_bus_message_read(msg, "ii", &w, &h) <= 0 || w != size || h != size ||
+            sd_bus_message_read_array(msg, 'y', &bytes, &length) <= 0 || length != 4u * size * size ||
+            sd_bus_message_exit_container(msg) < 0) {
+            return 1;
+        }
+        // Transparent corner and an opaque blue point below the
+        // space bar, in ARGB order on both little- and big-endian hosts.
+        auto* pixels = static_cast<const unsigned char*>(bytes);
+        auto* blue = pixels + 4 * ((size * 31 / 44) * size + size / 2);
+        if (pixels[0] != 0 || blue[0] != 255 || blue[1] > 110 || blue[2] < 180 || blue[3] < 240) {
+            return 1;
+        }
+    }
+    *static_cast<bool*>(data) = true;
+    return 1;
+}
 int layout_reply(sd_bus_message* msg, void* data, sd_bus_error*) {
     uint32_t version{};
     const bool valid = sd_bus_message_read(msg, "u", &version) > 0 && version == 1 &&
@@ -119,7 +145,18 @@ void exercise() {
     click(374, 169);
     click(50, 171);
     check(window.companion() && fs::is_regular_file(opts.config_dir / "companion-enabled"), "enable");
+    window.remote_play(true, true);
+    check(poll() && !window.take_access_request(), "stream triggered a permission prompt");
+    click(100, 104);
+    check(window.take_access_request() && !window.take_access_request(), "manual access request");
+    window.remote_play(false, false);
     wait([&] { return !service.empty(); }, "registration");
+    bool icon{};
+    check(sd_bus_call_method_async(raw, nullptr, service.c_str(), "/StatusNotifierItem",
+                                   "org.freedesktop.DBus.Properties", "Get", icon_reply, &icon, "ss",
+                                   "org.kde.StatusNotifierItem", "IconPixmap") >= 0,
+          "request tray icon");
+    wait([&] { return icon; }, "tray icon sizes, transparency or ARGB ordering");
     bool layout{};
     check(sd_bus_call_method_async(raw, nullptr, service.c_str(), "/Menu", "com.canonical.dbusmenu",
                                    "GetLayout", layout_reply, &layout, "iias", 0, -1, 0) >= 0,

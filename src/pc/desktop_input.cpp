@@ -6,7 +6,6 @@
 #include <fcntl.h>
 #include <glib.h>
 #include <linux/input-event-codes.h>
-#include <poll.h>
 #include <unistd.h>
 
 namespace framekeyboard::pc {
@@ -83,20 +82,15 @@ KeyState shifted_state(xkb_state* active, const std::set<int>& shifts) {
     return probe;
 }
 } // namespace
-DesktopInput::DesktopInput(std::filesystem::path directory) : modes_(std::move(directory)) {
+DesktopInput::DesktopInput(std::filesystem::path directory)
+    : config_(directory), modes_(std::move(directory)) {
 }
 void DesktopInput::request_access() {
-    if (status_ != Status::WaitingForVR) {
+    if (portal_ || status_ != Status::WaitingForVR) {
         return;
     }
     status_ = Status::Permission;
-    portal_.reset(oeffis_new(nullptr));
-    if (!portal_) {
-        status_ = Status::Denied;
-        return;
-    }
-    // No screen, pointer, clipboard, persistence token or login integration.
-    oeffis_create_session(portal_.get(), OEFFIS_DEVICE_KEYBOARD);
+    portal_ = std::make_unique<KeyboardPortal>(config_);
 }
 
 DesktopInput::DesktopInput(int fd, FocusReader reader) : read_focus_(std::move(reader)) {
@@ -126,35 +120,75 @@ void DesktopInput::connect(int fd) {
     status_ = Status::Connecting;
 }
 
-void DesktopInput::portal_events() {
-    pollfd fd{oeffis_get_fd(portal_.get()), POLLIN, 0};
-    if (poll(&fd, 1, 0) > 0) {
-        oeffis_dispatch(portal_.get());
+void DesktopInput::portal_events(bool want_input) {
+    using Phase = KeyboardPortal::Status;
+    const auto phase = portal_->poll(want_input);
+    if (phase == Phase::Denied || phase == Phase::Closed) {
+        end(granted_ ? Status::Lost : Status::Denied);
+        return;
     }
-    while (portal_) {
-        const auto event = oeffis_get_event(portal_.get());
-        if (event == OEFFIS_EVENT_NONE) {
+    if (phase == Phase::Asking) {
+        return;
+    }
+    granted_ = true;
+    if (!want_input) {
+        return;
+    }
+    if (phase != Phase::Connected) {
+        status_ = Status::Connecting;
+        return;
+    }
+    if (!connection_) {
+        connect(portal_->take_fd());
+        if (!connection_) {
             return;
         }
-        if (event != OEFFIS_EVENT_CONNECTED_TO_EIS || connection_) {
-            end(connection_ ? Status::Lost : Status::Denied);
-            return;
-        }
+    }
+    if (!terminal_) {
         const char* bus = std::getenv("DBUS_SESSION_BUS_ADDRESS");
         terminal_ = std::make_unique<DesktopTerminal>();
         if (!bus || !terminal_->attach(bus)) {
             end(Status::NoFocus);
             return;
         }
-        // The temporary KWin listener reports activation changes without
-        // inspecting window titles, fields or typed text. Even a second
-        // window of the same application gets a new activation serial.
+        deadline_ = Clock::now() + negotiation_limit;
+        status_ = Status::Connecting;
         read_focus_ = [this] {
             terminal_->process();
             return Focus{terminal_->activations(), terminal_->reported() && !terminal_->app().empty(),
                          terminal_->edit_keys(), terminal_->app(), terminal_->gamescope_pid()};
         };
-        connect(oeffis_get_eis_fd(portal_.get()));
+    }
+}
+
+void DesktopInput::standby() {
+    // Only the user-approved portal session survives the gap between
+    // streams. Stop input, the Gamescope IME and the KWin focus listener.
+    if (terminal_ || keys_live_ || text_live_) {
+        cancel_text();
+        gamescope_.reset();
+        release_all();
+        for (auto& [device, state] : devices_) {
+            if (state.emulating) {
+                ei_device_stop_emulating(device);
+                state.emulating = false;
+            }
+        }
+        keys_live_ = text_live_ = false;
+        read_focus_ = {};
+        terminal_.reset();
+        focus_ = {};
+        target_ = {};
+        reset_ = false;
+    }
+    if (portal_) {
+        portal_events(false);
+    }
+    if (connection_) {
+        dispatch_events();
+    }
+    if (granted_) {
+        status_ = Status::WaitingForVR;
     }
 }
 
@@ -208,6 +242,7 @@ void DesktopInput::end(Status reason) {
     keymap_.reset();
     focus_ = {};
     portal_.reset();
+    granted_ = false;
     terminal_.reset();
 }
 void DesktopInput::device_event(ei_event* event) {
@@ -354,21 +389,27 @@ void DesktopInput::select_devices() {
     }
 }
 
-bool DesktopInput::pump() {
-    if (portal_) {
-        portal_events();
-    }
-    if (!connection_) {
-        return false;
-    }
+void DesktopInput::dispatch_events() {
     ei_dispatch(connection_);
     while (auto* event = ei_get_event(connection_)) {
         device_event(event);
         ei_event_unref(event);
         if (status_ == Status::Lost) {
             end(status_);
-            return false;
+            return;
         }
+    }
+}
+bool DesktopInput::pump() {
+    if (portal_) {
+        portal_events(true);
+    }
+    if (!connection_) {
+        return false;
+    }
+    dispatch_events();
+    if (!connection_) {
+        return false;
     }
     // A replacement can arrive before its predecessor leaves. Process the
     // entire batch before binding, without guessing between eligible seats.

@@ -1,5 +1,6 @@
 // A short-lived Frame prompt, independent of keyboard visibility, focus,
 // and native replacement. The private pipe is also its lifetime lease.
+#include "app_icon.hpp"
 #include "framekeyboard/localization.hpp"
 #include "installer/artwork.hpp"
 #include <SDL.h>
@@ -82,7 +83,7 @@ class Window {
         }
         SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
-        SDL_SetHint("SDL_APP_ID", "org.framekeyboard.pair");
+        SDL_SetHint("SDL_APP_ID", "framekeyboard");
         if (SDL_Init(SDL_INIT_VIDEO) != 0) {
             return false;
         }
@@ -91,6 +92,7 @@ class Window {
         if (!window_) {
             return false;
         }
+        app_icon::set_window(window_);
         SDL_StopTextInput();
         renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_SOFTWARE);
         if (!renderer_) {

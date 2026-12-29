@@ -140,13 +140,18 @@ fi
 exec "$install_root/bin/framekeyboard" --data-dir "$install_root/share/framekeyboard" "$@"
 LAUNCHER
 chmod 755 "$launcher_tmp"
+# A newer installer may also be installing a release without the custom icon.
+icon=input-keyboard
+if [[ -f $stage/share/framekeyboard/framekeyboard.png ]]; then
+    icon="$install_root/current/share/framekeyboard/framekeyboard.png"
+fi
 cat > "$desktop_tmp" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Full Keyboard
 Comment=Full-size keyboard for Steam Frame dashboard and local apps
 Exec="$install_home/.local/bin/framekeyboard"
-Icon=input-keyboard
+Icon=$icon
 Terminal=false
 Categories=Utility;Accessibility;
 DESKTOP

@@ -1,4 +1,5 @@
 #include "status_window.hpp"
+#include "app_icon.hpp"
 #include "framekeyboard/paint.hpp"
 #include "framekeyboard/private_file.hpp"
 #include "settings_window.hpp"
@@ -12,6 +13,7 @@ constexpr int width = 418, base_height = 203, help_height = 116;
 constexpr Rect companion_toggle{16, 149, 335, 41};
 constexpr Rect help_button{358, 153, 34, 34};
 constexpr Rect settings_button{295, 89, 103, 37};
+constexpr Rect access_button{20, 89, 258, 37};
 Rect retry_button(bool help) {
     return {277, base_height + (help ? double(help_height) : 0.) + 11, 121, 37};
 }
@@ -23,16 +25,6 @@ void fill(cairo_t* cr, Rect bounds, double radius, Color color) {
     paint::rounded(cr, bounds, radius);
     paint::source(cr, color);
     cairo_fill(cr);
-}
-void icon(cairo_t* cr) {
-    fill(cr, {0, 0, 44, 44}, 10, {.15, .215, .28});
-    fill(cr, {6, 11, 32, 22}, 4, accent);
-    for (int row = 0; row < 2; row++) {
-        for (int col = 0; col < 5; col++) {
-            fill(cr, {9. + col * 5.4, 14. + row * 5, 4, 3.5}, .8, background);
-        }
-    }
-    fill(cr, {13, 25, 18, 4}, 1, background);
 }
 void require(bool ok) {
     if (!ok) {
@@ -53,17 +45,7 @@ StatusWindow::StatusWindow(InputStatus input) : window_(nullptr, SDL_DestroyWind
     require(bool(window_));
     // The window never takes text input or mirrors what the user types in VR.
     SDL_StopTextInput();
-    auto* pixels = SDL_CreateRGBSurfaceWithFormat(0, 44, 44, 32, SDL_PIXELFORMAT_ARGB8888);
-    if (pixels) {
-        auto* image = cairo_image_surface_create_for_data(static_cast<unsigned char*>(pixels->pixels),
-                                                          CAIRO_FORMAT_ARGB32, 44, 44, pixels->pitch);
-        auto* cr = cairo_create(image);
-        icon(cr);
-        cairo_destroy(cr);
-        cairo_surface_destroy(image);
-        SDL_SetWindowIcon(window_.get(), pixels);
-        SDL_FreeSurface(pixels);
-    }
+    app_icon::set_window(window_.get());
     paint();
 }
 StatusWindow::~StatusWindow() {
@@ -145,6 +127,11 @@ bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input)
     const auto next = !ready ? State::Connecting : visible ? State::Visible : State::Ready;
     bool repaint = raise || state_ != next || input_ != input || shown_play_ != playing_;
     shown_play_ = playing_;
+    if (shown_access_ != needs_access_) {
+        shown_access_ = needs_access_;
+        access_pressed_ = false;
+        repaint = true;
+    }
     if (app_ && language_ != app_->localization().tag()) {
         language_ = app_->localization().tag();
         sync_tray();
@@ -177,13 +164,18 @@ bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input)
             const bool inside = settings_button.contains(event.button.x, event.button.y);
             const bool retry =
                 !save_error_.empty() && retry_button(help_).contains(event.button.x, event.button.y);
+            const bool authorize =
+                needs_access_ && access_button.contains(event.button.x, event.button.y);
             const bool toggle = companion_toggle.contains(event.button.x, event.button.y);
             const bool help = help_button.contains(event.button.x, event.button.y);
             if (event.type == SDL_MOUSEBUTTONDOWN) {
+                access_pressed_ = authorize;
                 pressed_ = inside;
                 retry_pressed_ = retry;
                 companion_pressed_ = toggle;
                 help_pressed_ = help;
+            } else if (std::exchange(access_pressed_, false) && authorize) {
+                access_request_ = true;
             } else if (std::exchange(companion_pressed_, false) && toggle) {
                 toggle_companion();
                 repaint = true;
@@ -225,7 +217,7 @@ bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input)
             }
             break;
         case SDL_WINDOWEVENT_FOCUS_LOST:
-            pressed_ = retry_pressed_ = companion_pressed_ = help_pressed_ = false;
+            access_pressed_ = pressed_ = retry_pressed_ = companion_pressed_ = help_pressed_ = false;
             break;
         case SDL_WINDOWEVENT_EXPOSED:
         case SDL_WINDOWEVENT_SIZE_CHANGED:
@@ -259,7 +251,7 @@ void StatusWindow::paint() {
     cairo_paint(cr);
     cairo_save(cr);
     cairo_translate(cr, 20, 18);
-    icon(cr);
+    app_icon::draw(cr);
     cairo_restore(cr);
     auto tr = [&](const char* key) {
         return app_ ? app_->localization().text(key) : english_text(ui(key));
@@ -322,8 +314,14 @@ void StatusWindow::paint() {
     default:
         break;
     }
-    paint::label(cr, tr(message), {20, 84, 260, 48}, 14, "Noto Sans, sans-serif", ink, PANGO_ALIGN_LEFT,
-                 true);
+    if (needs_access_) {
+        fill(cr, access_button, 7, accent);
+        paint::label(cr, tr("pc.authorize"), access_button, 14, "Noto Sans, sans-serif", background,
+                     PANGO_ALIGN_CENTER, true);
+    } else {
+        paint::label(cr, tr(message), {20, 84, 260, 48}, 14, "Noto Sans, sans-serif", ink,
+                     PANGO_ALIGN_LEFT, true);
+    }
     fill(cr, {20, 139, 378, 1}, 0, {.21, .235, .27});
     fill(cr, {21, 159, 22, 22}, 5, companion_ ? accent : muted);
     if (companion_) {

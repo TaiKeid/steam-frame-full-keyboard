@@ -6,6 +6,7 @@
 #include "framekeyboard/settings_sync.hpp"
 #include "framekeyboard/vr_runtime.hpp"
 #include "guard.hpp"
+#include "keyboard_portal.hpp"
 #include "openvr.h"
 #include "status_window.hpp"
 #include "steamvr_session.hpp"
@@ -142,6 +143,7 @@ int run(const fs::path& root, bool check) {
         app.paint(fk::monotonic_seconds());
         const bool ok = app.profile_errors().empty() && app.background_start() &&
                         app.replace_native_keyboard() && !app.start_with_steamos() &&
+                        fs::is_regular_file(options.data_dir / "framekeyboard.png") &&
                         fs::is_regular_file(options.data_dir / "vr/pc-actions.json") &&
                         fs::is_regular_file(root / "FullKeyboard.vrmanifest");
         std::cout << (ok ? "PC profiles and offscreen render passed." : "PC bundle check failed.")
@@ -158,9 +160,12 @@ int run(const fs::path& root, bool check) {
     using Status = fk::pc::InputStatus;
     using Phase = fk::pc::SteamVrSession::Phase;
     fk::pc::SteamVrSession session;
+    // Wayland resolves the task switcher icon from the desktop ID even
+    // before the user requests keyboard access.
+    fk::pc::KeyboardPortal::ensure_desktop_entry();
     fk::pc::StatusWindow window(Status::WaitingForVR);
     fk::pc::DesktopInput sink(options.config_dir);
-    fk::pc::DesktopInput remote_input(sink.modes());
+    fk::pc::DesktopInput remote_input(sink.modes(), options.config_dir);
     using DesktopAction = fk::Options::DesktopAction;
     options.desktop_window = [&](bool ready, bool visible, bool raise) {
         // This callback runs only after the overlay and its graphics
@@ -191,6 +196,7 @@ int run(const fs::path& root, bool check) {
               [&](bool enabled) { return sink.set_ctrl_shift_u(enabled); }});
     app.set_interaction_active(false);
     app.start_device_sync();
+    bool prepared = false;
     int result = 0;
     while (!fk::interrupted && !app.quitting()) {
         const auto now = fk::monotonic_seconds();
@@ -202,11 +208,13 @@ int run(const fs::path& root, bool check) {
         }
         auto* sync = app.panel_sync();
         const auto waiting = phase == Phase::Waiting;
-        const bool playing = waiting && window.companion() && sync && sync->companion().connected();
-        window.remote_play(playing);
+        const bool enabled = waiting && window.companion() && sync && sync->enabled();
+        const bool playing = enabled && sync->companion().connected();
+        window.remote_play(playing, enabled && !remote_input.authorized() &&
+                                        remote_input.status() != Status::Permission);
         if (!window.poll(playing && remote_input.status() == Status::Ready, false,
                          request == fk::VrInstance::Request::Recenter,
-                         playing   ? remote_input.status()
+                         enabled   ? remote_input.status()
                          : waiting ? Status::WaitingForVR
                                    : Status::StartingVR)) {
             break;
@@ -214,20 +222,32 @@ int run(const fs::path& root, bool check) {
         if (phase == Phase::Finished) {
             session.wait_for_restart();
         }
+        const bool prepare = waiting && window.companion() && sync && sync->enabled();
+        const bool authorize = window.take_access_request();
+        // A stream appearing never initiates a consent dialog. Restore a
+        // remembered grant once at startup or after enabling the mode.
+        if (prepare && (authorize || (!prepared && remote_input.remembered()))) {
+            remote_input.disconnect();
+            remote_input.request_access();
+        }
         if (sync) {
-            sync->companion_mode(waiting && window.companion());
+            sync->companion_mode(prepare && remote_input.authorized());
         }
         app.tick(now);
-        if (waiting && window.companion() && sync && sync->enabled() && sync->companion().connected()) {
-            remote_input.request_access();
+        if (prepare && sync->enabled() && remote_input.authorized() && sync->companion().connected()) {
             companion.tick(&sync->companion(), !window.focused(), now);
             if (!window.focused()) {
                 window.target(remote_input.target());
             }
-        } else if (remote_input.status() != Status::WaitingForVR) {
+        } else {
             companion.stop();
-            remote_input.disconnect();
+            if (prepare) {
+                remote_input.standby();
+            } else if (prepared) {
+                remote_input.disconnect();
+            }
         }
+        prepared = prepare;
         if (phase == Phase::Connect) {
             try {
                 // Overlay and guard state belong to one runtime, even when

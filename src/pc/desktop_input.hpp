@@ -3,9 +3,9 @@
 #include "framekeyboard/desktop_terminal.hpp"
 #include "framekeyboard/ei_input.hpp"
 #include "input_status.hpp"
+#include "keyboard_portal.hpp"
 #include "unicode_mode.hpp"
 #include <chrono>
-#include <liboeffis.h>
 #include <map>
 #include <optional>
 #include <utility>
@@ -29,14 +29,19 @@ class DesktopInput final : public KeySink {
     explicit DesktopInput(std::filesystem::path directory = {});
     // The companion has its own portal lifetime and delivery queue. Its
     // per-application choices follow the same PC settings window.
-    explicit DesktopInput(const UnicodeModes& modes) : mode_source_(&modes) {}
+    DesktopInput(const UnicodeModes& modes, std::filesystem::path config)
+        : config_(std::move(config)), mode_source_(&modes) {}
     const UnicodeModes& modes() const { return modes_; }
     // For isolated tests: adopt an already connected EIS fd, without opening
     // a portal, attaching to KWin, or accessing any desktop input device.
     DesktopInput(int fd, FocusReader reader);
     ~DesktopInput() override;
-    // Ask for keyboard access only after VR attachment or a paired stream.
+    // The PC can authorize a session before a stream starts. Standby
+    // never acquires focus or emulates an input device.
     void request_access();
+    void standby();
+    bool remembered() const { return KeyboardPortal::remembered(config_); }
+    bool authorized() const { return granted_; }
     void disconnect();
     const ModeTarget& target() const { return target_; }
     bool ctrl_shift_u() const { return modes_.ctrl_shift_u(); }
@@ -87,7 +92,8 @@ class DesktopInput final : public KeySink {
   private:
     bool ready() const { return status_ == Status::Ready; }
     void connect(int fd);
-    void portal_events();
+    void portal_events(bool want_input);
+    void dispatch_events();
     void device_event(ei_event* event);
     void select_devices();
     void release_all();
@@ -101,7 +107,9 @@ class DesktopInput final : public KeySink {
     std::chrono::steady_clock::time_point next_character_{};
     void send_utf8(const char* bytes, std::size_t length);
     void end(Status reason);
-    std::unique_ptr<oeffis, decltype(&oeffis_unref)> portal_{nullptr, oeffis_unref};
+    std::filesystem::path config_;
+    std::unique_ptr<KeyboardPortal> portal_;
+    bool granted_{};
     std::unique_ptr<DesktopTerminal> terminal_;
     UnicodeModes modes_;
     const UnicodeModes* mode_source_{};

@@ -19,6 +19,7 @@ with tempfile.TemporaryDirectory(prefix="full-keyboard-installer-") as directory
     shutil.copy2(source / "scripts/install-local.sh", package / "install.sh")
     for kind in ("layouts", "languages", "themes"):
         shutil.copytree(source / kind, package / "share/framekeyboard" / kind)
+    shutil.copy2(source / "design/framekeyboard.png", package / "share/framekeyboard")
     (package / "share/framekeyboard/update").mkdir()
     shutil.copy2(source / "update/update_helper.py",
                  package / "share/framekeyboard/update/update_helper.py")
@@ -267,6 +268,9 @@ fi
     theme.write_bytes(good_theme)
     install(True)
     first = current.resolve()
+    desktop = install_home / ".local/share/applications/framekeyboard.desktop"
+    icon = current / "share/framekeyboard/framekeyboard.png"
+    assert icon.is_file() and f"Icon={icon}\n" in desktop.read_text()
     assert first.name.startswith("9.0.1-install-")
     assert (first / ".full-keyboard-production.json").is_file()
     install(True)  # Reinstallation stages a fresh copy of the same version.
@@ -301,10 +305,12 @@ fi
     # Use the modern installer for an older package, rather than its legacy script/helper.
     legacy = root / "legacy"
     shutil.copytree(package, legacy)
+    (legacy / "share/framekeyboard/framekeyboard.png").unlink()
     (legacy / "bin/version").write_text("9.0.0")
     (legacy / "share/framekeyboard/update/update_helper.py").write_text("raise SystemExit(1)\n")
     install(True, package_override=legacy)
     fourth = current.resolve()
+    assert "Icon=input-keyboard\n" in desktop.read_text()
     assert fourth.name.startswith("9.0.0-install-") and not third.exists()
     assert os.readlink(previous) == "releases/dev-unmarked", "unmarked previous link was changed"
     # Acquire the real instance-lock inode in this fixture, never the desktop's lock.

@@ -17,8 +17,8 @@ The top-level `FullKeyboard` points to the keyboard executable in `bin`. Keep it
 The experimental companion lets Steam Frame show Full Keyboard while the paired PC delivers text and keyboard shortcuts to its focused window. It uses the same PC Unicode choices as SteamVR Desktop. You can leave SteamVR off.
 
 1. Pair once in **Device sync** and finish the initial settings copy in SteamVR. Keep sync enabled on both devices. On Steam Frame, enable **Streaming support**.
-2. On the PC main window, turn on **Companion mode**. It starts off and saves only on this PC. Press **?** for details.
-3. Start a flatscreen Steam Remote Play stream from that PC. Allow the keyboard-only desktop request when prompted. The status window shows **Steam Remote Play** while connected.
+2. On the PC main window, turn on **Companion mode**. It starts off and saves only on this PC. Before streaming, click **Allow keyboard access**. Check that KDE names Full Keyboard and approve keyboard access. You can let KDE remember that choice if offered.
+3. Start a flatscreen Steam Remote Play stream from that PC. The status window shows **Steam Remote Play** while connected. Connecting or reconnecting a stream does not request permission.
 4. Open Full Keyboard on the stream. Steam Frame continues handling its local windows. Closing the stream releases held keys and disconnects the companion.
 
 The shortcut bar follows the focused PC application. Picks and assignments made on the stream belong to this PC. The bar combines shared keys and macros with Run buttons that are already known to Steam Frame and available on this PC. A press refers to an existing button on the displayed PC profile. Commands and script paths stay on the PC. **Manage** still edits the Steam Frame model and retains its device ownership rules.
@@ -60,7 +60,11 @@ With **Grab to move** enabled, point at the panel before squeezing the grip. The
 
 ## PC input and privacy
 
-PC input needs the RemoteDesktop portal, a KWin session with libei keyboard and UTF-8 text support, and permission to follow window activations. The keyboard requests keyboard access alone. A temporary KWin script reports activation changes and application IDs for cancellation and terminal shortcuts. For a focused Gamescope window it also reports the process ID so the keyboard can verify the compositor. It does not read titles or field values. Declining or losing access leaves Steam's keyboard available. Close the window and relaunch to request access again.
+PC input needs the RemoteDesktop portal, a KWin session with libei keyboard and UTF-8 text support, and permission to follow window activations. The keyboard requests keyboard access alone. A temporary KWin script reports activation changes and application IDs for cancellation and terminal shortcuts. For a focused Gamescope window it also reports the process ID so the keyboard can verify the compositor. It does not read titles or field values. Declining or losing access leaves Steam's keyboard available. For Companion mode you can retry from the PC window. For SteamVR, quit Full Keyboard and relaunch it.
+
+Full Keyboard registers a hidden, per-user desktop entry in the applications folder under `$XDG_DATA_HOME` (normally `~/.local/share/applications/org.framekeyboard.pc.desktop`) so the portal can name it. This does not enable autostart. If you allow KDE to remember the keyboard-only permission, its restore token is stored in an owner-only file in the PC settings folder. It is never synced. KDE may still require consent again after permission is revoked or cannot be restored.
+
+Between streams, the approved companion session stays open while Companion mode and device sync remain enabled. Held keys are released, emulation stops and the app stops tracking window focus. Disable Companion mode or quit to end the session.
 
 The keyboard sends shortcuts and controls as physical presses and releases. A matching plain or shifted ASCII key can also stay physically held. On Linux, non-ASCII text and emoji use Ctrl+Shift+U by default. ASCII text stays direct. Applications that only handle physical keys can ignore those text events. For held letter controls, turn off **Swipe typing** and **Pull for Shift**, which can defer typing until release.
 
@@ -119,6 +123,6 @@ The background guard acts only on fresh Desktop keyboard openings while that ove
 
 ## Build
 
-The PC target also requires `liboeffis-1.0`. With libeis 1.6 or newer, the `pc-input` host test exercises the input backend against an isolated receiver.
+The PC target uses `libsystemd` for its D-Bus connection to the desktop portal and tray. With libeis 1.6 or newer, the `pc-input` host test exercises the input backend against an isolated receiver.
 
 Run `scripts/package-pc-linux.sh` from a Linux x86-64 development checkout with the host dependencies in [building.md](https://github.com/TaiKeid/steam-frame-full-keyboard/blob/main/docs/building.md). Set the host engine paths and the pinned simulator dictionary roots as for the simulator. You can also point `FRAMEKEYBOARD_DICTIONARY_ROOT` at a previously staged simulator AppDir containing all three pinned dictionaries. The separate build tree is `build/pc-linux`. The unpacked output is `out/pc-linux/FullKeyboard`, with its launcher named `FullKeyboard`. This is a local test package for a compatible PC.

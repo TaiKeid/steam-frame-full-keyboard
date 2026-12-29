@@ -1,4 +1,5 @@
 #include "settings_window.hpp"
+#include "app_icon.hpp"
 #include "settings_paint.hpp"
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,7 @@ SettingsWindow::SettingsWindow(App& app, ModeControls* modes) : app_(app), modes
     if (!window_) {
         throw std::runtime_error("Cannot open Settings");
     }
+    app_icon::set_window(window_.get());
     SDL_StopTextInput();
     app.show_desktop_settings();
     tick();
