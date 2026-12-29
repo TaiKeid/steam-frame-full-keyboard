@@ -1,0 +1,504 @@
+#include "framekeyboard/app.hpp"
+#include "pc/desktop_input.hpp"
+#include <chrono>
+#include <cstring>
+#include <iostream>
+#include <libeis.h>
+#include <linux/input-event-codes.h>
+#include <stdexcept>
+#include <sys/mman.h>
+#include <thread>
+#include <unistd.h>
+
+namespace {
+using namespace framekeyboard;
+using namespace std::chrono_literals;
+using Input = pc::DesktopInput;
+using Keys = std::vector<std::pair<unsigned, bool>>;
+void check(bool ok, const char* message) {
+    if (!ok) {
+        throw std::runtime_error(message);
+    }
+}
+
+// Only a private EIS socket pair; never connect to a desktop bus or open
+// an OS input device in this test. No key or text payloads in diagnostics.
+struct Receiver {
+    eis* server{eis_new(nullptr)};
+    eis_client* client{};
+    eis_seat* seat{};
+    eis_device* keyboard{};
+    eis_device* text{};
+    Input::Focus focus{1, true};
+    Keys keys;
+    std::vector<std::string> commits;
+    std::vector<char> order;
+    bool closed{};
+    int connect() {
+        check(server && eis_set_flag(server, EIS_FLAG_DEVICE_READY) == 0 &&
+                  eis_setup_backend_fd(server) == 0,
+              "private EIS setup");
+        int fd = eis_backend_fd_add_client(server);
+        check(fd >= 0, "private EIS pair");
+        return fd;
+    }
+    void add_keyboard() {
+        keyboard = eis_seat_new_device(seat);
+        eis_device_configure_capability(keyboard, EIS_DEVICE_CAP_KEYBOARD);
+        eis_device_configure_name(keyboard, "Private keyboard");
+        auto* context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+        xkb_rule_names names{};
+        names.layout = "de";
+        auto* map = xkb_keymap_new_from_names(context, &names, XKB_KEYMAP_COMPILE_NO_FLAGS);
+        check(map, "test keymap");
+        char* data = xkb_keymap_get_as_string(map, XKB_KEYMAP_FORMAT_TEXT_V1);
+        const auto len = std::strlen(data) + 1;
+        const int fd = memfd_create("pc-test-map", MFD_CLOEXEC);
+        check(fd >= 0 && write(fd, data, len) == static_cast<ssize_t>(len), "keymap fd");
+        auto* km = eis_device_new_keymap(keyboard, EIS_KEYMAP_TYPE_XKB, fd, len);
+        check(km, "EIS keymap");
+        eis_keymap_add(km);
+        eis_keymap_unref(km);
+        close(fd);
+        free(data);
+        xkb_keymap_unref(map);
+        xkb_context_unref(context);
+        eis_device_add(keyboard);
+    }
+    void dispatch() {
+        eis_dispatch(server);
+        while (auto* e = eis_get_event(server)) {
+            switch (eis_event_get_type(e)) {
+            case EIS_EVENT_CLIENT_CONNECT:
+                client = eis_client_ref(eis_event_get_client(e));
+                eis_client_connect(client);
+                seat = eis_client_new_seat(client, "isolated");
+                eis_seat_configure_capability(seat, EIS_DEVICE_CAP_KEYBOARD);
+                eis_seat_configure_capability(seat, EIS_DEVICE_CAP_TEXT);
+                eis_seat_add(seat);
+                break;
+            case EIS_EVENT_SEAT_BIND:
+                if (!keyboard) {
+                    check(eis_event_seat_has_capability(e, EIS_DEVICE_CAP_KEYBOARD),
+                          "no keyboard binding");
+                    check(eis_event_seat_has_capability(e, EIS_DEVICE_CAP_TEXT), "no text binding");
+                    add_keyboard();
+                    text = eis_seat_new_device(seat);
+                    eis_device_configure_name(text, "Private text");
+                    eis_device_configure_capability(text, EIS_DEVICE_CAP_TEXT);
+                    eis_device_add(text);
+                }
+                break;
+            case EIS_EVENT_DEVICE_READY:
+                eis_device_resume(eis_event_get_device(e));
+                break;
+            case EIS_EVENT_KEYBOARD_KEY:
+                order.push_back('K');
+                keys.emplace_back(eis_event_keyboard_get_key(e), eis_event_keyboard_get_key_is_press(e));
+                break;
+            case EIS_EVENT_TEXT_UTF8:
+                order.push_back('T');
+                commits.emplace_back(eis_event_text_get_utf8(e));
+                break;
+            case EIS_EVENT_CLIENT_DISCONNECT:
+                closed = true;
+                break;
+            default:
+                break;
+            }
+            eis_event_unref(e);
+        }
+    }
+    template <class Check> void until(Check done) {
+        auto deadline = std::chrono::steady_clock::now() + 3s;
+        while (std::chrono::steady_clock::now() < deadline) {
+            dispatch();
+            if (done()) {
+                return;
+            }
+            std::this_thread::sleep_for(1ms);
+        }
+        throw std::runtime_error("private receiver timeout");
+    }
+    void ready(Input& input) {
+        until([&] { return input.pump(); });
+        check(input.text_available(), "UTF-8 unavailable");
+        input.take_input_reset();
+    }
+    ~Receiver() {
+        if (keyboard) {
+            eis_device_unref(keyboard);
+        }
+        if (text) {
+            eis_device_unref(text);
+        }
+        if (seat) {
+            eis_seat_unref(seat);
+        }
+        if (client) {
+            eis_client_unref(client);
+        }
+        eis_unref(server);
+    }
+};
+
+void transport() {
+    Receiver r;
+    Input input(r.connect(), [&] { return r.focus; });
+    check(!input.commit_text("x"), "input before connection");
+    r.ready(input);
+    check(input.shortcut_code(XKB_KEY_z, KEY_Z) == KEY_Y, "map shortcut to target layout");
+    check(!input.matches_plain_key(KEY_Z, XKB_KEY_z) && input.matches_plain_key(KEY_A, XKB_KEY_a),
+          "target keymap");
+    check(input.matches_plain_key(KEY_W, XKB_KEY_W, true) &&
+              !input.matches_plain_key(KEY_W, XKB_KEY_w, true),
+          "shifted target symbol");
+    check(!input.commit_text("") && !input.commit_text(std::string(255, 'x')) &&
+              !input.commit_text(std::string("a\0b", 3)) && !input.commit_text("\xff"),
+          "invalid UTF-8 frame");
+    const std::string mixed = "Å語 🙂 Кириллица 한글";
+    check(input.commit_text(mixed), "UTF-8 commit");
+    input.send(KEY_LEFTCTRL, 1);
+    input.send(KEY_C, 1);
+    input.send(KEY_C, 2);
+    input.send(KEY_C, 1);
+    check(!input.commit_text("x"), "no text into a held chord");
+    input.send(KEY_C, 0);
+    input.send(KEY_LEFTCTRL, 0);
+    check(input.commit_text(mixed), "text after chord");
+    r.until([&] { return r.commits.size() == 2; });
+    check(r.commits.front() == mixed && r.commits.back() == mixed &&
+              r.order == std::vector<char>{'T', 'K', 'K', 'K', 'K', 'T'} &&
+              r.keys == Keys{{KEY_LEFTCTRL, true}, {KEY_C, true}, {KEY_C, false}, {KEY_LEFTCTRL, false}},
+          "ordered input and repeat");
+    input.send(KEY_LEFTSHIFT, 1);
+    input.send(KEY_LEFT, 1);
+    ++r.focus.serial;
+    check(input.pump() && input.take_input_reset(), "window activation resets holds");
+    r.until([&] { return r.keys.size() >= 8; });
+    check(r.keys[6] == Keys::value_type(KEY_LEFT, false) &&
+              r.keys[7] == Keys::value_type(KEY_LEFTSHIFT, false),
+          "release on focus change");
+    input.send(KEY_BACKSPACE, 1);
+    r.until([&] { return r.keys.size() == 9; });
+    eis_device_pause(r.text);
+    r.until([&] { return !input.pump(); });
+    check(input.take_input_reset() && !input.text_available(), "pause resets output");
+    r.until([&] { return r.keys.size() == 10; });
+    check(r.keys.back() == Keys::value_type(KEY_BACKSPACE, false), "text loss must release held key");
+    eis_device_resume(r.text);
+    r.ready(input);
+    input.send(KEY_F2, 1);
+    r.until([&] { return r.keys.size() == 11; });
+    eis_client_disconnect(r.client);
+    r.until([&] { return !input.pump(); });
+    check(input.take_input_reset() && !input.commit_text("x"), "disconnect gate");
+}
+void unicode_entry() {
+    Receiver r;
+    Input input(r.connect(), [&] { return r.focus; });
+    r.ready(input);
+    const std::string single = "🙂", joined = "👩‍💻";
+    check(input.commit_text(joined), "default UTF-8 route");
+    input.set_unicode_entry(true);
+    input.set_private_text(true);
+    check(input.commit_text(joined), "private commits must stay direct");
+    input.set_private_text(false);
+    check(input.commit_text("abc"), "ASCII should stay direct");
+    check(input.commit_text(single) && !input.text_pending(), "single scalar entry");
+    const auto sequence = [](std::initializer_list<int> digits) {
+        Keys keys{{KEY_LEFTCTRL, true}, {KEY_LEFTSHIFT, true},  {KEY_U, true},
+                  {KEY_U, false},       {KEY_LEFTSHIFT, false}, {KEY_LEFTCTRL, false}};
+        for (const auto code : digits) {
+            keys.emplace_back(code, true);
+            keys.emplace_back(code, false);
+        }
+        keys.emplace_back(KEY_SPACE, true);
+        keys.emplace_back(KEY_SPACE, false);
+        return keys;
+    };
+    auto want = sequence({KEY_1, KEY_F, KEY_6, KEY_4, KEY_2});
+    r.until([&] { return r.keys.size() >= want.size(); });
+    check(r.keys == want && r.commits == std::vector<std::string>{joined, joined, "abc"},
+          "direct and compatibility routes must be exclusive");
+    check(!input.commit_text(joined) && input.text_pending() && input.delivered_characters() == 1,
+          "first joined scalar");
+    check(input.deliver_key(KEY_A, 1) == Delivery::Failure, "physical key interleaved during entry");
+    check(!input.commit_text(joined) && input.delivered_characters() == 2 && input.commit_text(joined) &&
+              !input.text_pending(),
+          "joined sequence progress");
+    for (auto part :
+         {sequence({KEY_1, KEY_F, KEY_4, KEY_6, KEY_9}), sequence({KEY_2, KEY_0, KEY_0, KEY_D}),
+          sequence({KEY_1, KEY_F, KEY_4, KEY_B, KEY_B})}) {
+        want.insert(want.end(), part.begin(), part.end());
+    }
+    r.until([&] { return r.keys.size() >= want.size(); });
+    check(r.keys == want && r.commits.size() == 3, "balanced joined sequence");
+    const std::string mixed = "a" + single;
+    check(!input.commit_text(mixed) && input.text_pending(), "ASCII prefix");
+    ++r.focus.serial;
+    check(!input.commit_text(mixed) && !input.text_pending() && input.take_input_reset(),
+          "new window must not receive suffix");
+    check(!input.commit_text(mixed), "cancellable prefix");
+    input.cancel_delivery();
+    check(!input.text_pending() && !input.commit_text(mixed), "new request after cancellation");
+    input.finish_delivery();
+    check(input.commit_text(mixed) && !input.text_pending(), "collect retired request");
+    input.set_text_guard([] { return false; });
+    check(!input.commit_text(single) && !input.text_pending(), "queue owner lost");
+    input.set_text_guard({});
+    input.set_unicode_entry(false);
+    check(input.commit_text(single), "direct delivery restored");
+    r.until([&] { return r.commits.size() >= 7; });
+    check(r.keys == want && r.commits.back() == single, "entry sent after cancellation");
+
+    // Exercise the real poll/guard path too, including retiring a partial
+    // commit when the overlay hides. Only the first scalar may have gone.
+    OutputController output(input);
+    output.set_enabled(true);
+    input.set_unicode_entry(true);
+    check(output.commit_text(joined), "queue joined sequence");
+    for (int tick = 0; tick < 8 && output.text_pending(); ++tick) {
+        output.tick(1 + tick * .02);
+    }
+    check(!output.text_pending() && !output.failures() && output.completed() == 1,
+          "queue did not collect compatibility result");
+    const auto queued = want.size() - sequence({KEY_1, KEY_F, KEY_6, KEY_4, KEY_2}).size();
+    r.until([&] { return r.keys.size() >= want.size() + queued; });
+    output.tick(2);
+    check(output.commit_text(mixed) && input.text_pending(), "queue prefix before hide");
+    output.set_enabled(false);
+    check(!input.text_pending(), "suffix survived hide");
+    output.set_enabled(true);
+    output.tick(3);
+    check(output.commit_text("x"), "receiver fence after hide");
+    output.tick(3.2);
+    r.until([&] { return r.commits.size() >= 9; });
+    check(r.keys.size() == want.size() + queued && r.commits.back() == "x",
+          "hidden suffix replayed after resume");
+}
+void unicode_modifiers() {
+    Receiver r;
+    Input input(r.connect(), [&] { return r.focus; });
+    r.ready(input);
+    input.set_unicode_entry(true);
+    const auto shift = [&](bool down) {
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, down ? 1 : 0, 0, 0, 0);
+        r.until([&] {
+            return input.pump() && input.matches_plain_key(KEY_A, down ? XKB_KEY_A : XKB_KEY_a);
+        });
+    };
+    // The first letter's Shift-down report can arrive without its release.
+    // Choosing a different candidate meanwhile must queue its Backspaces
+    // behind the complete first word and keep the replacement in order.
+    OutputController output(input);
+    output.set_enabled(true);
+    output.set_swipe_target(output.focus());
+    check(output.commit_swipe_text("кот", false), "swipe commit");
+    check(input.delivered_characters() == 1 && input.text_pending(), "first scalar submitted");
+    shift(true);
+    output.tick(1);
+    check(input.text_pending() && input.delivered_characters() == 1 && !output.failures(),
+          "incomplete modifier reports should wait");
+    check(output.taps_then_text(KEY_BACKSPACE, 3, "кит"), "queue alternative during sync");
+    // Release before replying to the pending sync, as required by libeis.
+    eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 0);
+    r.until([&] {
+        output.tick(1.1);
+        return !output.text_pending();
+    });
+    check(output.completed() == 5 && !output.failures(), "candidate replacement failed");
+    output.set_swipe_target({});
+    check(output.commit_text("x"), "receiver fence");
+    r.until([&] { return !r.commits.empty(); });
+    std::vector<int> order;
+    for (const auto& [code, pressed] : r.keys) {
+        check(code != KEY_ENTER && code != KEY_KPENTER, "Unicode must never submit a form");
+        if (pressed && (code == KEY_SPACE || code == KEY_BACKSPACE)) {
+            order.push_back(code);
+        }
+    }
+    check(order == std::vector<int>{KEY_SPACE, KEY_SPACE, KEY_SPACE, KEY_BACKSPACE, KEY_BACKSPACE,
+                                    KEY_BACKSPACE, KEY_SPACE, KEY_SPACE, KEY_SPACE},
+          "partial word deleted, double entry, or dropped alternative");
+    // A real held modifier remains down across the round trip. Never send
+    // the shortcut into it, even if the user subsequently releases it.
+    const auto before = r.keys.size();
+    shift(true);
+    check(output.commit_text("я") && input.text_pending(), "held modifier sync");
+    r.until([&] {
+        output.tick(2);
+        return !output.text_pending();
+    });
+    shift(false);
+    output.tick(2.1);
+    check(output.failures() == 1 && r.keys.size() == before, "held modifier allowed a shortcut");
+    // Cancelling a waiting request also revokes its eventual pong.
+    output.cancel();
+    shift(true);
+    check(output.commit_text("ю") && input.text_pending(), "second sync");
+    output.cancel();
+    shift(false);
+    output.tick(3);
+    check(!input.text_pending() && r.keys.size() == before, "cancelled sync replayed input");
+}
+void app_input() {
+    struct Temp {
+        std::string path = "/tmp/fk-pc-input-XXXXXX";
+        Temp() { check(mkdtemp(path.data()), "profile"); }
+        ~Temp() {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    } temp;
+    using namespace framekeyboard::pc;
+    DesktopInput waiting(temp.path);
+    check(waiting.status() == InputStatus::WaitingForVR && !waiting.pump() &&
+              !waiting.text_available() && !waiting.commit_text("x") &&
+              waiting.deliver_key(KEY_A, 1) == Delivery::Failure,
+          "offline input must stay dormant");
+    Options offline;
+    offline.mode = Mode::Vr;
+    offline.input = InputBackend::DesktopPortal;
+    offline.start_enabled = true;
+    offline.steamvr_desktop = true;
+    offline.config_dir = temp.path;
+    offline.theme_previews_dir = offline.config_dir / "previews";
+    {
+        App idle(offline, waiting);
+        idle.set_interaction_active(false);
+        idle.show_desktop_settings();
+        idle.desktop_settings_action({ControlKind::AutoLeveling});
+        idle.tick(.5);
+        idle.desktop_settings_action({ControlKind::Apply});
+        idle.flush_settings();
+        check(!idle.auto_leveling() && !idle.replacement_ready() && !idle.desktop_settings_open(),
+              "offline settings depend on VR or input");
+    }
+    std::vector<std::string> errors;
+    check(!load_settings(temp.path, errors).auto_leveling && errors.empty() &&
+              waiting.status() == InputStatus::WaitingForVR,
+          "offline edit not persisted");
+    UnicodeModes modes(temp.path);
+    check(modes.target("codex", false).compatibility && !modes.target("codex", true).compatibility &&
+              !modes.target("codex", {}).compatibility && !modes.target("unknown", false).compatibility,
+          "automatic mode selection");
+    check(modes.set("unknown", UnicodeMode::Compatibility) && modes.set("codex", UnicodeMode::Direct),
+          "save overrides");
+    UnicodeModes restored(temp.path);
+    check(restored.target("unknown", true).compatibility &&
+              !restored.target("codex", false).compatibility &&
+              restored.set("codex", UnicodeMode::Automatic) &&
+              UnicodeModes(temp.path).target("codex", false).compatibility,
+          "restore and clear overrides");
+    Receiver r;
+    Input input(r.connect(), [&] { return r.focus; });
+    r.ready(input);
+    Options opts;
+    opts.mode = Mode::Vr;
+    opts.input = InputBackend::DesktopPortal;
+    opts.steamvr_desktop = true;
+    opts.start_enabled = true;
+    opts.config_dir = temp.path;
+    opts.theme_previews_dir = opts.config_dir / "cache";
+    App app(opts, input);
+    app.set_native_session(true);
+    app.set_native_request(1);
+    app.tick(1);
+    check(app.replacement_ready(), "desktop session not ready");
+    double now = 1;
+    const auto down = [&](const char* name, unsigned id) {
+        auto view = app.view();
+        for (int y = 96; y < panel_height; y += 5) {
+            for (int x = 0; x < panel_width; x += 5) {
+                auto* key = app.renderer.hit_key(view, x, y);
+                if (key && key->action == name) {
+                    check(app.down(id, x, y, now += .1), "key down");
+                    return std::pair{x, y};
+                }
+            }
+        }
+        throw std::runtime_error("key missing");
+    };
+    auto [x, y] = down("KeyA", 1);
+    app.tick(now += 1);
+    r.until([&] { return !r.keys.empty(); });
+    check(r.keys == Keys{{KEY_A, true}} && r.commits.empty(), "matching letter is one real hold");
+    app.up(1, x, y);
+    auto [zx, zy] = down("KeyZ", 1);
+    app.up(1, zx, zy);
+    r.until([&] { return r.commits.size() == 1; });
+    check(r.commits[0] == "z" && r.keys == Keys{{KEY_A, true}, {KEY_A, false}},
+          "mismatched key goes as text");
+    auto [cx, cy] = down("ControlLeft", 1);
+    auto [ax, ay] = down("KeyA", 2);
+    app.up(2, ax, ay);
+    r.until([&] { return r.keys.size() >= 5; });
+    check(r.keys[2] == Keys::value_type(KEY_LEFTCTRL, true) &&
+              r.keys[3] == Keys::value_type(KEY_A, true) && r.keys[4] == Keys::value_type(KEY_A, false),
+          "held shortcut");
+    app.up(1, cx, cy);
+    down("Backspace", 3);
+    app.set_interaction_active(false);
+    r.until([&] { return r.keys.size() >= 8; });
+    check(r.keys[5] == Keys::value_type(KEY_LEFTCTRL, false) &&
+              r.keys[6] == Keys::value_type(KEY_BACKSPACE, true) &&
+              r.keys[7] == Keys::value_type(KEY_BACKSPACE, false),
+          "release on hide");
+    app.set_interaction_active(true);
+    down("ShiftLeft", 4);
+    down("KeyW", 5);
+    app.tick(now += .9);
+    r.until([&] { return r.keys.size() >= 10; });
+    check(r.keys.size() == 10 && r.keys[8] == Keys::value_type(KEY_LEFTSHIFT, true) &&
+              r.keys[9] == Keys::value_type(KEY_W, true),
+          "physical shifted hold");
+    ++r.focus.serial;
+    app.tick(now += .02);
+    r.until([&] { return r.keys.size() >= 12; });
+    check(r.keys[10] == Keys::value_type(KEY_W, false) &&
+              r.keys[11] == Keys::value_type(KEY_LEFTSHIFT, false) && !app.pointer_pressed(5),
+          "new window cancels shifted hold");
+    // A Cyrillic legend commits its own character even on the receiver's
+    // German layout. Ctrl+Z instead uses the target layout's Z position.
+    app.apply({"en-us-full", "ru-ru", "graphite"});
+    auto [qx, qy] = down("KeyQ", 6);
+    app.up(6, qx, qy);
+    r.until([&] { return r.commits.size() >= 2; });
+    check(r.commits[1] == "й" && r.keys.size() == 12, "Cyrillic text crossed the layout boundary");
+    down("ControlLeft", 7);
+    down("KeyZ", 8);
+    r.until([&] { return r.keys.size() >= 14; });
+    check(r.keys[12] == Keys::value_type(KEY_LEFTCTRL, true) &&
+              r.keys[13] == Keys::value_type(KEY_Y, true),
+          "German shortcut mapping from Cyrillic layout");
+    app.set_dashboard_focus(true);
+    r.until([&] { return r.keys.size() >= 16; });
+    check(r.keys[14] == Keys::value_type(KEY_Y, false) &&
+              r.keys[15] == Keys::value_type(KEY_LEFTCTRL, false),
+          "leaving Desktop must release chord");
+    app.set_dashboard_focus(false);
+    down("F1", 9);
+    app.suspend_input(true);
+    r.until([&] { return r.keys.size() >= 18; });
+    check(r.keys[16] == Keys::value_type(KEY_F1, true) && r.keys[17] == Keys::value_type(KEY_F1, false),
+          "suspend releases function key");
+    r.focus.active = false;
+    input.pump();
+    check(input.take_input_reset() && !input.commit_text("test") &&
+              input.deliver_key(KEY_A, 1) == Delivery::Failure,
+          "missing window blocks text and keys");
+}
+} // namespace
+int main() {
+    try {
+        transport();
+        unicode_entry();
+        unicode_modifiers();
+        app_input();
+        std::cout << "Isolated desktop EIS and App checks passed.\n";
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

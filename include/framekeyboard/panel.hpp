@@ -142,7 +142,8 @@ enum class ControlKind {
     // popup's included, and the keyboard's strip while a label is renamed
     // in place: its buttons at the right, where they end before them.
     ShortcutEditor,
-    FieldAction
+    FieldAction,
+    DeviceSync
 };
 struct ControlAction {
     ControlKind kind{ControlKind::None};

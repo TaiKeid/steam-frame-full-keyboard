@@ -25,6 +25,9 @@ void SettingsUi::set_note(const std::string& id, std::string note) {
     for (auto& card : cards_) {
         for (auto& field : card.fields) {
             if (field.id == id) {
+                if (field.note != note) {
+                    ++revision_;
+                }
                 field.note = std::move(note);
                 return;
             }
@@ -35,6 +38,7 @@ void SettingsUi::set_note(const std::string& id, std::string note) {
 void SettingsUi::set_cards(std::vector<SettingsCard> cards) {
     choice_remainder_ = 0;
     capture_.reset();
+    ++revision_;
     cards_ = std::move(cards);
     horizontal_ = std::clamp(horizontal_, 0.0, horizontal_limit());
     horizontal_target_ = std::clamp(horizontal_target_, 0.0, horizontal_limit());

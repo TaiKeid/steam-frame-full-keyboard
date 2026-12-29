@@ -46,6 +46,8 @@ struct SettingsCard {
 class SettingsUi {
   public:
     static constexpr Rect viewport{18, 62, 1564, 476};
+    const std::vector<SettingsCard>& cards() const { return cards_; }
+    std::uint64_t revision() const { return revision_; }
     void set_cards(std::vector<SettingsCard> cards);
     void set_note(const std::string& id, std::string note);
     void append(PanelView& view) const;
@@ -92,6 +94,7 @@ class SettingsUi {
     };
     std::vector<Scrollbar> scrollbars() const;
     std::vector<SettingsCard> cards_;
+    std::uint64_t revision_{};
     // Shown offsets, and the targets that steps ease them toward. Drags and
     // scrollbars move both at once.
     std::map<std::string, double> vertical_, vertical_target_;

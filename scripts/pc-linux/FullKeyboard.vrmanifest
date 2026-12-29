@@ -1,0 +1,16 @@
+{
+  "source": "builtin",
+  "applications": [{
+    "app_key": "org.framekeyboard.pc.desktop",
+    "launch_type": "binary",
+    "binary_path_linux": "FullKeyboard",
+    "action_manifest_path": "share/framekeyboard/vr/pc-actions.json",
+    "is_dashboard_overlay": true,
+    "strings": {
+      "en_us": {
+        "name": "Full Keyboard",
+        "description": "SteamVR Desktop keyboard prototype"
+      }
+    }
+  }]
+}

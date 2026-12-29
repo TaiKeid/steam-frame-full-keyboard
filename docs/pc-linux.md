@@ -1,0 +1,81 @@
+# Full Keyboard for SteamVR on Linux
+
+Launch **FullKeyboard** to type into the focused PC application through KDE Plasma on Wayland. Keep the unpacked folder together.
+
+## Launch
+
+1. Run `./FullKeyboard` from `out/pc-linux/FullKeyboard` before or after starting SteamVR. While waiting, you can edit **Settings** and pair a Frame. A second launch raises the same window.
+2. Start SteamVR and connect your headset. If using Frame, enter PC VR. Full Keyboard connects automatically. Approve the desktop keyboard control request. The window should say **PC typing** and **Ready**.
+3. In SteamVR, open **Desktop**, focus an empty document in a PC application and press the Desktop keyboard button once. Steam's keyboard may appear briefly. Test typing, Shift, a held arrow, and Ctrl+A. Try another language and an emoji. Steam search and other applications' own VR keyboard requests stay native.
+4. **Focus mode** keeps the panel visible when switching dashboard pages. PC typing pauses on other Steam pages. **Stay open over apps** allows typing into the focused PC app after closing the dashboard. Both switches save immediately. With the dashboard closed, Frame controller triggers can also reach the game underneath.
+5. Press **×** in VR to dismiss just the panel. Summon it again with the same Desktop button. **Settings → Use Steam keyboard** gives the request back to Steam when Desktop is selected. Close the **PC window**, choose **Settings → Quit Full Keyboard**, or exit SteamVR to quit the app.
+
+The top-level `FullKeyboard` points to the keyboard executable in `bin`. Keep it together with `bin`, `lib`, `share` and the manifest. The background guard runs as a separate process of the same executable.
+
+### PC data
+
+| Data | Location |
+| --- | --- |
+| Settings, app overrides, shortcut profiles and pairing state | `~/.config/framekeyboard-pc/` or `$XDG_CONFIG_HOME/framekeyboard-pc/` when set to an absolute path |
+| Downloaded speech models | `~/.local/share/framekeyboard-pc/models/` |
+| Theme previews | `~/.cache/framekeyboard-pc/theme-previews/` |
+
+Replacing the application folder leaves these files in place. The bundled language resources live in the application folder.
+
+To change the distance, hold the movement line and push that hand's thumbstick up or down. Keep the laser on the keyboard. When controller animation stays at rest, the PC build uses SteamVR's vertical scroll events for that drag. These events depend on the dashboard and the controller binding.
+
+## Editing settings on the PC
+
+Choose **Settings** in the PC window to open the vertical tabs. Scroll a long list with the wheel. The PC and VR views open independently and edit the same draft. **Apply** in either saves the shared changes and closes both. **Cancel** in the PC editor discards the draft and closes both. Closing the main status window still quits the app.
+
+With **Grab to move** enabled, point at the panel before squeezing the grip. The movement line stays available on PC, including when the dashboard reserves a controller's grip.
+
+## PC input and privacy
+
+PC input needs the RemoteDesktop portal, a KWin session with libei keyboard and UTF-8 text support, and permission to follow window activations. The keyboard requests keyboard access alone. A temporary KWin script reports activation changes and application IDs for cancellation and terminal shortcuts. It does not read titles or field values. Declining or losing access leaves Steam's keyboard available. Close the window and relaunch to request access again.
+
+The keyboard sends shortcuts and controls as physical presses and releases. A matching plain or shifted ASCII key can also stay physically held. By default, Unicode, composed text, emoji, and characters absent from the active PC keymap use direct text delivery. Applications that only handle physical keys can ignore those text events. For held letter controls, turn off **Swipe typing** and **Pull for Shift**, which can defer typing until release.
+
+The PC window shows the last focused application. Select its Unicode mode, then return focus to the destination. Only explicit overrides are saved in `input-modes.json` in the PC settings folder.
+
+- **Automatic** is the default and removes a saved override. It uses direct text when KWin reports native text input or its answer is unknown. Without native text support it uses Ctrl+Shift+U for recognized compatible apps, and direct text elsewhere.
+- **Direct** always sends UTF-8. Use this for native Qt fields on Wayland.
+- **Compatibility** enters non-ASCII characters with Ctrl+Shift+U. It needs an active layout with U, hexadecimal digits and Space available. Unsupported apps can run shortcuts or insert literal codes. Neither method worked in the tested Qt field on XWayland.
+
+There is no automatic retry after sending text. The desktop cannot confirm whether a field inserted it.
+
+Cut, Copy and Paste use the target application's shortcuts. Unicode delivery and dictation use no clipboard workaround. Window changes release holds and clear pending input. KDE does not tell the portal which field within an application is focused. Word and conversion learning are disabled for PC input, but the keyboard can still show suggestions. Use a trusted physical keyboard for sensitive fields.
+
+## Sync with Steam Frame
+
+Run the sync-enabled builds on both devices. The standalone Frame app and the PC app each have **Settings → Device sync**. The switch starts on. It operates immediately and independently on each device.
+
+1. In the PC window, open **Settings → Device sync**. On Frame, a separate pairing window opens in Gamescope or the focused KDE desktop. In VR, open the dashboard to see the pairing panel. The local keyboard can stay hidden. Check all ten digits and press **Codes match** on each device only when they agree. Closing the pairing window declines the request. The Frame keyboard’s **Device sync** card also works if the window is unavailable.
+2. On the PC, choose **Frame → PC** or **PC → Frame**. This determines which saved preferences and shortcut profiles replace the other device's shared choices. Save or cancel outstanding edits first.
+3. After the initial copy, the latest saved set wins. An untouched editor follows incoming changes. Pending edits, composition or typing defer incoming changes. Keep both system clocks set automatically. To pair again, use **Forget pairing** on both devices.
+
+Both sides use local copies of layouts, languages and themes. Sync copies the selected IDs and favorites. Install any custom profiles on both devices before selecting them. Shortcut and macro buttons travel with their profiles. Run buttons, commands, scripts, application assignments, learned words, server addresses, startup and replacement options, placement, and PC input overrides stay local.
+
+A new speech model on either device requests the matching download through the other device's own downloader. This can use several hundred MB. Deletion never removes the other copy. With on-device dictation, the app in use runs its own CPU speech engines. The link carries neither speech audio nor typing.
+
+The PC looks for the Frame over the local network via UDP discovery and the hostnames `steam-frame` and `steam-frame.local`. The Frame worker listens on UDP and TCP port 48732 while enabled. It uses Python 3, OpenSSL and TLS 1.3. Pairing state is private to each settings folder under `.sync`. The PC window reports connection status. Disabling sync stops the worker and keeps the pairing.
+
+## Optional startup
+
+Each launch waits for one SteamVR session and exits when that session ends. To register this folder for future sessions, run `./FullKeyboard --enable-autostart` while SteamVR is running. Before moving or deleting the folder, use `./FullKeyboard --disable-autostart` from the same location. These commands only configure startup. SteamVR starts the same PC typing app, subject to the same keyboard permission.
+
+## Checks
+
+SteamVR may use its older keyboard when the Steam dashboard fails to load. Either renderer can hand a Desktop request to Full Keyboard. If both are visible at once, Full Keyboard leaves the request with Steam. The keyboard cannot restore a missing Steam dashboard.
+
+Run `./FullKeyboard --check-window` on the PC to show the status window for one second without SteamVR or an input permission request. This checks the real desktop display path, which the offscreen renderer and dummy video tests cannot validate.
+
+`./FullKeyboard --check` loads the profiles and renders offscreen without initializing SteamVR. For a live test, use a normal desktop session with the native Linux Steam client, a working Vulkan driver and SteamVR. The package relies on a compatible system C/C++ runtime, display and graphics stack, fonts and XKB data. Dictation uses the host's Python 3 and PipeWire recorder. SteamOS replacement, the Frame updater and game streaming integration are excluded.
+
+The background guard acts only on fresh Desktop keyboard openings while that overlay is active and visible. It waits for the matching close event and checks both native panels are hidden. The VR process must present its keyboard and acknowledge that request. On a stall, failure or explicit fallback, the guard tries to reopen the stock keyboard for the same selected Desktop. A competing request always wins. Only an already active panel can stay open across dashboard changes. OpenVR's hide call has no target argument. A race between the final event check and that call remains possible.
+
+## Build
+
+The PC target also requires `liboeffis-1.0`. With libeis 1.6 or newer, the `pc-input` host test exercises the input backend against an isolated receiver.
+
+Run `scripts/package-pc-linux.sh` from a Linux x86-64 development checkout with the host dependencies in [building.md](https://github.com/TaiKeid/steam-frame-full-keyboard/blob/main/docs/building.md). Set the host engine paths and the pinned simulator dictionary roots as for the simulator. You can also point `FRAMEKEYBOARD_DICTIONARY_ROOT` at a previously staged simulator AppDir containing all three pinned dictionaries. The separate build tree is `build/pc-linux`. The unpacked output is `out/pc-linux/FullKeyboard`, with its launcher named `FullKeyboard`. This is a local test package for a compatible PC.

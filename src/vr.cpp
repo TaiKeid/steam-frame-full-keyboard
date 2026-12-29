@@ -17,6 +17,7 @@
 #include "framekeyboard/vr_runtime.hpp"
 #include "framekeyboard/vr_texture.hpp"
 #include "openvr.h"
+#include "pc/drag_scroll.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -542,13 +543,19 @@ class GrabInput {
             latch.reset();
         }
     }
-    bool connect() {
+    bool connect(bool pc) {
+        pc_ = pc;
         auto input = vr_input();
         if (!input || !vr_models()) {
             return false;
         }
         ready_ = input->GetInputSourceHandle("/user/hand/left", &hands_[0]) == vr::VRInputError_None &&
                  input->GetInputSourceHandle("/user/hand/right", &hands_[1]) == vr::VRInputError_None;
+        if (pc_ && ready_ &&
+            input->GetActionSetHandle("/actions/feedback", &actions_) == vr::VRInputError_None) {
+            action_ready_ =
+                input->GetActionHandle("/actions/feedback/in/grab", &grab_) == vr::VRInputError_None;
+        }
         return ready_;
     }
     std::array<GrabSample, 2> poll(std::optional<vr::TrackedDeviceIndex_t> laser_device = {}) {
@@ -556,6 +563,11 @@ class GrabInput {
         if (!ready_) {
             return result;
         }
+        vr::VRActiveActionSet_t active{};
+        active.ulActionSet = actions_;
+        const bool actions =
+            action_ready_ && !laser_device &&
+            vr_input()->UpdateActionState(&active, sizeof(active), 1) == vr::VRInputError_None;
         for (std::size_t i = 0; i < hands_.size(); ++i) {
             const auto role =
                 i == 0 ? vr::TrackedControllerRole_LeftHand : vr::TrackedControllerRole_RightHand;
@@ -575,7 +587,9 @@ class GrabInput {
                                                         sizeof(model), &error);
             const std::string expected = i == 0 ? "{frame_controller}frame_controller_left"
                                                 : "{frame_controller}frame_controller_right";
-            if (error || model != expected || !vr_system()->IsTrackedDeviceConnected(device)) {
+            const bool frame = !error && model == expected;
+            if ((!pc_ && !frame) || device >= vr::k_unMaxTrackedDeviceCount ||
+                !vr_system()->IsTrackedDeviceConnected(device)) {
                 latches_[i].reset();
                 sticks_[i] = {};
                 continue;
@@ -586,29 +600,37 @@ class GrabInput {
             auto models = vr_models();
             result[i] = {true, false, false, device};
             if (laser_device) {
-                // A trigger-held line capture needs only this hand's stick.
-                // Grip availability/state must not gate laser depth control.
                 latches_[i].reset();
             } else {
-                // Frame's dashboard masks grip actions and legacy controller
-                // state. Compare the live component with a synthetic rest pose.
-                const bool valid =
+                // A streamed controller may have a fully static render model.
+                // Read the hand-specific click first, without reserving any
+                // system action or overriding the scene's priority.
+                std::optional<double> angle;
+                vr::InputDigitalActionData_t button{};
+                if (actions &&
+                    vr_input()->GetDigitalActionData(grab_, &button, sizeof(button), hands_[i]) ==
+                        vr::VRInputError_None &&
+                    button.bActive) {
+                    angle = button.bState ? 9.5 : 0.;
+                } else if (pc_) {
+                    vr::VRControllerState_t state{};
+                    if (vr_system()->GetControllerState(device, &state, sizeof(state))) {
+                        angle = (state.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_Grip)) ? 9.5
+                                                                                                   : 0.;
+                    }
+                }
+                if (frame && (!angle || *angle == 0.) &&
                     models->GetComponentStateForDevicePath(model, "button_grip", hands_[i], &mode,
                                                            &current) &&
-                    models->GetComponentState(model, "button_grip", &released, &mode, &neutral);
-                if (!valid) {
-                    latches_[i].reset();
-                    result[i] = {};
-                    continue;
+                    models->GetComponentState(model, "button_grip", &released, &mode, &neutral)) {
+                    angle = component_rotation_degrees(from_vr(neutral.mTrackingToComponentRenderModel),
+                                                       from_vr(current.mTrackingToComponentRenderModel));
                 }
-                const double angle =
-                    component_rotation_degrees(from_vr(neutral.mTrackingToComponentRenderModel),
-                                               from_vr(current.mTrackingToComponentRenderModel));
                 const auto grip = latches_[i].update(angle);
                 result[i].held = grip.held;
                 result[i].pressed = grip.pressed;
             }
-            if (laser_device || result[i].held) {
+            if (frame && (laser_device || result[i].held)) {
                 auto& stick = sticks_[i];
                 if (!stick.attempted) {
                     stick.attempted = true;
@@ -655,6 +677,9 @@ class GrabInput {
     }
 
   private:
+    bool pc_{}, action_ready_{};
+    vr::VRActionSetHandle_t actions_{};
+    vr::VRActionHandle_t grab_{};
     struct Stick {
         ComponentAxis axis;
         std::array<double, 3> ray_direction{0, 0, -1};
@@ -737,10 +762,10 @@ class StickReader {
 // bumper, so both are read. Other controllers are not watched.
 class TriggerWatch {
   public:
-    void begin(vr::TrackedDeviceIndex_t device, double now) {
+    void begin(vr::TrackedDeviceIndex_t device, double now, bool require_observed_hold = false) {
         neutral_.reset();
         bumper_.reset();
-        release_.begin(now);
+        release_.begin(now, require_observed_hold);
         auto models = vr_models();
         auto input = vr_input();
         if (!models || !input) {
@@ -816,6 +841,7 @@ class TriggerWatch {
 };
 class LaserDrag {
   public:
+    explicit LaserDrag(bool pc) : pc_(pc) {}
     bool start(const GrabSample& input, const PanelPlacement& placement, double now, MoveSource source,
                unsigned pointer = 0) {
         const auto pose = read_pointer_pose(input.device);
@@ -824,9 +850,10 @@ class LaserDrag {
         }
         started_ = updated_ = now;
         transform_.begin(*pose, placement.transform(), input.ray_direction);
+        scroll_ = {};
         trigger_.reset();
         if (source == MoveSource::Laser) {
-            trigger_.begin(input.device, now);
+            trigger_.begin(input.device, now, pc_);
         }
         return true;
     }
@@ -838,7 +865,7 @@ class LaserDrag {
         }
         resize_ = resize;
         started_ = updated_ = now;
-        trigger_.begin(device, now);
+        trigger_.begin(device, now, pc_);
         return true;
     }
     // A curve bar held by this controller: the ends follow the hand's pull
@@ -857,7 +884,7 @@ class LaserDrag {
         started_ = updated_ = now;
         trigger_.reset();
         if (!by_grip) {
-            trigger_.begin(device, now);
+            trigger_.begin(device, now, pc_);
         }
         return true;
     }
@@ -887,13 +914,23 @@ class LaserDrag {
         }
         return true;
     }
+    bool wants_scroll() const {
+        return pc_ && device() != vr::k_unTrackedDeviceIndex_Hmd && scroll_.wanted(capture_);
+    }
+    void scroll(const vr::VREvent_t& event, double now) {
+        if (wants_scroll() && event.eventAgeSeconds >= 0 && event.eventAgeSeconds < .15f) {
+            const auto& s = event.data.scroll;
+            scroll_.scroll(capture_, event.trackedDeviceIndex, s.cursorIndex, s.xdelta, s.ydelta,
+                           event.eventType == vr::VREvent_ScrollDiscrete, now);
+        }
+    }
     bool update(PanelPlacement& placement, double now, double stick_y) {
         const auto pose = read_pointer_pose(device());
         if (!pose || now - started_ > 30) {
             stop();
             return false;
         }
-        transform_.move_depth(stick_y, now - updated_);
+        transform_.move_depth(pc_ ? scroll_.tilt(stick_y, now) : stick_y, now - updated_);
         updated_ = now;
         placement.set_transform(transform_.update(*pose));
         return true;
@@ -906,10 +943,14 @@ class LaserDrag {
     bool owns_pointer(unsigned device, unsigned pointer) const {
         return capture_.owns_pointer(device, pointer);
     }
-    // Whether a laser capture can end on the trigger's own release, without
-    // a pointer event: only for a Frame controller with a calibrated trigger.
-    bool watches_trigger() const { return laser_held() && trigger_.watching(); }
+    // The narrow curve/resize overlay can move away from its laser during
+    // the gesture. PC controllers retain capture even with no animated model.
+    bool retain_on_leave() const {
+        return laser_held() &&
+               (trigger_.watching() || (pc_ && device() != vr::k_unTrackedDeviceIndex_Hmd));
+    }
     bool trigger_released(double now) { return laser_held() && trigger_.released(now); }
+    double held_for(double now) const { return now - started_; }
     void stop() { capture_.reset(); }
 
   private:
@@ -921,6 +962,8 @@ class LaserDrag {
     PanelResize resize_;
     PanelBend bend_;
     MoveCapture capture_;
+    pc::DragScroll scroll_;
+    bool pc_{};
     double started_{}, updated_{};
     TriggerWatch trigger_;
 };
@@ -2324,14 +2367,18 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
     if (!fs::is_regular_file(manifest)) {
         manifest = fs::canonical("/proc/self/exe").parent_path() / "vr/actions.json";
     }
+    if (app.pc_desktop()) {
+        manifest.replace_filename("pc-actions.json");
+    }
     haptics.connect(manifest);
+    app.start_device_sync();
     KeyHaptics feedback;
     std::optional<vr::TrackedDeviceIndex_t> last_pressed; // Controller of the last laser press.
     bool was_listening = false;
     bool reveal_pending = app.reveal_after_update();
     bool reveal_requested = false;
     GrabInput grip_input;
-    if (!grip_input.connect() && app.use_drag_to_move()) {
+    if (!grip_input.connect(app.pc_desktop()) && app.use_drag_to_move()) {
         app.report_status(ui("status.native-grip-unavailable"));
     }
     ScenePointer scene_pointer;
@@ -2673,7 +2720,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
     };
     PlacementWriter placement_writer(placement_path);
     PlacementSettle placement_settle;
-    LaserDrag drag;
+    LaserDrag drag(app.pc_desktop());
     // The room's leveling reference: facing the viewer's head, horizontally, as
     // seen from where the keyboard was released, recentered or restored. It is
     // taken only then, so the keyboard does not swivel after a walking user.
@@ -2693,7 +2740,17 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         // Columns: right = up x toward, room up, toward the viewer.
         return Transform{{{z, 0, x, panel[0][3]}, {0, 1, 0, panel[1][3]}, {-x, 0, z, panel[2][3]}}};
     };
-    auto stop_drag = [&](bool align_after_release = false) {
+    auto stop_drag = [&](bool align_after_release = false, const char* reason = nullptr) {
+        if (app.pc_desktop() && drag.active()) {
+            // Movement only. No key events or controller coordinates.
+            std::cout << "Desktop drag ended ("
+                      << (reason                ? reason
+                          : align_after_release ? "release"
+                                                : "cancel")
+                      << ") after " << static_cast<long>(drag.held_for(monotonic_seconds()) * 1000)
+                      << " ms.\n"
+                      << std::flush;
+        }
         // A resize or a bend changes only the panel's size or shape.
         const bool bending = drag.active() && drag.source() == MoveSource::Curve;
         const bool resizing = bending || (drag.active() && drag.source() == MoveSource::Resize);
@@ -2759,7 +2816,9 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                     app.panel_hidden();
                     resizers.hide();
                     bars.hide();
-                    if (cut_exit) {
+                    // On PC a different stock request can already be visible.
+                    // Drop our geometry immediately on handoff or dismissal.
+                    if (cut_exit || app.pc_desktop()) {
                         end_exit();
                     } else {
                         motion.hide(monotonic_seconds());
@@ -3627,6 +3686,12 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         // its health. A hosted panel is watched too.
         watchdog_schedule.set_enabled(watchdog_enabled(replace || hosted, window_laser.on()));
         const auto instance_request = instance.poll();
+        const bool relaunch = instance_request == VrInstance::Request::Recenter;
+        if (app.options().desktop_window &&
+            !app.options().desktop_window(native.available, lifecycle.visible(), relaunch)) {
+            app.request_quit();
+            break;
+        }
         if (instance_request == VrInstance::Request::Quit) {
             // Another launch takes over, as Settings → Quit would end this one.
             std::cout << "Quit requested by another launch.\n" << std::flush;
@@ -3659,10 +3724,12 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                                .native = native,
                                .routed_remote = replacement.remote(),
                                .watchdog_stalled = replacement_stalled.exchange(false),
-                               .relaunch = instance_request == VrInstance::Request::Recenter,
+                               .relaunch = relaunch && !app.options().desktop_window,
                                .reveal = reveal,
-                               .dictation_hold = app.dictation_holds_panel(),
-                               .keep_open = app.keep_open(),
+                               .dictation_hold = !app.pc_desktop() && app.dictation_holds_panel(),
+                               // The PC guard owns continuation so a native request
+                               // from another application always displaces the panel.
+                               .keep_open = !app.pc_desktop() && app.keep_open(),
                                .button = replacement.take_button_press(),
                                .now = now});
         if (lifecycle.take_button_close()) {
@@ -3676,7 +3743,9 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         // shows in the dashboard: the probe polls X then only.
         const bool on_panel =
             std::any_of(hovered_devices.begin(), hovered_devices.end(), [](bool on) { return on; });
-        const bool in_dashboard = !hosted && lifecycle.visible() && dashboard_visible && !scene_input;
+        // A PC request belongs to the Desktop overlay, not a Gamescope X11 window.
+        const bool in_dashboard =
+            !hosted && !app.pc_desktop() && lifecycle.visible() && dashboard_visible && !scene_input;
         const bool sample_focus = in_dashboard && !headset_input.blocked();
         bool focus_known = false;
         if (!sample_focus) {
@@ -3761,8 +3830,23 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         }
         // A Steam field's own route still types; anything else would reach the
         // app Gamescope falls back to, not the dashboard the user is in.
-        const bool dashboard_block =
+        bool dashboard_block =
             in_dashboard && (!focus_known || dashboard_focus.focused()) && !replacement.remote();
+        if (app.options().input == InputBackend::DesktopPortal) {
+            // Focus mode may keep the panel visible over other Steam pages.
+            // Only Desktop (or explicitly staying over the scene) can type.
+            bool destination = !dashboard_visible && app.passthrough();
+            if (dashboard_visible && lifecycle.visible() && native.active) {
+                vr::VROverlayHandle_t desktop{};
+                destination = vr_overlay()->FindOverlay("valve.steam.desktop", &desktop) ==
+                                  vr::VROverlayError_None &&
+                              vr_overlay()->IsActiveDashboardOverlay(desktop) &&
+                              vr_overlay()->IsOverlayVisible(desktop);
+            }
+            dashboard_block = !native.active || !native.local || !destination ||
+                              !app.options().desktop_accepts_input ||
+                              !app.options().desktop_accepts_input();
+        }
         // The bar takes only an answer as a change of focus (R343).
         app.set_dashboard_focus(dashboard_block, !in_dashboard || focus_known || replacement.remote());
         if constexpr (trace_focus) {
@@ -3782,7 +3866,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         // The Keep open cue: typing goes to Gamescope's focused window, held
         // without a field or into a local app's field, and it is out of sight.
         hidden_window_shown = hidden_focus.update(
-            !hosted && app.keep_open(), lifecycle.visible(),
+            !hosted && !app.pc_desktop() && app.keep_open(), lifecycle.visible(),
             !replacement.remote() && !lifecycle.field_needed() && !dashboard_block, now,
             [&]() -> std::optional<Ray> {
                 return dashboard_visible ? laser_rays.read(vr_overlay()->GetPrimaryDashboardDevice())
@@ -3806,11 +3890,12 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
             }
             laser_on_panel = on_panel;
         }
-        if (!hosted && passthrough_requests.take(replace, native, dashboard_visible)) {
+        if (!hosted && !app.pc_desktop() &&
+            passthrough_requests.take(replace, native, dashboard_visible)) {
             std::cout << "Passthrough turned on for a request outside the dashboard.\n" << std::flush;
             app.set_passthrough(true);
         }
-        if (!hosted && app.dashboard_visibility(dashboard_visible)) {
+        if (!hosted && !app.pc_desktop() && app.dashboard_visibility(dashboard_visible)) {
             std::cout << "Passthrough turned on to keep dictation listening.\n" << std::flush;
         }
         // Under a shell the panel shows where the shell decides, dashboard or
@@ -3824,7 +3909,11 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
             // release everything held, keeping unfinished composition and
             // text already accepted for the same target.
             stop_drag();
-            app.release_input(false);
+            if (app.options().input == InputBackend::DesktopPortal) {
+                app.cancel(true, "desktop pointer mode changed");
+            } else {
+                app.release_input(false);
+            }
             if (!scene) {
                 app.scene_pointer_ended(dashboard_visible);
             }
@@ -3960,13 +4049,22 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                 }
             }
         };
+        // A second down from the owner proves an off-panel release was
+        // missed. Consume it as cancellation, never as a stray key press.
+        auto recover_drag = [&](vr::TrackedDeviceIndex_t device, unsigned pointer) {
+            if (app.pc_desktop() && drag.owns_pointer(device, pointer)) {
+                stop_drag(true, "next press");
+                return true;
+            }
+            return false;
+        };
         auto pointer_down = [&](unsigned pointer, vr::TrackedDeviceIndex_t device, double x, double y,
                                 bool controller, bool tracked_pointer) {
             detect_headset_suspend();
             if (headset_input.blocked()) {
                 return;
             }
-            if (drag.active()) {
+            if (recover_drag(device, pointer) || drag.active()) {
                 return;
             }
             const auto view = app.input_view();
@@ -4106,7 +4204,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                     // away from our overlays would never arrive: leaving the
                     // resizer ends the resize, keeping the size reached.
                     if (drag.active() && drag.source() == MoveSource::Resize &&
-                        drag.device() == device && !drag.watches_trigger()) {
+                        drag.device() == device && !drag.retain_on_leave()) {
                         stop_drag(true);
                     }
                     continue;
@@ -4141,7 +4239,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                 }
                 const auto pointer = event.data.mouse.cursorIndex;
                 if (event.eventType == vr::VREvent_MouseButtonDown) {
-                    if (pointer_device(device)) {
+                    if (!recover_drag(device, pointer) && pointer_device(device)) {
                         start_resize(side, device, pointer);
                     }
                 } else if (drag.owns_pointer(device, pointer)) {
@@ -4164,7 +4262,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                     // As for a resizer: without a trigger to watch (the head
                     // cursor), leaving the bar ends the bend, keeping it.
                     if (drag.active() && drag.source() == MoveSource::Curve && !drag.by_grip() &&
-                        drag.device() == device && !drag.watches_trigger()) {
+                        drag.device() == device && !drag.retain_on_leave()) {
                         stop_drag(true);
                     }
                     continue;
@@ -4176,7 +4274,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                 }
                 const auto pointer = event.data.mouse.cursorIndex;
                 if (event.eventType == vr::VREvent_MouseButtonDown) {
-                    if (pointer_device(device)) {
+                    if (!recover_drag(device, pointer) && pointer_device(device)) {
                         start_bend(side, device, pointer, false);
                     }
                 } else if (drag.owns_pointer(device, pointer)) {
@@ -4258,8 +4356,11 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                 }
                 break;
             }
+            case vr::VREvent_ScrollSmooth:
             case vr::VREvent_ScrollDiscrete:
-                if (!drag.active()) {
+                if (drag.active()) {
+                    drag.scroll(event, now);
+                } else if (event.eventType == vr::VREvent_ScrollDiscrete) {
                     const double dx = -event.data.scroll.xdelta, dy = -event.data.scroll.ydelta;
                     // Learn which way this stick scrolls, as App::scroll reads the step.
                     // And how fast SteamVR repeats steps, for passthrough to match.
@@ -4426,7 +4527,8 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
             // corner resizer or a curve bar is on the keyboard's own controls:
             // its trigger must not also click the window behind them.
             bool on_window = false;
-            for (std::size_t hand = 0; hand < samples.size() && !on_window; ++hand) {
+            for (std::size_t hand = 0; !app.pc_desktop() && hand < samples.size() && !on_window;
+                 ++hand) {
                 const auto& sample = samples[hand];
                 if (sample.ray && !sample.lost && !inside[hand] && !on_resizer[hand] &&
                     !on_scene_bar[hand]) {
@@ -4656,7 +4758,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
             stop_drag();
         }
         if (drag.active() && drag.trigger_released(now)) {
-            stop_drag(true);
+            stop_drag(true, "trigger model");
         }
         for (const auto pointer :
              key_holds.expired(now, [&](unsigned held) { return app.holds_repeat(held); })) {
@@ -5035,7 +5137,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         }
         std::erase_if(stick_leaning,
                       [&](const auto& item) { return !pointer_devices.contains(item.first); });
-        panel.accept_scroll(scroll_steps);
+        panel.accept_scroll(scroll_steps || (dashboard_visible && drag.wants_scroll()));
         // A state change that redraws no pixel, like a sub-pixel glide step or
         // an image drawn off-screen, uploads nothing: each upload of the whole
         // texture costs milliseconds.
@@ -5274,6 +5376,9 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         // top of the frame, at least four times a second.
         const bool standby = !worn;
         replacement.set_streaming_support(app.streaming_support());
+        if (app.pc_desktop()) {
+            replacement.set_desktop_visibility(app.keep_open(), app.passthrough());
+        }
         replacement.update(replace, report.ready, report.acknowledgement, fallback || report.fallback,
                            completed, true, standby, lifecycle.visible());
         replacement_progress.store(completed);
@@ -5336,6 +5441,11 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         }
     }
     cut_exit = true;
+    if (app.pc_desktop()) {
+        // A deliberate exit ends the active Desktop handoff. A crash
+        // still leaves the independent guard to restore Steam's keyboard.
+        replacement.shutdown_desktop();
+    }
     hide_panel();
     if (motion.leaving()) {
         end_exit();

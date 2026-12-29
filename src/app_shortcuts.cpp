@@ -121,7 +121,7 @@ bool App::shortcut_button_enabled(const ShortcutButton& button) const {
     // Run types nothing, so it needs no typing target: never disabled for
     // one (design, Where actions can go).
     if (button.action.kind == ShortcutAction::Kind::Run) {
-        return true;
+        return !pc_desktop();
     }
     // A Steam field takes only a few named keys, so no combination can go
     // there. A stream from a PC takes the keyboard's own key presses, so
@@ -1031,6 +1031,9 @@ void App::take_shortcuts_result() {
     // power loss soon after could still lose it (R336).
     const auto& problem = result->problem;
     const bool saved = !problem || *problem == ShortcutStore::unsynced;
+    if (!saved && device_sync_) {
+        device_sync_->save_failed();
+    }
     if (result->too_large) {
         status_ = tr("status.shortcuts-too-large"); // in the interface's words (R410)
         dirty = true;

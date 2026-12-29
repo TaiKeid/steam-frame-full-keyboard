@@ -1,0 +1,155 @@
+#include "framekeyboard/app.hpp"
+#include "framekeyboard/private_file.hpp"
+#include "framekeyboard/settings_sync.hpp"
+#include <chrono>
+#include <iostream>
+#include <thread>
+#include <unistd.h>
+using namespace framekeyboard;
+using namespace std::chrono_literals;
+namespace {
+void check(bool ok, const char* error) {
+    if (!ok) {
+        throw std::runtime_error(error);
+    }
+}
+struct Temp {
+    std::string name = "/tmp/fk-sync-XXXXXX";
+    Temp() { check(mkdtemp(name.data()), "mkdtemp"); }
+    ~Temp() {
+        std::error_code ec;
+        fs::remove_all(name, ec);
+    }
+};
+void profiles() {
+    ShortcutAction run;
+    run.kind = ShortcutAction::Kind::Run;
+    run.script = "local.sh";
+    ShortcutAction keys;
+    keys.chords.push_back({{"ControlLeft"}, "KeyC"});
+    ShortcutModel local, remote;
+    local.profiles.push_back({"p", "Test", {{"Run", run}}});
+    remote.profiles.push_back({"p", "Test", {{"Copy", keys}}});
+    auto result = merge_profiles(remote, local);
+    check(result.profiles.front().buttons.size() == 2 &&
+              result.profiles.front().buttons.front().action == run,
+          "local action lost");
+    bool rejected = false;
+    try {
+        merge_profiles(local, remote);
+    } catch (const std::exception&) {
+        rejected = true;
+    }
+    check(rejected, "received Run button accepted");
+}
+void session(const fs::path& worker, bool from_frame) {
+    Temp temp;
+    auto root = fs::path(temp.name);
+    auto make = [&](bool pc) {
+        Options o;
+        o.mode = Mode::Vr;
+        o.input = pc ? InputBackend::DesktopPortal : InputBackend::Ei;
+        o.steamvr_desktop = pc;
+        o.config_dir = root / (pc ? "pc" : "frame");
+        o.models_dir = o.config_dir / "models";
+        o.theme_previews_dir = o.config_dir / "themes";
+        Settings s;
+        s.use_drag_to_move = pc;
+        s.pinned = pc;
+        s.dictation = "off";
+        s.dictation_server = pc ? "localhost:9001" : "localhost:9002";
+        save_settings(o.config_dir, s);
+        return o;
+    };
+    auto pc = make(true), frame = make(false);
+    auto bars = parse_shortcuts(
+        R"({"schema_version":1,"profiles":[{"id":"test","name":"Example","buttons":[{"label":"Copy","action":{"kind":"keys","chords":[{"modifiers":["ControlLeft"],"key":"KeyC"}]}},{"label":"Local","action":{"kind":"run","script":"private.sh"}}]}],"apps":[]})");
+    const auto& source = from_frame ? frame : pc;
+    const auto& dest = from_frame ? pc : frame;
+    check(write_private_file(shortcuts_path(source.config_dir), serialize_shortcuts(bars)),
+          "seed profiles");
+    NullSink sink;
+    App a(pc, sink), b(frame, sink);
+    SettingsSync server(worker, frame.config_dir, frame.models_dir, false);
+    std::unique_ptr<SettingsSync> client;
+    auto wait = [&](auto match, const char* why) {
+        const auto end = monotonic_seconds() + 12;
+        for (;;) {
+            double now = monotonic_seconds();
+            server.poll(b, now);
+            if (client) {
+                client->poll(a, now);
+            }
+            if (match()) {
+                return;
+            }
+            check(now < end, why);
+            std::this_thread::sleep_for(20ms);
+        }
+    };
+    wait([&] { return fs::exists(root / "port"); }, "test worker not started");
+    auto connect = [&] {
+        client = std::make_unique<SettingsSync>(worker, pc.config_dir, pc.models_dir, true);
+    };
+    connect();
+    auto accept = [](auto& service) {
+        for (auto& f : service.card().fields) {
+            if (f.action.value.starts_with("accept ")) {
+                return f.action.value;
+            }
+        }
+        return std::string{};
+    };
+    wait([&] { return !accept(server).empty() && !accept(*client).empty(); }, "pairing code missing");
+    check(accept(server) == accept(*client), "pairing codes did not match");
+    check(a.use_drag_to_move() != b.use_drag_to_move(), "unapproved write");
+    client->command(accept(*client));
+    server.command(accept(server));
+    wait([&] { return client->notice().starts_with("Choose"); }, "no direction choice");
+    check(a.use_drag_to_move() != b.use_drag_to_move(), "copied before choosing");
+    a.show_desktop_settings();
+    b.show_settings();
+    client->command(from_frame ? "frame" : "pc");
+    wait([&] { return server.notice() == "Connected" && client->notice() == "Connected"; },
+         "first copy failed");
+    check(a.use_drag_to_move() == !from_frame && b.use_drag_to_move() == !from_frame,
+          "incorrect first direction");
+    check(a.desktop_settings_open() && b.view().settings, "untouched editors closed during sync");
+    a.close_desktop_settings();
+    b.back();
+    check(a.pinned() && !b.pinned(), "device-local option changed");
+    std::vector<std::string> errors;
+    auto saved = load_settings(dest.config_dir, errors);
+    check(errors.empty() && saved.dictation_server == (from_frame ? "localhost:9001" : "localhost:9002"),
+          "server destination crossed link");
+    ShortcutStore store(shortcuts_path(dest.config_dir));
+    auto loaded = store.load();
+    check(loaded.model.profiles.size() == 1 && loaded.model.profiles[0].buttons.size() == 1 &&
+              loaded.model.profiles[0].buttons[0].action.kind == ShortcutAction::Kind::Keys,
+          "unsafe shortcut copy");
+    // Edit via the same controller as the desktop window.
+    a.show_desktop_settings();
+    a.desktop_settings_action({ControlKind::UseDragToMove});
+    a.desktop_settings_action({ControlKind::Apply});
+    wait([&] { return a.use_drag_to_move() == from_frame && b.use_drag_to_move() == from_frame; },
+         "later desktop edit did not reach Frame");
+    client.reset();
+    wait([&] { return server.notice() == "Waiting for the PC"; }, "disconnect");
+    connect();
+    wait([&] { return client->notice() == "Connected"; }, "trusted reconnect prompted again");
+    client->command("toggle");
+    check(fs::exists(pc.config_dir / "sync-disabled"), "disable did not persist");
+}
+} // namespace
+int main(int argc, char** argv) {
+    try {
+        check(argc == 2, "missing helper");
+        profiles();
+        session(argv[1], true);
+        session(argv[1], false);
+        std::cout << "Device sync loopback tests passed.\n";
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

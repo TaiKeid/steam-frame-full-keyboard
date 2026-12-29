@@ -18,6 +18,7 @@
 #include "output.hpp"
 #include "panel.hpp"
 #include "placement.hpp"
+#include "settings_sync.hpp"
 #include "settings_ui.hpp"
 #include "settings_writer.hpp"
 #include "shell_protocol.hpp"
@@ -56,7 +57,7 @@ enum class Mode {
     Check,
     Describe
 };
-enum class InputBackend { None, Ei, Uinput };
+enum class InputBackend { None, Ei, Uinput, DesktopPortal };
 // How long typing pauses before live candidates come: 0, after every kana,
 // as on a phone; 0.15 s, after a pause, as before, to compare the two. An
 // out-of-date list is never dimmed either way.
@@ -65,6 +66,13 @@ struct Options {
     fs::path data_dir, config_dir, ei_socket, text_socket;
     Mode mode{Mode::Help};
     InputBackend input{InputBackend::None};
+    // The PC dashboard lifecycle is independent of the eventual OS input backend.
+    bool steamvr_desktop{};
+    // Poll once per VR frame. The desktop window requests an orderly quit by
+    // returning false. A second PC launch raises this window without summoning VR.
+    std::function<bool(bool ready, bool visible, bool raise)> desktop_window;
+    // Desktop entry point excludes its status window and absent focus.
+    std::function<bool()> desktop_accepts_input;
     std::string output, target_language;
     double duration{};
     bool start_enabled{false};
@@ -246,12 +254,25 @@ class App {
     // Whether the image changed and needs uploading.
     bool paint(double now);
     void show_settings();
+    // Both editors use one set of pending values. Only presentation is independent.
+    void show_desktop_settings();
+    void start_device_sync();
+    std::string sync_notice() const { return device_sync_ ? device_sync_->notice() : std::string{}; }
+    bool desktop_settings_open() const { return desktop_settings_; }
+    const SettingsUi& settings_fields() const { return settings_ui_; }
+    void desktop_settings_action(const ControlAction& action);
+    void close_desktop_settings();
+    bool desktop_modal() const;
+    PanelView desktop_modal_view();
+    enum class DesktopPointer { Down, Move, Up, Scroll, Cancel };
+    bool desktop_modal_pointer(DesktopPointer event, double x, double y, double delta = 0);
+
     void back();
     bool scroll(unsigned pointer, double dx, double dy);
     bool pinned() const { return settings_.pinned; }
     // Keep open holds the panel after its replacement request ends; only a
     // resident replacement has requests that close it.
-    bool keep_open() const { return settings_.keep_open && resident_replacement() && !hosted(); }
+    bool keep_open() const { return settings_.keep_open && focus_mode_button(); }
     // A Keep open panel without a request types into the focused window, and
     // that window is out of sight: the Keep open icon turns amber.
     void set_hidden_focus(bool hidden) {
@@ -313,13 +334,22 @@ class App {
     bool curved_keyboard() const { return settings_.curved_keyboard; }
     bool auto_leveling() const { return settings_.auto_leveling; }
     // Standalone-only: a hosted keyboard never replaces Steam's or starts at boot.
-    bool replace_native_keyboard() const { return settings_.replace_native_keyboard && !hosted(); }
-    bool start_with_steamos() const { return replace_native_keyboard() && settings_.start_with_steamos; }
-    bool streaming_support() const { return replace_native_keyboard() && settings_.streaming_support; }
+    bool pc_desktop() const { return options_.steamvr_desktop && options_.mode == Mode::Vr; }
+    bool replace_native_keyboard() const {
+        return (pc_desktop() || settings_.replace_native_keyboard) && !hosted();
+    }
+    bool start_with_steamos() const {
+        return !pc_desktop() && replace_native_keyboard() && settings_.start_with_steamos;
+    }
+    bool streaming_support() const {
+        return !pc_desktop() && replace_native_keyboard() && settings_.streaming_support;
+    }
     // A hosted keyboard starts hidden too: only its shell shows it.
     // An update with replacement on starts hidden too, and then shows itself
     // (reveal_after_update), even if Steam's handed-back keyboard cannot be adopted.
-    bool background_start() const { return hosted() || options_.autostart || reveal_after_update(); }
+    bool background_start() const {
+        return pc_desktop() || hosted() || options_.autostart || reveal_after_update();
+    }
     bool reveal_after_update() const {
         return !hosted() && options_.update_launch && settings_.replace_native_keyboard;
     }
@@ -334,7 +364,7 @@ class App {
     bool take_mask_change();
     // X hides instead of exiting: with replacement, or under a shell.
     bool resident_replacement() const {
-        return options_.mode == Mode::Vr && (settings_.replace_native_keyboard || hosted());
+        return options_.mode == Mode::Vr && (replace_native_keyboard() || hosted());
     }
     void close_panel();
     // X: discards dictation without asking, then closes the panel.
@@ -367,7 +397,8 @@ class App {
             return false;
         }
         return !pinned() && !forwarded() &&
-               (shape || use_drag_to_move() == (source == MoveSource::Grip));
+               (shape || (pc_desktop() && source == MoveSource::Laser) ||
+                use_drag_to_move() == (source == MoveSource::Grip));
     }
     void summon();
     // A corner resize holds the same input gate as movement.
@@ -1594,6 +1625,10 @@ class App {
     };
     std::map<unsigned, PressedControl> pressed_controls_;
     std::string status_;
+    void begin_settings_draft();
+    friend class SettingsSync;
+    std::unique_ptr<SettingsSync> device_sync_;
+    bool desktop_settings_{}, settings_edited_{};
     bool settings_open_{false}, quit_{false}, recenter_{false};
     std::map<unsigned, std::pair<double, double>> pointer_positions_;
     bool dragging_{}, resizing_{};

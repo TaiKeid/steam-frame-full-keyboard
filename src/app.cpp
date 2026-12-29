@@ -472,7 +472,8 @@ std::vector<Control> App::controls() const {
     }
     const auto body = panel_case_bounds(geometry);
     auto append_move_handle = [&] {
-        if (!settings_.pinned && !settings_.use_drag_to_move && !locked_move() && !forwarded()) {
+        if (!settings_.pinned && (pc_desktop() || !settings_.use_drag_to_move) && !locked_move() &&
+            !forwarded()) {
             add({ControlKind::MoveHandle},
                 {"move-handle",
                  tr("tooltip.move-handle"),
@@ -489,9 +490,11 @@ std::vector<Control> App::controls() const {
         result.back().enabled = !download_ || !pending_model_needs_download();
         add({ControlKind::Reload},
             {"reload", tr("tooltip.reload"), {158, 12, 60, 42}, false, Icon::Reload});
-        add({ControlKind::Updates},
-            {"updates", tr(updates_ ? updates_->label() : ui("update.check")), {550, 12, 500, 42}});
-        if (settings_.replace_native_keyboard && native_session_) {
+        if (!pc_desktop()) {
+            add({ControlKind::Updates},
+                {"updates", tr(updates_ ? updates_->label() : ui("update.check")), {550, 12, 500, 42}});
+        }
+        if (replace_native_keyboard() && native_session_) {
             add({ControlKind::NativeFallback},
                 {"native-fallback", tr("button.native-fallback"), {250, 12, 245, 42}});
         }
@@ -893,12 +896,16 @@ void App::update_settings_ui() {
             {std::to_string(gap),
              tr(gap == 20 ? "setting.send-gap.type-default" : "setting.send-gap.type", {{"ms", gap}})});
     }
-    send_choices.push_back({"paste", tr("setting.send-gap.paste")});
-    auto send_gap = field(
-        ControlKind::ChooseSendGap,
-        dropdown("send-gap", tr("setting.send-gap"),
-                 pending_dictation_send_paste_ ? "paste" : std::to_string(pending_dictation_send_gap_),
-                 std::move(send_choices)));
+    const bool portal = options_.input == InputBackend::DesktopPortal;
+    if (!portal) {
+        send_choices.push_back({"paste", tr("setting.send-gap.paste")});
+    }
+    auto send_gap =
+        field(ControlKind::ChooseSendGap, dropdown("send-gap", tr("setting.send-gap"),
+                                                   pending_dictation_send_paste_ && !portal
+                                                       ? "paste"
+                                                       : std::to_string(pending_dictation_send_gap_),
+                                                   std::move(send_choices)));
     // Dictation (docs/dictation.md, Settings): the mode, the user's own
     // server, a connection check and how Send delivers.
     auto server =
@@ -1139,6 +1146,12 @@ void App::update_settings_ui() {
                                 checkbox("extended-key-collision", tr("setting.extended-key-collision"),
                                          pending_extended_key_collision_, true,
                                          tr("setting.extended-key-collision.note")))});
+    if (pc_desktop()) {
+        // Gamescope's nested Desktop routing does not apply to a PC.
+        std::erase_if(typing_fields, [](const SettingField& row) {
+            return row.id == "desktop-unicode" || row.id == "desktop-unicode-note";
+        });
+    }
     // The popup edits the same main language as the two dropdowns.
     const auto additional = additional_pairs().size();
     auto languages = field(
@@ -1246,7 +1259,7 @@ void App::update_settings_ui() {
         auto& integration = cards.back().fields;
         integration.insert(integration.begin() + 2, streaming_fields.begin(), streaming_fields.end());
     }
-    if (hosted()) {
+    if (hosted() || pc_desktop()) {
         // Replacement and boot start belong to the SteamOS dashboard; under a
         // shell they are unavailable, and their saved values stay as they are.
         cards.pop_back();
@@ -1297,6 +1310,9 @@ void App::update_settings_ui() {
                     children.contains(card.fields[i].id) || (card.id == "dictation" && i > 0);
             }
         }
+    }
+    if (device_sync_) {
+        cards.push_back(device_sync_->card());
     }
     settings_ui_.set_cards(std::move(cards));
     if (languages_) {
@@ -2562,16 +2578,28 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
     // Capture the symbol before a tapped Shift/AltGr is consumed by down().
     const auto symbol = text_local ? keymap_->symbol(*key, modifiers, keyboard_.caps(), keyboard_.num())
                                    : XKB_KEY_NoSymbol;
+    // A matching desktop key can stay physically down (for games
+    // and normal desktop repeat). Keep composition, unmatched characters and
+    // generated words on the Unicode path. The two routes are exclusive.
+    const bool physical =
+        options_.input == InputBackend::DesktopPortal && !local_text() && text_output_ == &output_ &&
+        text_local && sends_text && !after_swipe && !keymap_->composing() &&
+        std::all_of(modifiers.begin(), modifiers.end(),
+                    [](int c) { return c == KEY_LEFTSHIFT || c == KEY_RIGHTSHIFT; }) &&
+        !retry_text && !cancel_accent && symbol >= XKB_KEY_space && symbol <= XKB_KEY_asciitilde &&
+        output_.matches_plain_key(key_code(key->action), symbol, !modifiers.empty());
     const bool old_num = keyboard_.num();
-    const int code = local   ? ime_press_code(*key)
-                     : chord ? chord_code(*chord)
-                             : native_code(*key, modifiers);
+    const int code = physical ? key_code(key->action)
+                     : local  ? ime_press_code(*key)
+                     : chord  ? chord_code(*chord)
+                              : native_code(*key, modifiers);
     const auto typing_target = output_.focus(); // Before text or Backspace can change focus.
     const WordOutput word_output(output_, sends_text || key->action == "Backspace"
                                               ? begin_word_delivery(typing_target)
                                               : nullptr);
-    const bool accepted = keyboard_.down(pointer, *key, now, local, code, !latin_toggle(*key),
-                                         chord ? std::optional(chord->modifiers) : std::nullopt);
+    const bool accepted =
+        keyboard_.down(pointer, *key, now, local && !physical, code, !latin_toggle(*key),
+                       chord ? std::optional(chord->modifiers) : std::nullopt);
     if (accepted) {
         clear_passing_status(); // Typing again: the wait it asked for is over.
         if (!(key->action_kind == ActionKind::Key && is_modifier(key_code(key->action)))) {
@@ -2597,10 +2625,12 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
                     after_digit_ = text.size() == 1 && g_ascii_isdigit(text[0]);
                     if (preview_input()) {
                         status_.clear();
-                    } else if (spaced) {
-                        text_output_->spaced_text(text, pointer, now, swipe_target_);
-                    } else {
-                        text_output_->text_press(pointer, text, now);
+                    } else if (!physical) {
+                        if (spaced) {
+                            text_output_->spaced_text(text, pointer, now, swipe_target_);
+                        } else {
+                            text_output_->text_press(pointer, text, now);
+                        }
                     }
                     track_typed(spaced ? " " + text : text, typing_target);
                     held_keys_[pointer] = HeldKey{now}; // It repeats while held.
@@ -3073,7 +3103,23 @@ void App::suspend_input(bool asleep) {
     cancel(false, asleep ? "asleep" : "taken off");
     after_digit_ = false; // Taken off or asleep, the field may change (R158).
 }
+void App::start_device_sync() {
+    if (options_.mode != Mode::Vr || hosted() || device_sync_) {
+        return;
+    }
+    std::error_code ec;
+    auto worker = fs::canonical("/proc/self/exe", ec).parent_path().parent_path() /
+                  "share/framekeyboard/sync/keyboard_sync.py";
+    if (!ec && fs::is_regular_file(worker, ec)) {
+        device_sync_ =
+            std::make_unique<SettingsSync>(worker, options_.config_dir, models_dir_, pc_desktop());
+        update_settings_ui();
+    }
+}
 bool App::tick(double now) {
+    if (device_sync_) {
+        device_sync_->poll(*this, now);
+    }
     discard_lost_chip_input();
     observe_japanese_context();
     observe_composition_focus();
@@ -3350,10 +3396,10 @@ bool App::tick(double now) {
     if (settings_open_) {
         dirty |= settings_ui_.tick(now);
     }
-    if (settings_open_ && languages_) {
+    if ((settings_open_ || desktop_settings_) && languages_) {
         tick_languages(now);
     }
-    if (settings_open_ && themes_) {
+    if ((settings_open_ || desktop_settings_) && themes_) {
         tick_themes(now);
     }
     dirty |= tick_send(now);
@@ -3478,12 +3524,101 @@ void App::show_settings() {
     // Chinese learning waiting for a pause is written now, so Clear learned
     // words finds it: nothing is learned while Settings is open (R155).
     save_chinese();
+    settings_open_ = true;
+    if (!desktop_settings_) {
+        begin_settings_draft();
+    }
+    dirty = true;
+}
+void App::show_desktop_settings() {
+    if (!pc_desktop() || desktop_settings_) {
+        return;
+    }
+    if (!settings_open_) {
+        begin_settings_draft();
+    }
+    desktop_settings_ = true;
+}
+void App::close_desktop_settings() {
+    if (!desktop_settings_) {
+        return;
+    }
+    if (settings_open_) {
+        leave_settings();
+    } else {
+        desktop_settings_ = false;
+        address_.reset();
+        confirm_ = Confirm::None;
+        languages_.reset();
+        themes_.reset();
+        leave_saves_languages_.reset();
+    }
+    dirty = true;
+}
+bool App::desktop_modal() const {
+    return desktop_settings_ && (languages_ || themes_ || address_ || confirm_ != Confirm::None);
+}
+// Build the existing popups in the settings coordinate system. This is
+// synchronous on the UI thread and never changes VR visibility.
+PanelView App::desktop_modal_view() {
+    const bool visible = std::exchange(settings_open_, true);
+    try {
+        auto result = input_view();
+        settings_open_ = visible;
+        return result;
+    } catch (...) {
+        settings_open_ = visible;
+        throw;
+    }
+}
+void App::desktop_settings_action(const ControlAction& command) {
+    if (!desktop_settings_) {
+        return;
+    }
+    try {
+        action(command);
+    } catch (const std::exception& error) {
+        status_ = tr(error);
+    }
+    dirty = true;
+}
+bool App::desktop_modal_pointer(DesktopPointer event, double x, double y, double delta) {
+    constexpr unsigned cursor = 0xfff00000;
+    if (!desktop_modal() || !languages_ || confirm_ != Confirm::None) {
+        return false;
+    }
+    if (event == DesktopPointer::Cancel) {
+        if (languages_->drag && languages_->drag->pointer == cursor) {
+            languages_->drag.reset();
+        }
+    } else if (event == DesktopPointer::Down) {
+        languages_press(cursor, x, y);
+    } else if (event == DesktopPointer::Move) {
+        return languages_move(cursor, x, y);
+    } else if (event == DesktopPointer::Up) {
+        return languages_release(cursor);
+    } else if (event == DesktopPointer::Scroll) {
+        auto* list = languages_list_under(x, y);
+        if (!list) {
+            return false;
+        }
+        using Which = LanguagesPopup::Which;
+        const auto which = list == &languages_->layouts     ? Which::Layouts
+                           : list == &languages_->languages ? Which::Languages
+                                                            : Which::Additional;
+        list->scroll = list->target = std::clamp(list->target + delta * 52., 0., languages_limit(which));
+        dirty = true;
+        return true;
+    }
+    return false;
+}
+void App::begin_settings_draft() {
+    settings_edited_ = false;
     address_.reset();
     confirm_ = Confirm::None;
     leave_saves_languages_.reset();
     languages_.reset();
     themes_.reset();
-    settings_open_ = true;
     // A few small reads: the drop-in and Steam's environment.
     stream_status_ = options_.stream_support ? options_.stream_support() : StreamSupportStatus{};
     pending_ = main_selection();
@@ -3578,6 +3713,7 @@ void App::back() {
 }
 void App::leave_settings() {
     release_input(false); // The reading comes back with the keys.
+    desktop_settings_ = false;
     settings_open_ = false;
     address_.reset();
     confirm_ = Confirm::None;
@@ -3590,11 +3726,13 @@ void App::summon() {
     // Release held keys before moving; keep the input connection unchanged.
     close_emoji();
     release_input();
-    settings_open_ = false;
-    address_.reset();
-    confirm_ = Confirm::None;
-    languages_.reset();
-    themes_.reset();
+    if (!desktop_settings_) {
+        settings_open_ = false;
+        address_.reset();
+        confirm_ = Confirm::None;
+        languages_.reset();
+        themes_.reset();
+    }
     recenter_ = true;
     status_.clear();
 }
@@ -3725,7 +3863,7 @@ void App::activate(Selection selection, bool keep_reading) {
     settings_.active = std::move(selection);
     refresh_main_warning();
     keymap_ = std::move(keymap);
-    if (!settings_open_) {
+    if (!settings_open_ && !desktop_settings_) {
         pending_ = settings_.active;
     }
     prepare_swipe();
@@ -3759,6 +3897,9 @@ void App::save() {
 }
 void App::update_save_status() {
     if (const auto result = settings_writer_.take_result()) {
+        if (device_sync_ && !result->error.empty()) {
+            device_sync_->save_failed();
+        }
         if (!result->reconcile && !host_.unsaved_requests.empty()) {
             // Nothing newer is pending, so this covers every protocol write so far.
             auto fields = json_ptr(json_object_new_object());
@@ -4731,7 +4872,9 @@ bool App::owns_anthy() const {
 // is typed: never a password, PIN or terminal, whether the shell's hint or
 // the output's own detection says terminal, as suggestions check (R138).
 bool App::learning_allowed() const {
-    return !hint_no_suggestions() && edit_keys() == EditKeys::Standard;
+    // The desktop portal cannot identify password fields in other processes.
+    return options_.input != InputBackend::DesktopPortal && !hint_no_suggestions() &&
+           edit_keys() == EditKeys::Standard;
 }
 void App::apply_learning() {
     if (owns_anthy() && configure_anthy({true, anthy_home()}) && !restarting_anthy()) {
@@ -5013,7 +5156,7 @@ void App::refresh_typing() {
         sink_on()
             ? options_.mode == Mode::Vr && host_.context.has_value() && text_ready_ && backend_ready_
             : options_.start_enabled && options_.mode == Mode::Vr &&
-                  (options_.input == InputBackend::Ei || options_.input == InputBackend::Uinput) &&
+                  options_.input != InputBackend::None &&
                   (unicode_mode() ? text_ready_ : matching && (!(japanese() || cjk_) || text_ready_)) &&
                   backend_ready_ && !(native_session_ && external_jis());
     dirty |= typing_ready_ != typing_ready;
@@ -6674,6 +6817,7 @@ void App::apply_settings() {
     if (streaming_waits) {
         status_ = tr("status.streaming-restart");
     }
+    desktop_settings_ = false;
     settings_open_ = false;
     address_.reset();
     confirm_ = Confirm::None;
@@ -6702,10 +6846,24 @@ ControlAction App::confirmation_action(ControlKind kind) const {
 }
 
 void App::action(const ControlAction& command) {
+    if (command.kind == ControlKind::DeviceSync) {
+        if (device_sync_ && (settings_open_ || desktop_settings_)) {
+            device_sync_->command(command.value);
+            update_settings_ui();
+            dirty = true;
+        }
+        return;
+    }
+    // A sync may refresh an open, untouched Settings view. Never replace
+    // an edit, a dialog or a language-management gesture on either surface.
+    if ((settings_open_ || desktop_settings_) && command.kind != ControlKind::Settings &&
+        command.kind != ControlKind::ToggleDropdown && command.kind != ControlKind::MoveHandle) {
+        settings_edited_ = true;
+    }
     // Dialogs reuse the same button IDs. A release or deferred click may
     // answer only the question and model that were displayed on press.
     if ((command.kind == ControlKind::ConfirmAccept || command.kind == ControlKind::ConfirmCancel) &&
-        (!settings_open_ || command != confirmation_action(command.kind))) {
+        ((!settings_open_ && !desktop_settings_) || command != confirmation_action(command.kind))) {
         return;
     }
     // Any button acted on stops a shortcut button's run, as a key does
@@ -9233,8 +9391,10 @@ bool App::replacement_ready() const {
     // Readiness follows the connections, not the profile. A profile that cannot
     // type into the request keeps the panel open with a notice; handing the
     // request back to Steam's keyboard would look like a crash.
-    return options_.mode == Mode::Vr && options_.input == InputBackend::Ei && options_.start_enabled &&
-           backend_ready_ && text_transport_ready_;
+    const bool supported =
+        options_.input == (pc_desktop() ? InputBackend::DesktopPortal : InputBackend::Ei);
+    return options_.mode == Mode::Vr && supported && options_.start_enabled && backend_ready_ &&
+           text_transport_ready_;
 }
 const char* App::replacement_block() const {
     if (!backend_ready_) {
@@ -9264,6 +9424,7 @@ void App::close_panel() {
     close_emoji();
     set_interaction_active(false);
     if (resident_replacement()) {
+        desktop_settings_ = false;
         settings_open_ = false;
         address_.reset();
         confirm_ = Confirm::None;
@@ -10793,9 +10954,9 @@ void App::flush_direct(double now) {
     const bool reading = composing_text() || reopening_;
     // A terminal without a paste key, such as xterm, gets the phrases typed.
     // So does a streaming client, whose computer types pastes itself.
-    const bool paste = settings_.dictation_send_paste && !direct_type_only_ &&
-                       !output_.steam_field_target() && !sink_on() && pastes_clipboard(edit_keys()) &&
-                       !output_.stream_focused();
+    const bool paste = options_.input != InputBackend::DesktopPortal && settings_.dictation_send_paste &&
+                       !direct_type_only_ && !output_.steam_field_target() && !sink_on() &&
+                       pastes_clipboard(edit_keys()) && !output_.stream_focused();
     observe_direct_target();
     if (direct_paste_) {
         tick_direct_paste(now, reading);
@@ -11690,8 +11851,9 @@ void App::start_send() {
     // the tick its text arrived.
     finish_reveal();
     Sending send;
-    if (settings_.dictation_send_paste && !output_.steam_field_target() && !sink_on() &&
-        pastes_clipboard(edit_keys()) && !output_.stream_focused()) {
+    if (options_.input != InputBackend::DesktopPortal && settings_.dictation_send_paste &&
+        !output_.steam_field_target() && !sink_on() && pastes_clipboard(edit_keys()) &&
+        !output_.stream_focused()) {
         // Steam's own fields take text directly; the clipboard cannot reach
         // them. A terminal without a paste key, such as xterm, is typed into,
         // and so is a streaming client: its computer types a paste itself,
