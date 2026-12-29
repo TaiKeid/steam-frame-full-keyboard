@@ -1,30 +1,13 @@
 #include "settings_window.hpp"
-#include "framekeyboard/paint.hpp"
+#include "settings_paint.hpp"
 #include <algorithm>
+#include <cmath>
+#include <glib.h>
 #include <stdexcept>
+
 namespace framekeyboard::pc {
-namespace {
-constexpr int width = 960, height = 650;
-constexpr double top = 91, bottom = 571;
-constexpr double zoom = double(width) / panel_width, y0 = (height - panel_height * zoom) / 2.;
-constexpr Color background{.077, .087, .108}, side{.105, .118, .145}, box{.133, .15, .18},
-    hover{.19, .223, .27}, line{.21, .23, .275}, ink{.946, .961, .984}, dim{.66, .71, .78},
-    accent{.40, .79, 1}, accent_darker{.13, .249, .34};
-void fill(cairo_t* cr, Rect rect, Color color, double radius = 0) {
-    if (radius) {
-        paint::rounded(cr, rect, radius);
-    } else {
-        cairo_rectangle(cr, rect.x, rect.y, rect.width, rect.height);
-    }
-    paint::source(cr, color);
-    cairo_fill(cr);
-}
-void label(cairo_t* cr, const std::string& name, Rect r, double size = 15, Color color = ink,
-           PangoAlignment align = PANGO_ALIGN_LEFT) {
-    paint::label(cr, name, r, size, "Noto Sans, sans-serif", color, align, true);
-}
-} // namespace
-SettingsWindow::SettingsWindow(App& app) : app_(app) {
+using namespace ui;
+SettingsWindow::SettingsWindow(App& app, ModeControls* modes) : app_(app), modes_(modes) {
     window_.reset(SDL_CreateWindow("Full Keyboard Settings", SDL_WINDOWPOS_CENTERED,
                                    SDL_WINDOWPOS_CENTERED, width, height, SDL_WINDOW_ALLOW_HIGHDPI));
     if (!window_) {
@@ -32,92 +15,252 @@ SettingsWindow::SettingsWindow(App& app) : app_(app) {
     }
     SDL_StopTextInput();
     app.show_desktop_settings();
-    draw();
+    tick();
+}
+SettingsWindow::~SettingsWindow() {
+    text_input(false);
 }
 bool SettingsWindow::focused() const {
     return SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_INPUT_FOCUS;
+}
+void SettingsWindow::text_input(bool enabled) {
+    if (enabled == typing_) {
+        return;
+    }
+    typing_ = enabled;
+    if (enabled) {
+        SDL_StartTextInput();
+    } else {
+        SDL_StopTextInput();
+    }
+}
+void SettingsWindow::page_change(Page next) {
+    cancel_drag();
+    hover_.clear();
+    drag_ = nullptr;
+    menu_.clear();
+    search_focus_ = false;
+    if (next == Page::Languages && page_ != Page::Confirm) {
+        available_ = {};
+        cycle_ = {};
+        search_.clear();
+    }
+    if (next == Page::Themes) {
+        gallery_ = {};
+        center_theme_ = true;
+    }
+    if (next == Page::Confirm || next == Page::Address) {
+        dialog_rows_ = {};
+    }
+    page_ = next;
+    redraw_ = true;
 }
 bool SettingsWindow::tick() {
     if (!app_.desktop_settings_open()) {
         return false;
     }
-    const bool modal = app_.desktop_modal();
-    if (app_.settings_fields().revision() != revision_ || modal != modal_) {
-        pressed_.reset();
-        menu_.clear();
+    auto now = monotonic_seconds();
+    if (release_ && now >= release_at_) {
+        if (!app_.listening()) {
+            sounds_.play(KeyFeedback::Release, release_->effect, release_->volume);
+        }
+        release_.reset();
+    }
+    if (quiet_at_ && now >= quiet_at_) {
+        sounds_.set_awake(false);
+        quiet_at_ = 0;
+    }
+    scroll_during_drag(now);
+    const auto page = app_.desktop_page();
+    if (page != page_) {
+        page_change(page);
+    }
+    text_input(focused() && (page_ == Page::Address || search_focus_));
+    // Content updates (including sync, previews and download progress) are
+    // not navigation. Keep a valid menu, scroll position and active page.
+    if (app_.settings_fields().revision() != revision_ || app_.desktop_revision() != desktop_revision_) {
         redraw_ = true;
     }
-    if (redraw_ || (modal && monotonic_seconds() >= next_paint_)) {
+    if (modes_ && modes_->target != last_target_) {
+        last_target_ = modes_->target;
+        if (tab_ == "applications") {
+            redraw_ = true;
+        }
+    }
+    if (redraw_) {
         draw();
     }
     return true;
 }
+void SettingsWindow::Scroll::move(double amount) {
+    offset = std::clamp(offset + amount, 0., limit);
+}
 std::optional<SettingsWindow::Hit> SettingsWindow::at(double x, double y) const {
-    for (auto& hit : hits_) {
-        if (hit.rect.contains(x, y)) {
-            return hit;
+    for (auto& item : hits_) {
+        if (item.rect.contains(x, y)) {
+            return item;
         }
     }
     return {};
+}
+void SettingsWindow::key(SDL_Keycode k) {
+    if (language_drag_) {
+        if (k == SDLK_ESCAPE) {
+            cancel_drag();
+        }
+        return;
+    }
+    if (k == SDLK_ESCAPE) {
+        if (!menu_.empty()) {
+            menu_.clear();
+        } else if (search_focus_) {
+            search_focus_ = false;
+            search_.clear();
+            available_.offset = 0;
+        } else if (page_ != Page::Fields) {
+            app_.back();
+        } else {
+            app_.close_desktop_settings();
+        }
+    } else if (!menu_.empty() && dropdown_) {
+        const auto& list = dropdown_->choices;
+        if (k == SDLK_RETURN || k == SDLK_KP_ENTER) {
+            if (highlighted_ >= 0 && highlighted_ < int(list.size()) && list[highlighted_].enabled) {
+                auto a = dropdown_->action;
+                a.value = list[highlighted_].id;
+                menu_.clear();
+                app_.desktop_settings_action(a);
+            }
+        } else if (k == SDLK_UP || k == SDLK_DOWN) {
+            const int step = k == SDLK_UP ? -1 : 1;
+            for (int i = highlighted_ + step; i >= 0 && i < int(list.size()); i += step) {
+                if (list[i].enabled) {
+                    highlighted_ = i;
+                    center_choice_ = true;
+                    break;
+                }
+            }
+        }
+    } else if (page_ == Page::Address) {
+        std::string value;
+        if (k == SDLK_LEFT) {
+            value = "left";
+        }
+        if (k == SDLK_RIGHT) {
+            value = "right";
+        }
+        if (k == SDLK_BACKSPACE) {
+            value = "backspace";
+        }
+        if (k == SDLK_RETURN || k == SDLK_KP_ENTER) {
+            value = "enter";
+        }
+        if (!value.empty()) {
+            app_.desktop_settings_action({ControlKind::AddressKey, 0, value});
+        }
+    } else if (search_focus_ && k == SDLK_BACKSPACE && !search_.empty()) {
+        search_.resize(static_cast<std::size_t>(g_utf8_prev_char(search_.data() + search_.size()) -
+                                                search_.data()));
+        available_.offset = 0;
+    } else if (k == SDLK_PAGEDOWN || k == SDLK_PAGEUP) {
+        for (auto* s : scrolls_) {
+            if (s->bounds.contains(mouse_x_, mouse_y_) || scrolls_.size() == 1) {
+                s->move(s->bounds.height * (k == SDLK_PAGEUP ? -1 : 1));
+            }
+        }
+    }
+    redraw_ = true;
 }
 void SettingsWindow::event(const SDL_Event& e) {
     if (!app_.desktop_settings_open()) {
         return;
     }
     const auto id = SDL_GetWindowID(window_.get());
-    const auto close = [&] { app_.close_desktop_settings(); };
     if (e.type == SDL_WINDOWEVENT && e.window.windowID == id) {
         if (e.window.event == SDL_WINDOWEVENT_CLOSE) {
-            close();
+            app_.close_desktop_settings();
         }
         if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
-            app_.desktop_modal_pointer(App::DesktopPointer::Cancel, 0, 0);
-            pressed_.reset();
+            cancel_drag();
+            drag_ = nullptr;
+            text_input(false);
         }
         redraw_ = true;
         return;
     }
-    if (e.type == SDL_KEYDOWN && e.key.windowID == id && !e.key.repeat &&
-        e.key.keysym.sym == SDLK_ESCAPE) {
-        if (!menu_.empty()) {
-            menu_.clear();
-            offset_ = 0;
-        } else if (app_.desktop_modal()) {
-            app_.back();
-        } else {
-            close();
+    if (page_ != app_.desktop_page()) {
+        cancel_drag();
+        redraw_ = true;
+        return;
+    }
+    if (e.type == SDL_KEYDOWN && e.key.windowID == id) {
+        if (!e.key.repeat || e.key.keysym.sym == SDLK_BACKSPACE || e.key.keysym.sym == SDLK_UP ||
+            e.key.keysym.sym == SDLK_DOWN) {
+            key(e.key.keysym.sym);
+        }
+        return;
+    }
+    if (e.type == SDL_TEXTINPUT && e.text.windowID == id && typing_ && focused()) {
+        if (page_ == Page::Address) {
+            for (const char c : std::string_view(e.text.text)) {
+                if (g_ascii_isalnum(c) || std::string_view(".-:/[]").find(c) != std::string_view::npos) {
+                    app_.desktop_settings_action(
+                        {ControlKind::AddressKey, 0, std::string(1, g_ascii_tolower(c))});
+                }
+            }
+        } else if (search_focus_ && search_.size() < 128 && g_utf8_validate(e.text.text, -1, nullptr)) {
+            search_ += e.text.text;
+            available_.offset = 0;
         }
         redraw_ = true;
         return;
     }
     if (e.type == SDL_MOUSEWHEEL && e.wheel.windowID == id) {
-        int x, y;
-        SDL_GetMouseState(&x, &y);
-        double dy = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? e.wheel.preciseY : -e.wheel.preciseY;
-        if (!dy) {
-            dy = -e.wheel.y;
+        double dy = e.wheel.preciseY ? double(e.wheel.preciseY) : double(e.wheel.y);
+        if (e.wheel.direction != SDL_MOUSEWHEEL_FLIPPED) {
+            dy = -dy;
         }
-        if (modal_) {
-            app_.desktop_modal_pointer(App::DesktopPointer::Scroll, x / zoom, (y - y0) / zoom, dy);
-        } else {
-            offset_ = std::clamp(offset_ + dy * 44., 0., limit_);
+        for (auto* s : scrolls_) {
+            if (s->bounds.contains(mouse_x_, mouse_y_) || scrolls_.size() == 1) {
+                s->move(dy * 44.);
+                break;
+            }
         }
-        pressed_.reset();
+        if (!language_drag_ || !language_drag_->lifted) {
+            cancel_drag();
+        }
+        hover_.clear();
         redraw_ = true;
         return;
     }
     if (e.type == SDL_MOUSEMOTION && e.motion.windowID == id) {
-        if (modal_) {
-            app_.desktop_modal_pointer(App::DesktopPointer::Move, e.motion.x / zoom,
-                                       (e.motion.y - y0) / zoom);
+        mouse_x_ = e.motion.x;
+        mouse_y_ = e.motion.y;
+        if (drag_) {
+            const auto& s = *drag_;
+            const double distance = s.bounds.height - s.thumb.height;
+            if (distance > 0) {
+                drag_->offset =
+                    std::clamp((mouse_y_ - s.bounds.y - grab_) * s.limit / distance, 0., s.limit);
+            }
+            redraw_ = true;
+            return;
         }
-        int over = -1;
-        for (std::size_t i = 0; i < hits_.size(); ++i) {
-            if (hits_[i].rect.contains(e.motion.x, e.motion.y)) {
-                over = int(i);
-                break;
+        if (language_drag_) {
+            auto& d = *language_drag_;
+            if (d.lifted || std::hypot(mouse_x_ - d.x, mouse_y_ - d.y) >= 6) {
+                if (!d.lifted) {
+                    d.last_tick = monotonic_seconds();
+                }
+                d.lifted = true;
+                pressed_.reset();
+                hover_.clear();
+                redraw_ = true;
+                return;
             }
         }
+        auto item = at(mouse_x_, mouse_y_);
+        auto over = item ? item->id : "";
         if (hover_ != over) {
             hover_ = over;
             redraw_ = true;
@@ -128,252 +271,429 @@ void SettingsWindow::event(const SDL_Event& e) {
         e.button.button != SDL_BUTTON_LEFT) {
         return;
     }
-    if (revision_ != app_.settings_fields().revision() || modal_ != app_.desktop_modal()) {
-        pressed_.reset();
-        redraw_ = true;
+    mouse_x_ = e.button.x;
+    mouse_y_ = e.button.y;
+    const bool down = e.type == SDL_MOUSEBUTTONDOWN;
+    if (!down && language_drag_) {
+        if (language_drag_->lifted) {
+            finish_language_drag();
+            return;
+        }
+        language_drag_.reset();
+    }
+    if (!down && drag_) {
+        drag_ = nullptr;
         return;
     }
-    const double x = e.button.x, y = e.button.y;
-    auto hit = at(x, y);
-    const bool down = e.type == SDL_MOUSEBUTTONDOWN;
-    const bool dragged =
-        modal_ && app_.desktop_modal_pointer(down ? App::DesktopPointer::Down : App::DesktopPointer::Up,
-                                             x / zoom, (y - y0) / zoom);
+    // Re-evaluate the release against the new enabled state, target and
+    // command. An old Download press must never become a Delete.
+    if (redraw_ || revision_ != app_.settings_fields().revision() ||
+        desktop_revision_ != app_.desktop_revision()) {
+        draw();
+    }
+    const auto item = at(mouse_x_, mouse_y_);
     if (down) {
-        pressed_ = hit;
-    } else if (!dragged && hit && hit == pressed_) {
-        activate(*hit);
+        cancel_drag();
+        for (auto* s : scrolls_) {
+            if (s->limit > 0 && s->thumb.contains(mouse_x_, mouse_y_)) {
+                drag_ = s;
+                grab_ = mouse_y_ - s->thumb.y;
+                return;
+            }
+        }
+        if (!menu_.empty() && !item) {
+            menu_.clear();
+            redraw_ = true;
+            return;
+        }
+        search_focus_ = item && item->id == "search";
+        pressed_ = item;
+        if (item && page_ == Page::Languages) {
+            press_language(*item);
+        }
+    } else if (item && pressed_ == item) {
+        activate(*item);
+        hover_.clear();
     }
     if (!down) {
         pressed_.reset();
     }
     redraw_ = true;
 }
-void SettingsWindow::activate(const Hit& hit) {
-    if (hit.id == "close") {
-        app_.close_desktop_settings();
-    } else if (hit.id == "back") {
-        menu_.clear();
-        offset_ = 0;
-    } else if (hit.id.starts_with("tab/")) {
-        tab_ = hit.id.substr(4);
-        menu_.clear();
-        offset_ = 0;
-    } else if (hit.id.starts_with("list/")) {
-        menu_ = hit.id.substr(5);
-        offset_ = 0;
-    } else {
-        if (!menu_.empty()) {
-            menu_.clear();
-            offset_ = 0;
-        }
-        app_.desktop_settings_action(hit.action);
-    }
-}
-void SettingsWindow::draw_content(cairo_t* cr) {
-    hits_.clear();
-    const auto& cards = app_.settings_fields().cards();
-    revision_ = app_.settings_fields().revision();
-    modal_ = app_.desktop_modal();
-    fill(cr, {0, 0, width, height}, background);
-    if (modal_) {
-        if (!modal_renderer_) {
-            modal_renderer_ = std::make_unique<PanelRenderer>();
-        }
-        auto view = app_.desktop_modal_view();
-        modal_renderer_->paint(view, monotonic_seconds());
-        auto prefix = view.modal_prefix();
-        if (!prefix.empty()) {
-            for (auto& c : view.controls) {
-                if (!c.enabled || !c.id.starts_with(prefix)) {
-                    continue;
-                }
-                auto r = c.bounds;
-                if (c.clip) {
-                    auto t = std::max(r.y, c.clip->y);
-                    r.height = std::min(r.y + r.height, c.clip->y + c.clip->height) - t;
-                    r.y = t;
-                    if (r.height <= 0) {
-                        continue;
-                    }
-                }
-                hits_.push_back(
-                    {{r.x * zoom, y0 + r.y * zoom, r.width * zoom, r.height * zoom}, c.id, c.action});
-            }
-        }
-        cairo_save(cr);
-        cairo_translate(cr, 0, y0 - popup_margin * zoom);
-        cairo_scale(cr, zoom, zoom);
-        cairo_set_source_surface(cr, modal_renderer_->surface(), 0, 0);
-        cairo_paint(cr);
-        cairo_restore(cr);
-        label(cr, "Esc    Back", {28, 584, 300, 34}, 14, dim);
+void SettingsWindow::play_preview() {
+    auto sound = app_.take_sound_preview();
+    if (!sound) {
         return;
     }
-    modal_renderer_.reset();
-    auto hit = [&](Rect r, std::string id, ControlAction action = ControlAction{}) {
-        const bool over = int(hits_.size()) == hover_;
-        hits_.push_back({r, std::move(id), std::move(action)});
-        return over;
+    sounds_.set_awake(true);
+    const double now = monotonic_seconds();
+    if (sound->press) {
+        sounds_.play(KeyFeedback::Press, sound->effect, sound->volume);
+    }
+    if (sound->release) {
+        release_ = sound;
+        release_at_ = now + (sound->press ? .14 : 0.);
+    } else {
+        release_.reset();
+    }
+    quiet_at_ = now + .7;
+}
+void SettingsWindow::activate(const Hit& item) {
+    const auto& id = item.id;
+    if (id == "close") {
+        app_.close_desktop_settings();
+    } else if (id == "back") {
+        app_.back();
+    } else if (id == "search") {
+        search_focus_ = true;
+    } else if (id == "clear-search") {
+        search_.clear();
+        available_.offset = 0;
+        search_focus_ = true;
+    } else if (id.starts_with("tab/")) {
+        if (page_ == Page::Languages || page_ == Page::Themes) {
+            app_.back();
+        }
+        tab_ = id.substr(4);
+        body_.offset = 0;
+        menu_.clear();
+    } else if (id.starts_with("list/")) {
+        menu_ = id.substr(5);
+        center_choice_ = true;
+        highlighted_ = -1;
+        choices_.offset = 0;
+    } else if (id.starts_with("mode/") && modes_ && modes_->set) {
+        const auto& app = item.action.value;
+        auto mode = static_cast<UnicodeMode>(item.action.index);
+        save_error_ = !modes_->set(app, mode);
+        if (!save_error_ && modes_->target.app == app) {
+            modes_->target.mode = mode;
+        }
+    } else if (id.starts_with("cycle/")) {
+        auto edit = id.starts_with("cycle/main/")   ? App::CycleEdit::MakeMain
+                    : id.starts_with("cycle/up/")   ? App::CycleEdit::Earlier
+                    : id.starts_with("cycle/down/") ? App::CycleEdit::Later
+                                                    : App::CycleEdit::Remove;
+        app_.desktop_edit_cycle(static_cast<std::size_t>(item.action.index), edit);
+        if (edit == App::CycleEdit::Earlier) {
+            cycle_.move(-64);
+        }
+        if (edit == App::CycleEdit::Later) {
+            cycle_.move(64);
+        }
+    } else {
+        menu_.clear();
+        if (item.action.kind == ControlKind::LanguagesLayout) {
+            available_.offset = 0;
+        }
+        app_.desktop_settings_action(item.action);
+        if (item.action.kind == ControlKind::ChooseHapticEffect ||
+            item.action.kind == ControlKind::ChooseHapticVolume) {
+            play_preview();
+        }
+    }
+}
+bool SettingsWindow::hit(Rect r, std::string id, ControlAction action, bool enabled) {
+    if (!enabled) {
+        return false;
+    }
+    if (clip_) {
+        double top_edge = std::max(r.y, clip_->y);
+        r.height = std::min(r.y + r.height, clip_->y + clip_->height) - top_edge;
+        if (r.height <= 0) {
+            return false;
+        }
+        r.y = top_edge;
+    }
+    hits_.push_back({r, std::move(id), std::move(action)});
+    return hits_.back().id == hover_;
+}
+void SettingsWindow::button(cairo_t* cr, Rect r, const std::string& name, std::string id,
+                            ControlAction action, bool primary, bool enabled) {
+    bool over = hit(r, std::move(id), std::move(action), enabled);
+    fill(cr, r,
+         primary && enabled ? (over ? paint::mix(accent, ink, .22) : accent)
+         : over             ? hover
+                            : box,
+         8);
+    label(cr, name, {r.x + 5, r.y, r.width - 10, r.height}, 15,
+          !enabled  ? dim
+          : primary ? background
+                    : ink,
+          PANGO_ALIGN_CENTER);
+}
+void SettingsWindow::begin_list(cairo_t* cr, Scroll& s, Rect bounds, double total) {
+    s.bounds = bounds;
+    s.limit = std::max(0., total - bounds.height);
+    s.move(0);
+    scrolls_.push_back(&s);
+    clip_ = bounds;
+    cairo_save(cr);
+    cairo_rectangle(cr, bounds.x, bounds.y, bounds.width, bounds.height);
+    cairo_clip(cr);
+}
+void SettingsWindow::end_list(cairo_t* cr, Scroll& s) {
+    cairo_restore(cr);
+    clip_.reset();
+    if (!s.limit) {
+        s.thumb = {};
+        return;
+    }
+    auto r = s.bounds;
+    double length = std::max(32., r.height * r.height / (r.height + s.limit));
+    double y = r.y + s.offset / s.limit * (r.height - length);
+    s.thumb = {r.x + r.width - 12, y, 12, length};
+    fill(cr, {s.thumb.x + 4, y, 5, length}, drag_ == &s ? accent : Color{.30, .34, .40}, 2.5);
+}
+void SettingsWindow::dropdown(cairo_t* cr, const SettingField& f, Rect r) {
+    const bool open = menu_ == f.id;
+    if (open && f.enabled && !f.choices.empty()) {
+        anchor_ = r;
+        dropdown_ = f;
+    }
+    std::string value = f.value;
+    for (auto& c : f.choices) {
+        if (c.id == f.value) {
+            value = c.name.empty() ? c.id : c.name;
+        }
+    }
+    const bool over = hit(r, "list/" + f.id, {}, f.enabled && !f.choices.empty());
+    fill(cr, r, well, 7);
+    if (open || over) {
+        outline(cr, r, open ? accent : line, 7);
+    }
+    label(cr, value, {r.x + 13, r.y, r.width - 55, r.height}, 14, f.enabled ? ink : dim);
+    arrow(cr, r.x + r.width - 20, r.y + r.height / 2, open, f.enabled ? accent : dim);
+}
+void SettingsWindow::draw_menu(cairo_t* cr) {
+    if (!dropdown_) {
+        menu_.clear();
+        return;
+    }
+    const auto& f = *dropdown_;
+    const int count = static_cast<int>(f.choices.size());
+    if (highlighted_ < 0 || highlighted_ >= count) {
+        highlighted_ = 0;
+        for (int i = 0; i < count; i++) {
+            if (f.choices[i].id == f.value) {
+                highlighted_ = i;
+            }
+        }
+    }
+    constexpr double step = 39;
+    const double below = height - anchor_.y - anchor_.height - 24, above = anchor_.y - 24;
+    const double list_h =
+        std::min({double(count), 8., std::floor(std::max(below, above) / step)}) * step;
+    const double w = std::max(300., anchor_.width);
+    const Rect box_rect{anchor_.x + anchor_.width - w,
+                        below >= list_h ? anchor_.y + anchor_.height + 5 : anchor_.y - list_h - 17, w,
+                        list_h + 12};
+    cairo_save(cr);
+    for (int i = 10; i > 0; --i) {
+        paint::rounded(
+            cr, {box_rect.x - i, box_rect.y + 4 - i, box_rect.width + 2 * i, box_rect.height + 2 * i},
+            10 + i);
+        cairo_set_source_rgba(cr, 0, 0, 0, .045);
+        cairo_fill(cr);
+    }
+    cairo_restore(cr);
+    fill(cr, box_rect, side, 10);
+    outline(cr, box_rect, line, 10);
+    // While the menu is open the first outside click only dismisses it.
+    hits_.clear();
+    scrolls_.clear();
+    if (center_choice_) {
+        choices_.offset = std::round((highlighted_ - std::floor(list_h / step / 2)) * step);
+        center_choice_ = false;
+    }
+    begin_list(cr, choices_, {box_rect.x, box_rect.y + 6, w, list_h}, count * step);
+    for (int i = 0; i < count; ++i) {
+        const auto& c = f.choices[i];
+        Rect r{box_rect.x + 6, box_rect.y + 6 + i * step - choices_.offset, w - 19, step - 1};
+        if (r.y + r.height < clip_->y || r.y > clip_->y + clip_->height) {
+            continue;
+        }
+        auto a = f.action;
+        a.value = c.id;
+        const bool over = hit(r, "option/" + c.id, a, c.enabled);
+        bool active = c.id == f.value;
+        if (over || active || i == highlighted_) {
+            fill(cr, r, over ? hover : active ? selected : box, 6);
+        }
+        if (active) {
+            label(cr, "✓", {r.x + 6, r.y, 19, r.height}, 15, accent);
+        }
+        label(cr, c.name.empty() ? c.id : c.name, {r.x + 30, r.y, r.width - 39, r.height}, 14,
+              !c.enabled ? dim
+              : active   ? accent
+                         : ink);
+    }
+    end_list(cr, choices_);
+}
+void SettingsWindow::segment(cairo_t* cr, const SettingField& f, Rect r) {
+    if (f.choices.empty()) {
+        return;
+    }
+    const auto& theme = app_.shown_theme();
+    const int n = static_cast<int>(f.choices.size());
+    const double w = r.width / n;
+    for (int i = 0; i < n; ++i) {
+        const auto& c = f.choices[i];
+        Control control{f.id + "/" + c.id, c.name, {r.x + w * i, r.y, w, r.height},
+                        c.id == f.value,   c.icon, ControlStyle::Segment};
+        control.action = {f.action.kind, i, c.id};
+        control.segments = n;
+        control.enabled = f.enabled && c.enabled;
+        bool over = hit(control.bounds, control.id, control.action, control.enabled);
+        const auto color =
+            control.enabled ? (control.selected ? theme.latched_legend : theme.legend) : dim;
+        paint::segment(cr, theme, control, over, color, "Noto Sans, sans-serif");
+    }
+}
+void SettingsWindow::fields(cairo_t* cr, const SettingsCard& card) {
+    auto row_height = [](const SettingField& f) {
+        return f.note.empty() && f.style != ControlStyle::Note ? 66. : 93.;
     };
+    double total = 14;
+    for (auto& f : card.fields) {
+        total += row_height(f);
+    }
+    begin_list(cr, body_, {232, top, 724, bottom - top}, total);
+    double y = top + 8 - body_.offset;
+    for (const auto& f : card.fields) {
+        const auto step = row_height(f);
+        double x = f.child ? 275 : 256;
+        Rect r{x, y, 931 - x, step - 7};
+        y += step;
+        if (r.y > bottom || r.y + r.height < top) {
+            continue;
+        }
+        bool note = f.style == ControlStyle::Note;
+        bool check = f.style == ControlStyle::Checkbox;
+        bool single =
+            check || f.style == ControlStyle::Button || f.style == ControlStyle::TextField || f.pops;
+        bool over = single && hit(r, "field/" + f.id, f.action, f.enabled);
+        fill(cr, r, over ? hover : box, 10);
+        if (f.child) {
+            fill(cr, {259, r.y + 8, 2, r.height - 16}, line, 1);
+        }
+        auto color = f.enabled ? ink : dim;
+        if (note) {
+            label(cr, f.label.empty() ? f.value : f.label,
+                  {x + 18, r.y + 8, r.width - 36, r.height - 16}, 14, f.plain ? dim : warning);
+            continue;
+        }
+        if (f.label.empty()) {
+            label(cr, f.value, r, 16, f.enabled ? accent : dim, PANGO_ALIGN_CENTER);
+            continue;
+        }
+        const double title_width = r.width - (check ? 106. : 316.);
+        label(cr, f.label, {x + 18, r.y + 6, title_width, f.note.empty() ? r.height - 12 : 30}, 16,
+              color);
+        if (!f.note.empty()) {
+            label(cr, f.note, {x + 18, r.y + 36, title_width, 42}, 13, dim);
+        }
+        Rect selector{655, r.y + (r.height - 40) / 2, 257, 40};
+        if (check) {
+            const double cy = r.y + r.height / 2;
+            fill(cr, {861, cy - 12, 46, 24}, f.checked ? accent : line, 12);
+            fill(cr, {f.checked ? 886. : 864., cy - 9, 18, 18}, f.checked ? background : ink, 9);
+        } else if (f.style == ControlStyle::Segment) {
+            segment(cr, f, selector);
+        } else if (f.style == ControlStyle::Dropdown && !f.pops) {
+            dropdown(cr, f, selector);
+        } else {
+            std::string value = f.value;
+            for (auto& c : f.choices) {
+                if (c.id == f.value) {
+                    value = c.name.empty() ? c.id : c.name;
+                }
+            }
+            fill(cr, selector, well, 7);
+            label(cr, value, {selector.x + 14, selector.y, selector.width - 48, selector.height}, 14,
+                  f.enabled ? accent : dim);
+            if (f.pops || f.style == ControlStyle::TextField) {
+                label(cr, "›", {882, selector.y, 18, 40}, 21, dim);
+            }
+            if (f.action.kind == ControlKind::ModelCancel) {
+                if (auto progress = app_.desktop_download_progress(); progress && *progress >= 0) {
+                    fill(cr, {x + 18, r.y + r.height - 8, r.width - 36, 4}, line, 2);
+                    fill(cr,
+                         {x + 18, r.y + r.height - 8, (r.width - 36) * std::clamp(*progress, 0., 1.), 4},
+                         accent, 2);
+                }
+            }
+        }
+    }
+    end_list(cr, body_);
+}
+void SettingsWindow::navigation(cairo_t* cr) {
     fill(cr, {0, 0, 231, height}, side);
     label(cr, "Full Keyboard", {24, 23, 188, 29}, 21);
     label(cr, "STEAMVR   /   PC", {25, 50, 170, 21}, 12, accent);
     const SettingsCard* card = nullptr;
     double pos = top + 7;
-    for (auto& c : cards) {
+    auto tab = [&](const std::string& id, const std::string& name) {
         Rect r{13, pos, 205, 45};
-        bool over = hit(r, "tab/" + c.id);
-        bool selected = c.id == tab_;
-        if (selected) {
-            card = &c;
+        bool over = hit(r, "tab/" + id);
+        const bool active = tab_ == id;
+        if (active || over) {
+            fill(cr, r, active ? selected : hover, 9);
         }
-        if (selected || over) {
-            fill(cr, r, selected ? accent_darker : hover, 9);
-        }
-        if (selected) {
+        if (active) {
             fill(cr, {13, pos + 12, 3, 21}, accent, 1);
         }
-        label(cr, c.title, {32, pos, 174, 45}, 16, selected ? accent : ink);
+        label(cr, name, {32, pos, 174, 45}, 16, active ? accent : ink);
         pos += 51;
-    }
-    if (!card) {
-        return;
-    }
-    const SettingField* menu = nullptr;
-    for (auto& f : card->fields) {
-        if (f.id == menu_) {
-            menu = &f;
+    };
+    for (auto& c : app_.settings_fields().cards()) {
+        if (tab_ == c.id) {
+            card = &c;
         }
+        tab(c.id, c.title);
     }
-    if (!menu) {
-        menu_.clear();
-    }
-    if (menu) {
-        Rect r{260, 24, 44, 42};
-        fill(cr, r, hit(r, "back") ? hover : box, 8);
-        label(cr, "←", r, 22, ink, PANGO_ALIGN_CENTER);
-    }
-    label(cr, menu ? menu->label : card->title, {menu ? 320. : 263., 21, 590, 50}, 24);
+    fill(cr, {24, pos + 10, 181, 1}, line);
+    label(cr, "THIS PC", {30, pos + 20, 169, 25}, 12, dim);
+    pos += 52;
+    tab("applications", "Application modes");
     fill(cr, {231, top - 4, 729, 1}, line);
-    auto row_height = [](const SettingField& f) {
-        return f.note.empty() && f.style != ControlStyle::Note ? 66. : 93.;
-    };
-    double total = 14;
-    if (menu) {
-        total += menu->choices.size() * 51.;
-    } else {
-        for (auto& f : card->fields) {
-            total += row_height(f);
-        }
-    }
-    limit_ = std::max(0., total - (bottom - top));
-    offset_ = std::min(offset_, limit_);
-    cairo_save(cr);
-    cairo_rectangle(cr, 232, top, 727, bottom - top);
-    cairo_clip(cr);
-    double y = top + 8 - offset_;
-    auto row_hit = [&](Rect r, std::string id, ControlAction a) {
-        if (r.y >= bottom || r.y + r.height <= top) {
-            return false;
-        }
-        const double t = std::max(r.y, top);
-        r.height = std::min(r.y + r.height, bottom) - t;
-        r.y = t;
-        return hit(r, id, a);
-    };
-    if (menu) {
-        for (auto& c : menu->choices) {
-            Rect r{256, y, 675, 46};
-            y += 51;
-            if (r.y > bottom || r.y + r.height < top) {
-                continue;
-            }
-            auto a = menu->action;
-            a.value = c.id;
-            if (a.kind == ControlKind::OpenThemes) {
-                a.kind = ControlKind::ChooseTheme;
-            }
-            bool over = c.enabled && row_hit(r, "option/" + c.id, a);
-            bool selected = c.id == menu->value;
-            fill(cr, r, selected ? accent_darker : over ? hover : box, 8);
-            label(cr, c.name.empty() ? c.id : c.name, {274, r.y, 577, r.height}, 16,
-                  selected    ? accent
-                  : c.enabled ? ink
-                              : dim);
-            if (selected) {
-                label(cr, "✓", {884, r.y, 34, r.height}, 19, accent);
-            }
-        }
-    } else {
-        for (auto& f : card->fields) {
-            const auto row = row_height(f);
-            double x = f.child ? 275 : 256;
-            Rect r{x, y, 931 - x, row - 7};
-            y += row;
-            if (r.y > bottom || r.y + r.height < top) {
-                continue;
-            }
-            bool note = f.style == ControlStyle::Note;
-            bool check = f.style == ControlStyle::Checkbox;
-            const bool list = !f.choices.empty();
-            bool over = f.enabled && !note && row_hit(r, (list ? "list/" : "field/") + f.id, f.action);
-            fill(cr, r, over ? hover : box, 10);
-            if (f.child) {
-                fill(cr, {259, r.y + 8, 2, r.height - 16}, line, 1);
-            }
-            auto color = f.enabled ? ink : dim;
-            if (note) {
-                label(cr, f.label.empty() ? f.value : f.label,
-                      {x + 18, r.y + 8, r.width - 36, r.height - 16}, 14,
-                      f.plain ? dim : Color{1, .74, .46});
-                continue;
-            }
-            if (f.label.empty()) {
-                label(cr, f.value, r, 16, f.enabled ? accent : dim, PANGO_ALIGN_CENTER);
-                continue;
-            }
-            const double title_width = r.width - (check ? 106. : 316.);
-            label(cr, f.label, {x + 18, r.y + 6, title_width, f.note.empty() ? r.height - 12 : 30}, 16,
-                  color);
-            if (!f.note.empty()) {
-                label(cr, f.note, {x + 18, r.y + 36, title_width, 42}, 13, dim);
-            }
-            if (check) {
-                const double cy = r.y + r.height / 2;
-                fill(cr, {861, cy - 12, 46, 24}, f.checked ? accent : line, 12);
-                fill(cr, {f.checked ? 886. : 864., cy - 9, 18, 18}, f.checked ? background : ink, 9);
-            } else {
-                std::string selected = f.value;
-                for (auto& c : f.choices) {
-                    if (c.id == f.value) {
-                        selected = c.name.empty() ? c.id : c.name;
-                    }
-                }
-                Rect b{655, r.y + (r.height - 38) / 2, 257, 38};
-                fill(cr, b, background, 7);
-                label(cr, selected, {668, b.y, 218, 38}, 14, f.enabled ? accent : dim);
-                if (list) {
-                    label(cr, "›", {887, b.y, 21, 38}, 22, dim);
-                }
-            }
-        }
-    }
-    cairo_restore(cr);
-    if (limit_ > 0) {
-        double h = (bottom - top) * (bottom - top) / total;
-        fill(cr, {945, top + offset_ / limit_ * (bottom - top - h), 5, h}, line, 2.5);
-    }
     fill(cr, {231, bottom + 3, 729, 1}, line);
-    auto button = [&](double x, const char* title, const char* id, ControlKind kind, bool main = false) {
-        Rect r{x, 591, 118, 40};
-        bool over = hit(r, id, {kind});
-        fill(cr, r, main ? accent : over ? hover : box, 8);
-        label(cr, title, r, 15, main ? background : ink, PANGO_ALIGN_CENTER);
-    };
-    button(257, "Reload", "reload", ControlKind::Reload);
-    button(683, "Cancel", "close", ControlKind::None);
-    button(813, "Apply", "apply", ControlKind::Apply, true);
+    const bool picker = page_ == Page::Languages || page_ == Page::Themes;
+    if (picker) {
+        button(cr, {256, 23, 46, 44}, "←", "back");
+    }
+    if (page_ == Page::Languages) {
+        languages(cr);
+    } else if (page_ == Page::Themes) {
+        themes(cr);
+    } else if (tab_ == "applications") {
+        modes(cr);
+    } else if (card) {
+        label(cr, card->title, {263, 21, 638, 50}, 24);
+        fields(cr, *card);
+    }
+    button(cr, {257, 591, 118, 40}, "Reload", "reload", {ControlKind::Reload});
+    button(cr, {683, 591, 118, 40}, "Cancel", "close");
+    button(cr, {813, 591, 118, 40}, "Apply", "apply", {ControlKind::Apply}, true,
+           app_.desktop_apply_enabled());
+}
+void SettingsWindow::draw_content(cairo_t* cr) {
+    hits_.clear();
+    scrolls_.clear();
+    dropdown_.reset();
+    clip_.reset();
+    revision_ = app_.settings_fields().revision();
+    desktop_revision_ = app_.desktop_revision();
+    fill(cr, {0, 0, width, height}, background);
+    navigation(cr);
+    if (language_drag_ && language_drag_->lifted) {
+        drag_feedback(cr);
+    }
+    if (page_ == Page::Confirm || page_ == Page::Address) {
+        dialog(cr);
+    } else if (!menu_.empty()) {
+        draw_menu(cr);
+    }
 }
 void SettingsWindow::draw() {
     auto* surface = SDL_GetWindowSurface(window_.get());
@@ -397,7 +717,6 @@ void SettingsWindow::draw() {
             SDL_UpdateWindowSurface(window_.get());
         }
     }
-    next_paint_ = monotonic_seconds() + .08;
     redraw_ = false;
 }
 } // namespace framekeyboard::pc

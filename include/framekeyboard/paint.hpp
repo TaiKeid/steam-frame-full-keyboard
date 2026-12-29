@@ -10,11 +10,16 @@
 
 namespace framekeyboard {
 struct ShortcutBarView;
+struct Control;
 }
 namespace framekeyboard::paint {
 void rounded(cairo_t* cr, Rect r, double radius);
 void source(cairo_t* cr, Color color);
 Color mix(Color a, Color b, double amount);
+void icon(cairo_t* cr, Icon icon, Rect bounds, Color color, double size);
+// One cell of the shared Settings segment track, including its selected fill.
+void segment(cairo_t* cr, const Theme& theme, const Control& control, bool hovered, Color legend,
+             const std::string& font);
 // A Settings card: the raised plate the rows sit on.
 void settings_card(cairo_t* cr, const Theme& theme, const Rect& r);
 // A button or dropdown face: the keys' gradient, hover and latched fill.

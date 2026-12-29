@@ -172,11 +172,7 @@ int run(const fs::path& root, bool check) {
         if (!window.focused()) {
             window.target(sink.target());
         }
-        const bool running = window.poll(ready, visible, raise, sink.status());
-        if (window.take_mode_change() && !sink.set_mode(window.current().app, window.current().mode)) {
-            window.mode_failed();
-        }
-        return running;
+        return window.poll(ready, visible, raise, sink.status());
     };
     options.desktop_accepts_input = [&] { return !window.focused() && sink.focused_window() != 0; };
     GuardProcess guard;
@@ -184,7 +180,9 @@ int run(const fs::path& root, bool check) {
     // the actual sink returns delivery failures directly to the output queue.
     fk::NativeReplacement replacement(sink, -1, [&] { return guard.connect(); });
     fk::App app(options, sink);
-    window.bind(app);
+    window.bind(app, {{}, &sink.overrides(), [&](const std::string& id, fk::pc::UnicodeMode mode) {
+                          return sink.set_mode(id, mode);
+                      }});
     app.set_interaction_active(false);
     app.start_device_sync();
     int result = 0;

@@ -369,7 +369,7 @@ void receiver() {
           "VR Apply failed");
     app.show_desktop_settings();
     app.desktop_settings_action({ControlKind::OpenLanguages});
-    check(app.desktop_modal_view().languages.has_value() && !app.view().settings,
+    check(app.desktop_page() == App::DesktopPage::Languages && !app.view().settings,
           "desktop languages popup");
     app.back();
     app.show_settings();
@@ -458,36 +458,228 @@ void window() {
     check(SDL_PushEvent(&event) == 1 && !window.poll(true, true, false),
           "window close didn't request quit");
 }
-void unicode_control() {
-    using Status = pc::InputStatus;
-    pc::StatusWindow window(Status::Ready);
-    auto* desktop = SDL_GetKeyboardFocus();
-    if (!desktop) {
-        desktop = SDL_GetWindowFromID(1);
-    }
-    window.target({"test", pc::UnicodeMode::Automatic, false});
-    check(desktop && window.current().mode == pc::UnicodeMode::Automatic,
-          "compatibility input must be opt-in");
-    auto click = [&](int x, int y) {
-        SDL_Event event{};
-        event.button.windowID = SDL_GetWindowID(desktop);
-        event.button.button = SDL_BUTTON_LEFT;
-        event.button.x = x;
-        event.button.y = y;
-        for (const auto type : {SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP}) {
-            event.type = type;
-            check(SDL_PushEvent(&event) == 1, "queue status click");
+void desktop_controls() {
+    struct Temp {
+        std::string path = "/tmp/fk-settings-XXXXXX";
+        Temp() { check(mkdtemp(path.data()), "settings profile"); }
+        ~Temp() {
+            std::error_code ec;
+            fs::remove_all(path, ec);
         }
-        check(window.poll(true, false, false, Status::Ready), "status window closed");
+    } temp;
+    Settings settings;
+    settings.haptic_sounds_switch = false; // No playback into a live audio session.
+    save_settings(temp.path, settings);
+    Options opts;
+    opts.mode = Mode::Vr;
+    opts.steamvr_desktop = true;
+    opts.input = InputBackend::DesktopPortal;
+    opts.config_dir = temp.path;
+    opts.theme_previews_dir = opts.config_dir / "previews";
+    opts.models_dir = opts.config_dir / "models";
+    // A private, scripted progress event only. No network, audio or weights.
+    opts.dictation_helper = opts.config_dir / "transfer.py";
+    std::ofstream(opts.dictation_helper) << R"PY(
+import json, socket
+peer=socket.socket(fileno=3)
+while data:=peer.recv(65536):
+    op=json.loads(data)["op"]
+    if op=="download":
+        peer.send(b'{"op":"download","state":"progress","done":5,"total":10}')
+    elif op=="download-cancel":
+        peer.send(b'{"op":"download","state":"failed","reason":"cancelled"}')
+        break
+)PY";
+    NullSink sink;
+    App app(opts, sink);
+    app.set_interaction_active(false);
+    pc::StatusWindow window(pc::InputStatus::WaitingForVR);
+    pc::ModeOverrides stored{{"Other", pc::UnicodeMode::Direct}};
+    pc::ModeControls prefs{{"Example", pc::UnicodeMode::Automatic, false},
+                           &stored,
+                           [&](const std::string& app, pc::UnicodeMode m) {
+                               if (m == pc::UnicodeMode::Automatic) {
+                                   stored.erase(app);
+                               } else {
+                                   stored[app] = m;
+                               }
+                               return true;
+                           }};
+    pc::SettingsWindow editor(app, &prefs);
+    auto click = [&](int x, int y) {
+        SDL_Event e{};
+        e.button.windowID = SDL_GetWindowID(editor.handle());
+        e.button.button = SDL_BUTTON_LEFT;
+        e.button.x = x;
+        e.button.y = y;
+        for (auto type : {SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP}) {
+            e.type = type;
+            editor.event(e);
+        }
+        editor.tick();
     };
-    click(50, 80);
-    check(!window.take_mode_change(), "unrelated click changed input");
-    for (auto [x, mode] :
-         {std::pair{300, pc::UnicodeMode::Compatibility}, std::pair{155, pc::UnicodeMode::Direct},
-          std::pair{50, pc::UnicodeMode::Automatic}}) {
-        click(x, 155);
-        check(window.take_mode_change() && window.current().mode == mode, "Unicode mode selection");
+    auto drag = [&](int x, int y, int to_x, int to_y, auto during) {
+        SDL_Event e{};
+        e.button.windowID = SDL_GetWindowID(editor.handle());
+        e.button.button = SDL_BUTTON_LEFT;
+        e.button.x = x;
+        e.button.y = y;
+        e.type = SDL_MOUSEBUTTONDOWN;
+        editor.event(e);
+        SDL_Event move{};
+        move.type = SDL_MOUSEMOTION;
+        move.motion.windowID = e.button.windowID;
+        move.motion.x = to_x;
+        move.motion.y = to_y;
+        editor.event(move);
+        editor.tick();
+        during();
+        editor.tick();
+        e.button.x = to_x;
+        e.button.y = to_y;
+        e.type = SDL_MOUSEBUTTONUP;
+        editor.event(e);
+        editor.tick();
+    };
+    auto key = [&](SDL_Keycode code) {
+        SDL_Event e{};
+        e.type = SDL_KEYDOWN;
+        e.key.windowID = SDL_GetWindowID(editor.handle());
+        e.key.keysym.sym = code;
+        editor.event(e);
+        editor.tick();
+    };
+    auto value = [&](std::string_view id) {
+        for (auto& c : app.settings_fields().cards()) {
+            for (auto& f : c.fields) {
+                if (f.id == id) {
+                    return f.value;
+                }
+            }
+        }
+        throw std::runtime_error("missing desktop field");
+    };
+    using Page = App::DesktopPage;
+    click(760, 125);
+    check(app.desktop_page() == Page::Fields, "dropdown navigated away");
+    click(862, 613);
+    check(app.desktop_settings_open(), "dismissal clicked through to Apply");
+    click(760, 125);
+    const auto previous = value("layout");
+    key(SDLK_DOWN);
+    key(SDLK_RETURN);
+    check(value("layout") != previous, "dropdown keyboard selection");
+    app.desktop_settings_action({ControlKind::ChooseLayout, 0, "en-us-full"});
+    click(532, 260);
+    check(app.desktop_page() == Page::Languages, "open language manager");
+    const auto empty = app.desktop_languages();
+    auto unchanged = [] {};
+    drag(357, 278, 720, 344, [&] { key(SDLK_ESCAPE); });
+    check(app.desktop_languages().additional.empty(), "Esc committed drag");
+    drag(357, 278, 720, 344, unchanged);
+    drag(357, 330, 720, 260, unchanged);
+    auto dropped = app.desktop_languages();
+    check(dropped.additional.size() == 2 && dropped.additional.front().title == empty.languages[1].title,
+          "drop insertion position");
+    drag(715, 278, 720, 342, unchanged);
+    check(app.desktop_languages().additional.back().id == dropped.additional.front().id, "drag down");
+    drag(715, 342, 720, 278, unchanged);
+    check(app.desktop_languages().additional.front().id == dropped.additional.front().id, "drag up");
+    drag(715, 278, 710, 151, unchanged);
+    check(app.desktop_languages().main.id == dropped.additional.front().id &&
+              app.desktop_languages().additional[0].id == empty.main.id,
+          "drag to main did not swap");
+    drag(715, 278, 710, 151, unchanged);
+    drag(715, 278, 124, 185, unchanged);
+    check(app.desktop_languages().additional.size() == 2, "outside drop deleted a row");
+    drag(715, 278, 710, 342, [&] { app.desktop_edit_cycle(1, App::CycleEdit::Remove); });
+    check(app.desktop_languages().additional.size() == 1 &&
+              app.desktop_languages().additional[0].id == dropped.additional[0].id,
+          "stale drag applied to changed cycle");
+    drag(715, 278, 435, 335, unchanged);
+    check(app.desktop_languages().additional.empty(), "drag back to remove");
+    drag(357, 278, 720, 155, unchanged);
+    check(app.desktop_languages().main.title == empty.languages[0].title &&
+              app.desktop_languages().additional.front().id == empty.main.id,
+          "drag new main lost previous main language");
+    drag(715, 278, 710, 151, unchanged);
+    drag(715, 278, 435, 335, unchanged);
+    click(522, 278);
+    click(522, 330);
+    auto list = app.desktop_languages();
+    check(list.additional.size() == 2, "language add");
+    click(865, 281);
+    check(app.desktop_languages().additional[1].id == list.additional[0].id, "cycle order");
+    click(667, 282);
+    check(app.desktop_languages().main.title == list.additional[1].title, "promote language");
+    click(895, 282);
+    check(app.desktop_languages().additional.size() == 1, "remove language");
+    click(889, 210);
+    check(app.desktop_page() == Page::Confirm, "clear confirmation");
+    click(453, 392);
+    check(app.desktop_page() == Page::Languages && app.desktop_languages().additional.size() == 1,
+          "cancel clear");
+    click(270, 40);
+    click(77, 167);
+    click(844, 128);
+    check(app.desktop_page() == Page::Themes, "preview picker");
+    app.desktop_settings_action({ControlKind::HoverFade}); // Unrelated settings refresh.
+    for (int i = 0; i < 4; i++) {
+        app.tick(2 + i * .1);
+        editor.tick();
     }
+    auto cards = app.desktop_themes();
+    check(!cards.empty() &&
+              std::any_of(cards.begin(), cards.end(), [](auto& card) { return bool(card.preview); }),
+          "theme previews missing while offline");
+    click(765, 165);
+    check(app.desktop_page() == Page::Themes && value("theme") != "graphite",
+          "select and keep gallery open");
+    click(275, 41);
+    click(71, 215);
+    click(743, 121);
+    app.desktop_settings_action({ControlKind::AutoLeveling});
+    editor.tick();
+    click(744, 287);
+    check(value("haptic-sounds") == "both", "popup disappeared on refresh");
+    click(674, 194);
+    click(677, 259);
+    check(value("haptic-effect") == "a" && value("haptic-volume") == "25", "segmented haptic choices");
+    click(78, 269);
+    click(805, 203);
+    check(app.desktop_page() == Page::Confirm && app.desktop_dialog().confirm.has_value(),
+          "model confirmation missing");
+    key(SDLK_ESCAPE);
+    check(app.desktop_page() == Page::Fields && !app.dictation_helper_running(),
+          "cancel model download");
+    click(805, 203);
+    check(!app.desktop_dialog().layout, "desktop confirmation constructed a keyboard");
+    click(620, 390);
+    const auto wait_for_progress = [&](std::optional<double> expected) {
+        const auto deadline = monotonic_seconds() + 3;
+        while (app.desktop_download_progress() != expected && monotonic_seconds() < deadline) {
+            app.tick(monotonic_seconds());
+            editor.tick();
+            SDL_Delay(5);
+        }
+        check(app.desktop_download_progress() == expected, "desktop transfer progress");
+    };
+    wait_for_progress(.5);
+    click(805, 203);
+    wait_for_progress({});
+    check(std::none_of(app.settings_fields().cards().begin(), app.settings_fields().cards().end(),
+                       [](const auto& c) { return c.id == "applications"; }),
+          "PC modes appeared in shared settings");
+    click(76, 374);
+    click(876, 288);
+    check(stored.at("Example") == pc::UnicodeMode::Compatibility, "app override");
+    click(690, 288);
+    check(stored.at("Example") == pc::UnicodeMode::Direct, "direct mode");
+    click(598, 288);
+    click(598, 408);
+    check(stored.empty(), "reset current and saved overrides");
+    click(745, 610);
+    check(!app.desktop_settings_open(), "cancel settings");
 }
 } // namespace
 int main() {
@@ -495,7 +687,7 @@ int main() {
         sessions();
         motion();
         window();
-        unicode_control();
+        desktop_controls();
         receiver();
         std::cout << "Desktop replacement and isolated typing passed.\n";
     } catch (const std::exception& e) {

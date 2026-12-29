@@ -19,18 +19,12 @@ class StatusWindow {
     StatusWindow(const StatusWindow&) = delete;
     StatusWindow& operator=(const StatusWindow&) = delete;
     bool poll(bool ready, bool visible, bool raise, InputStatus input = InputStatus::Ready);
-    void bind(App& app) {
+    void bind(App& app, ModeControls modes = {}) {
         app_ = &app;
-        refresh_ = true;
+        modes_ = std::move(modes);
     }
     bool focused() const;
     void target(const ModeTarget& target);
-    const ModeTarget& current() const { return target_; }
-    bool take_mode_change() { return std::exchange(mode_changed_, false); }
-    void mode_failed() {
-        failed_ = true;
-        refresh_ = true;
-    }
 
   private:
     enum class State { Connecting, Ready, Visible };
@@ -38,10 +32,8 @@ class StatusWindow {
     std::unique_ptr<SDL_Window, void (*)(SDL_Window*)> window_;
     State state_{State::Connecting};
     InputStatus input_;
-    bool mode_changed_{}, refresh_{}, failed_{};
-    int pressed_{-1};
-    ModeTarget target_;
-    std::string notice_;
+    bool pressed_{};
+    ModeControls modes_;
     App* app_{};
     std::unique_ptr<SettingsWindow> editor_;
 };

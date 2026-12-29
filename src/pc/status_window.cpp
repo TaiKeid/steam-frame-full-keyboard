@@ -7,9 +7,8 @@
 
 namespace framekeyboard::pc {
 namespace {
-constexpr int width = 418, height = 243;
-constexpr Rect settings_button{302, 12, 96, 32};
-constexpr Rect unicode_toggle{20, 143, 378, 33};
+constexpr int width = 418, height = 144;
+constexpr Rect settings_button{295, 89, 103, 37};
 constexpr Color background{.098, .11, .133}, ink{.945, .96, .98}, muted{.685, .73, .79};
 constexpr Color active{.34, .86, .69}, accent{.39, .76, 1};
 
@@ -64,15 +63,9 @@ StatusWindow::~StatusWindow() {
     SDL_Quit();
 }
 void StatusWindow::target(const ModeTarget& target) {
-    if (target.app.empty() || target_ == target) {
-        return;
+    if (!target.app.empty()) {
+        modes_.target = target;
     }
-    if (target_.app != target.app) {
-        pressed_ = -1;
-    }
-    target_ = target;
-    refresh_ = true;
-    failed_ = false;
 }
 bool StatusWindow::focused() const {
     return (editor_ && editor_->focused()) ||
@@ -84,13 +77,9 @@ bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input)
         SDL_RaiseWindow(window_.get());
     }
     const auto next = !ready ? State::Connecting : visible ? State::Visible : State::Ready;
-    bool repaint = std::exchange(refresh_, false) || state_ != next || input_ != input;
+    bool repaint = state_ != next || input_ != input;
     input_ = input;
     state_ = next;
-    if (app_ && notice_ != app_->sync_notice()) {
-        notice_ = app_->sync_notice();
-        repaint = true;
-    }
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_QUIT) {
@@ -99,38 +88,22 @@ bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input)
         if (editor_) {
             editor_->event(event);
         }
-        if (app_ && event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT &&
-            event.button.windowID == SDL_GetWindowID(window_.get()) &&
-            settings_button.contains(event.button.x, event.button.y)) {
-            if (editor_) {
-                SDL_RaiseWindow(editor_->handle());
-            } else {
-                try {
-                    editor_ = std::make_unique<SettingsWindow>(*app_);
-                } catch (const std::exception&) {
-                    app_->close_desktop_settings();
-                }
-            }
-            pressed_ = -1;
-            continue;
-        }
-        if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
-            event.button.windowID == SDL_GetWindowID(window_.get()) &&
-            event.button.button == SDL_BUTTON_LEFT) {
-            const int choice =
-                !target_.app.empty() && unicode_toggle.contains(event.button.x, event.button.y)
-                    ? std::clamp((event.button.x - 20) / 126, 0, 2)
-                    : -1;
+        if (app_ && (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
+            event.button.button == SDL_BUTTON_LEFT &&
+            event.button.windowID == SDL_GetWindowID(window_.get())) {
+            const bool inside = settings_button.contains(event.button.x, event.button.y);
             if (event.type == SDL_MOUSEBUTTONDOWN) {
-                pressed_ = choice;
-            } else {
-                if (pressed_ >= 0 && choice == pressed_) {
-                    target_.mode = static_cast<UnicodeMode>(choice);
-                    mode_changed_ = true;
-                    failed_ = false;
-                    repaint = true;
+                pressed_ = inside;
+            } else if (std::exchange(pressed_, false) && inside) {
+                if (editor_) {
+                    SDL_RaiseWindow(editor_->handle());
+                } else {
+                    try {
+                        editor_ = std::make_unique<SettingsWindow>(*app_, &modes_);
+                    } catch (const std::exception&) {
+                        app_->close_desktop_settings();
+                    }
                 }
-                pressed_ = -1;
             }
             continue;
         }
@@ -141,7 +114,7 @@ bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input)
         case SDL_WINDOWEVENT_CLOSE:
             return false;
         case SDL_WINDOWEVENT_FOCUS_LOST:
-            pressed_ = -1;
+            pressed_ = false;
             break;
         case SDL_WINDOWEVENT_EXPOSED:
         case SDL_WINDOWEVENT_SIZE_CHANGED:
@@ -182,7 +155,7 @@ void StatusWindow::paint() {
     };
     text("Full Keyboard", {78, 15, 200, 27}, 19, ink);
     const bool offline = input_ == InputStatus::WaitingForVR || input_ == InputStatus::StartingVR;
-    text(offline ? "SteamVR  ·  Settings" : "SteamVR  ·  PC typing", {78, 40, 205, 22}, 13, muted);
+    text(offline ? "SteamVR  ·  PC" : "SteamVR  ·  PC typing", {78, 40, 205, 22}, 13, muted);
     const bool failed = input_ == InputStatus::Denied || input_ == InputStatus::Unsupported ||
                         input_ == InputStatus::NoFocus || input_ == InputStatus::Lost;
     const bool waiting = input_ != InputStatus::Ready;
@@ -195,9 +168,9 @@ void StatusWindow::paint() {
                       : waiting || state_ == State::Connecting ? muted
                                                                : active;
     const double badge = waiting || state_ == State::Connecting ? 116 : state_ == State::Ready ? 82 : 74;
-    fill(cr, {398 - badge, 46, badge, 28}, 14, paint::mix(background, tint, .10));
-    fill(cr, {409 - badge, 56, 8, 8}, 4, tint);
-    text(status, {424 - badge, 47, badge - 32, 26}, 13, tint);
+    fill(cr, {398 - badge, 26, badge, 28}, 14, paint::mix(background, tint, .10));
+    fill(cr, {409 - badge, 36, 8, 8}, 4, tint);
+    text(status, {424 - badge, 27, badge - 32, 26}, 13, tint);
     fill(cr, settings_button, 7, {.14, .24, .32});
     paint::label(cr, "Settings", settings_button, 14, "Noto Sans, sans-serif", accent);
     fill(cr, {20, 77, 378, 1}, 0, {.21, .235, .27});
@@ -206,13 +179,13 @@ void StatusWindow::paint() {
                                                    : "Connecting to SteamVR…";
     switch (input_) {
     case InputStatus::WaitingForVR:
-        message = "Start SteamVR to connect. Settings are available.";
+        message = "Start SteamVR to connect.";
         break;
     case InputStatus::StartingVR:
         message = "Waiting for SteamVR to finish starting…";
         break;
     case InputStatus::Permission:
-        message = "Allow keyboard access in the desktop permission dialog.";
+        message = "Allow keyboard access in the desktop dialog.";
         break;
     case InputStatus::Connecting:
         message = "Connecting to the desktop keyboard…";
@@ -232,32 +205,8 @@ void StatusWindow::paint() {
     default:
         break;
     }
-    text(message, {20, 87, 378, 22}, 14, ink);
-    text(offline               ? "Application modes are available in VR"
-         : target_.app.empty() ? "Focus an app to choose its Unicode mode"
-                               : target_.app.c_str(),
-         {20, 114, 377, 24}, 14, accent);
-    const char* labels[]{"Automatic", "Direct", "Compatibility"};
-    for (int i = 0; i < 3; ++i) {
-        Rect r{20. + 126 * i, 143, 123, 33};
-        bool selected = !offline && int(target_.mode) == i;
-        fill(cr, r, 6, selected ? accent : Color{.16, .18, .22});
-        paint::label(cr, labels[i], r, 13, "Noto Sans, sans-serif",
-                     selected  ? background
-                     : offline ? muted
-                               : ink,
-                     PANGO_ALIGN_CENTER);
-    }
-    text(offline   ? "Keyboard access will be requested after connecting."
-         : failed_ ? "Could not save this preference."
-         : target_.mode == UnicodeMode::Compatibility ||
-                 (target_.mode == UnicodeMode::Automatic && target_.compatibility)
-             ? "Ctrl+Shift+U entry  ·  Requires app support"
-             : "Direct Unicode  ·  Saved per application",
-         {20, 180, 378, 21}, 13, muted);
-    text(notice_.empty() ? "Close this window to quit Full Keyboard."
-                         : ("Device sync  ·  " + notice_).c_str(),
-         {20, 209., 378, 21}, 13, muted);
+    paint::label(cr, message, {20, 84, 260, 48}, 14, "Noto Sans, sans-serif", ink, PANGO_ALIGN_LEFT,
+                 true);
     cairo_destroy(cr);
     cairo_surface_flush(image.get());
     if (cairo_surface_status(image.get()) != CAIRO_STATUS_SUCCESS) {

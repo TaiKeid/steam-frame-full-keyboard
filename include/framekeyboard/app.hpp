@@ -257,15 +257,31 @@ class App {
     // Both editors use one set of pending values. Only presentation is independent.
     void show_desktop_settings();
     void start_device_sync();
-    std::string sync_notice() const { return device_sync_ ? device_sync_->notice() : std::string{}; }
     bool desktop_settings_open() const { return desktop_settings_; }
     const SettingsUi& settings_fields() const { return settings_ui_; }
     void desktop_settings_action(const ControlAction& action);
     void close_desktop_settings();
-    bool desktop_modal() const;
-    PanelView desktop_modal_view();
-    enum class DesktopPointer { Down, Move, Up, Scroll, Cancel };
-    bool desktop_modal_pointer(DesktopPointer event, double x, double y, double delta = 0);
+    enum class DesktopPage { Fields, Languages, Themes, Confirm, Address };
+    DesktopPage desktop_page() const;
+    // The PC lays out its own controls using the same pending values and
+    // confirmation identities as the headset.
+    PanelView desktop_dialog() const;
+    PanelView::LanguagesView desktop_languages() const;
+    enum class CycleEdit { Earlier, Later, Remove, MakeMain };
+    void desktop_edit_cycle(std::size_t index, CycleEdit edit);
+    // The insertion slot is measured after lifting the source. No slot
+    // and no main target removes an existing row.
+    void desktop_drop_language(const std::string& id, bool from_cycle, bool main,
+                               std::optional<std::size_t> slot);
+    std::vector<PanelView::ThemesView::Card> desktop_themes() const;
+    std::uint64_t desktop_revision() const { return desktop_revision_; }
+    bool desktop_apply_enabled() const { return !download_ || !pending_model_needs_download(); }
+    std::optional<double> desktop_download_progress() const {
+        if (download_) {
+            return model_download_share();
+        }
+        return {};
+    }
 
     void back();
     bool scroll(unsigned pointer, double dx, double dy);
@@ -558,6 +574,8 @@ class App {
 
   private:
     std::vector<Control> controls() const;
+    void append_dialog_text(PanelView& view) const;
+    void append_confirmation_controls(std::vector<Control>& result) const;
     std::string game_sound_message() const;
     void preview_sound();
     PanelView build_view(bool picker) const;
@@ -1405,6 +1423,7 @@ class App {
     bool languages_move(unsigned pointer, double x, double y);
     void update_languages_drop();
     bool languages_release(unsigned pointer);
+    void apply_language_drop(const LanguagesPopup::Drag& drag);
     void languages_action(const ControlAction& command);
     bool languages_scroll(unsigned pointer, double dy);
     LanguagesPopup::List* languages_list_under(double x, double y);
@@ -1629,6 +1648,7 @@ class App {
     friend class SettingsSync;
     std::unique_ptr<SettingsSync> device_sync_;
     bool desktop_settings_{}, settings_edited_{};
+    std::uint64_t desktop_revision_{};
     bool settings_open_{false}, quit_{false}, recenter_{false};
     std::map<unsigned, std::pair<double, double>> pointer_positions_;
     bool dragging_{}, resizing_{};

@@ -163,6 +163,104 @@ PanelView::LanguagesView::Row App::language_row(const Selection& pair) const {
     row.swipe = language_swipe(pair.language);
     return row;
 }
+// All choices, including off-screen ones. The desktop filters and scrolls
+// independently of the Frame picker and never borrows its drag coordinates.
+PanelView::LanguagesView App::desktop_languages() const {
+    PanelView::LanguagesView result;
+    if (!desktop_settings_ || !languages_) {
+        return result;
+    }
+    result.title = tr("languages.title");
+    result.layouts_caption = tr("languages.layouts");
+    result.languages_caption = tr("languages.languages");
+    result.main_caption = tr("languages.main");
+    result.additional_caption = tr("languages.additional");
+    result.main = language_row(pending_);
+    result.main.id = pending_.layout + "/" + pending_.language;
+    const auto pairs = additional_pairs();
+    for (const auto& id : languages_->layout_order) {
+        auto& row = result.layouts.emplace_back();
+        row.id = id;
+        row.title = profiles_.layouts.at(id).name;
+        row.selected = id == languages_->layout;
+    }
+    for (const auto& id : languages_->language_order) {
+        const auto& lang = profiles_.languages.at(id);
+        auto& row = result.languages.emplace_back();
+        row.id = id;
+        row.title = lang.name;
+        row.note = lang.native_name;
+        row.swipe = language_swipe(id);
+        const Selection pair{languages_->layout, id, pending_.theme};
+        row.checked = same_pair(pair, pending_) ||
+                      std::any_of(pairs.begin(), pairs.end(),
+                                  [&](const auto& item) { return same_pair(pair, item); });
+        row.enabled = languages_->usable.at(id) && pairs.size() < 32 && !row.checked;
+    }
+    for (const auto& pair : pairs) {
+        auto row = language_row(pair);
+        row.id = pair.layout + "/" + pair.language;
+        row.enabled = fits(profiles_, pair);
+        result.additional.push_back(std::move(row));
+    }
+    return result;
+}
+void App::desktop_edit_cycle(std::size_t index, CycleEdit edit) {
+    if (desktop_page() != DesktopPage::Languages || languages_->drag) {
+        return;
+    }
+    const auto pairs = additional_pairs();
+    if (index >= pairs.size()) {
+        return;
+    }
+    std::optional<std::size_t> slot;
+    if (edit == CycleEdit::Earlier) {
+        if (!index) {
+            return;
+        }
+        slot = index - 1;
+    } else if (edit == CycleEdit::Later) {
+        if (index + 1 >= pairs.size()) {
+            return;
+        }
+        slot = index + 1;
+    }
+    const auto& pair = pairs[index];
+    desktop_drop_language(pair.layout + "/" + pair.language, true, edit == CycleEdit::MakeMain, slot);
+}
+void App::desktop_drop_language(const std::string& id, bool from_cycle, bool main,
+                                std::optional<std::size_t> slot) {
+    if (desktop_page() != DesktopPage::Languages || languages_->drag) {
+        return;
+    }
+    const auto pairs = additional_pairs();
+    LanguagesPopup::Drag drag;
+    drag.over_main = main;
+    drag.insert = slot;
+    if (from_cycle) {
+        const auto found = std::find_if(pairs.begin(), pairs.end(), [&](const Selection& pair) {
+            return pair.layout + "/" + pair.language == id;
+        });
+        if (found == pairs.end() || (slot && *slot >= pairs.size())) {
+            return;
+        }
+        drag.source = LanguagesPopup::Which::Additional;
+        drag.pair = *found;
+    } else {
+        drag.source = LanguagesPopup::Which::Languages;
+        drag.pair = {languages_->layout, id, pending_.theme};
+        if (!fits(profiles_, drag.pair) || same_pair(drag.pair, pending_) || pairs.size() >= 32 ||
+            (slot && *slot > pairs.size()) ||
+            std::any_of(pairs.begin(), pairs.end(),
+                        [&](const auto& p) { return same_pair(p, drag.pair); })) {
+            return;
+        }
+    }
+    pressed_controls_.clear();
+    settings_edited_ = true;
+    apply_language_drop(drag);
+}
+
 void App::append_languages(PanelView& v) const {
     if (!settings_open_ || !languages_) {
         return;
@@ -400,7 +498,6 @@ void App::update_languages_drop() {
     }
 }
 bool App::languages_release(unsigned pointer) {
-    using Which = LanguagesPopup::Which;
     if (!languages_ || !languages_->drag || languages_->drag->pointer != pointer) {
         return false;
     }
@@ -419,6 +516,11 @@ bool App::languages_release(unsigned pointer) {
         return drag.scrolling;
     }
     pressed_controls_.erase(pointer);
+    apply_language_drop(drag);
+    return true;
+}
+void App::apply_language_drop(const LanguagesPopup::Drag& drag) {
+    using Which = LanguagesPopup::Which;
     auto pairs = additional_pairs();
     const auto was = std::find_if(pairs.begin(), pairs.end(),
                                   [&](const Selection& pair) { return same_pair(pair, drag.pair); });
@@ -449,7 +551,6 @@ bool App::languages_release(unsigned pointer) {
     }
     hovered_.clear();
     dirty = true;
-    return true;
 }
 void App::set_main_language(const Selection& pair, std::vector<Selection> additional) {
     pending_.layout = pair.layout;

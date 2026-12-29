@@ -6778,31 +6778,7 @@ bool PanelRenderer::paint(const PanelView& view, double now, bool force_full) {
                     break;
                 }
                 case ControlStyle::Segment: {
-                    // Each segment paints its slice of the shared well, so it
-                    // can repaint alone within its own bounds.
-                    // A hard clip: soft edges would show as seams between them.
-                    cairo_save(cr);
-                    cairo_set_antialias(cr, CAIRO_ANTIALIAS_NONE);
-                    cairo_rectangle(cr, r.x, r.y, r.width, r.height);
-                    cairo_clip(cr);
-                    cairo_set_antialias(cr, CAIRO_ANTIALIAS_DEFAULT);
-                    draw_well(cr, t,
-                              {r.x - control.action.index * r.width, r.y, r.width * control.segments,
-                               r.height});
-                    cairo_restore(cr);
-                    const Rect thumb{r.x + 4, r.y + 4, r.width - 8, r.height - 8};
-                    if (control.selected && control.enabled) {
-                        fill_latched(cr, t, thumb, t.radius);
-                    } else if (hovered) {
-                        rounded(cr, thumb, t.radius);
-                        source(cr, t.hover);
-                        cairo_fill(cr);
-                    }
-                    if (control.icon != Icon::None) {
-                        draw_icon(cr, control.icon, r, legend, 30);
-                    } else {
-                        interface_label(cr, control.label, r, 21, view.interface_font, legend);
-                    }
+                    paint::segment(cr, t, control, hovered, legend, view.interface_font);
                     break;
                 }
                 case ControlStyle::Dropdown: {
@@ -7352,6 +7328,36 @@ void source(cairo_t* cr, Color color) {
 }
 Color mix(Color a, Color b, double amount) {
     return framekeyboard::mix(a, b, amount);
+}
+void icon(cairo_t* cr, Icon icon, Rect bounds, Color color, double size) {
+    draw_icon(cr, icon, bounds, color, size);
+}
+void segment(cairo_t* cr, const Theme& t, const Control& control, bool hovered, Color legend,
+             const std::string& font) {
+    const Rect& r = control.bounds;
+    // Each segment paints its slice of the shared well, so it
+    // can repaint alone within its own bounds.
+    // A hard clip: soft edges would show as seams between them.
+    cairo_save(cr);
+    cairo_set_antialias(cr, CAIRO_ANTIALIAS_NONE);
+    cairo_rectangle(cr, r.x, r.y, r.width, r.height);
+    cairo_clip(cr);
+    cairo_set_antialias(cr, CAIRO_ANTIALIAS_DEFAULT);
+    draw_well(cr, t, {r.x - control.action.index * r.width, r.y, r.width * control.segments, r.height});
+    cairo_restore(cr);
+    const Rect thumb{r.x + 4, r.y + 4, r.width - 8, r.height - 8};
+    if (control.selected && control.enabled) {
+        fill_latched(cr, t, thumb, t.radius);
+    } else if (hovered) {
+        framekeyboard::rounded(cr, thumb, t.radius);
+        framekeyboard::source(cr, t.hover);
+        cairo_fill(cr);
+    }
+    if (control.icon != Icon::None) {
+        draw_icon(cr, control.icon, r, legend, 30);
+    } else {
+        interface_label(cr, control.label, r, 21, font, legend);
+    }
 }
 void settings_card(cairo_t* cr, const Theme& theme, const Rect& r) {
     draw_settings_card(cr, theme, r);

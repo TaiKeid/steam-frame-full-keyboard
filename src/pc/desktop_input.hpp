@@ -30,6 +30,7 @@ class DesktopInput final : public KeySink {
     // Open the keyboard-only portal only after OpenVR attached.
     void request_access();
     const ModeTarget& target() const { return target_; }
+    const ModeOverrides& overrides() const { return modes_.overrides(); }
     bool set_mode(const std::string& app, UnicodeMode mode) { return modes_.set(app, mode); }
     Status status() const { return status_; }
     bool pump() override;

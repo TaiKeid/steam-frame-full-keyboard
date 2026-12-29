@@ -68,6 +68,21 @@ void App::close_themes() {
     pressed_controls_.clear();
     hovered_.clear();
 }
+std::vector<PanelView::ThemesView::Card> App::desktop_themes() const {
+    std::vector<PanelView::ThemesView::Card> cards;
+    if (!desktop_settings_ || !themes_) {
+        return cards;
+    }
+    for (const auto* theme : theme_order()) {
+        auto& card = cards.emplace_back();
+        card.id = theme->id;
+        card.name = theme->name;
+        card.surface = theme->surface;
+        card.selected = theme->id == pending_.theme;
+        card.preview = themes_->previews.find(*theme);
+    }
+    return cards;
+}
 void App::append_themes(PanelView& v) const {
     if (!settings_open_ || !themes_) {
         return;
@@ -218,8 +233,8 @@ void App::tick_themes(double now) {
     if (ease_scroll(state.scroll, state.target, elapsed)) {
         dirty = true;
     }
-    // Hidden, the pictures are freed (set_interaction_active) and none load.
-    if (!interaction_active_ || state.filled) {
+    // The PC gallery can be open before SteamVR starts.
+    if ((!interaction_active_ && !desktop_settings_) || state.filled) {
         return;
     }
     // One preview a frame, loaded from disk or drawn: the cards in view first.
@@ -233,6 +248,9 @@ void App::tick_themes(double now) {
         }
     }
     if (state.previews.fill_one(wanted, profiles_, theme_store_)) {
+        if (desktop_settings_) {
+            ++desktop_revision_;
+        }
         dirty = true;
     } else {
         state.filled = true;

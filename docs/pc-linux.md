@@ -26,7 +26,14 @@ To change the distance, hold the movement line and push that hand's thumbstick u
 
 ## Editing settings on the PC
 
-Choose **Settings** in the PC window to open the vertical tabs. Scroll a long list with the wheel. The PC and VR views open independently and edit the same draft. **Apply** in either saves the shared changes and closes both. **Cancel** in the PC editor discards the draft and closes both. Closing the main status window still quits the app.
+Choose **Settings** in the PC window. The PC and VR views open independently and edit the same draft. **Apply** in either saves the shared changes and closes both. **Cancel** in the PC editor discards the draft and closes both. Closing the main status window still quits the app.
+
+- Use the mouse wheel or drag the scrollbar in long lists. Press **Esc** or click outside an open dropdown to dismiss it.
+- In **Languages and Layouts → Additional languages**, choose a layout and search for a language by name. Drag a language to the insertion line in **Cycle order**, drag within the list to reorder, or drop on **Main language** to change the default. Drag an entry back to the available list to remove it. Press **Esc** to cancel a drag.
+- You can also click **+** to add a language, the arrows to reorder, **×** to remove, or a name in the cycle to swap it with the main language.
+- In **General → Theme**, click a preview to select it. The gallery stays open so you can compare themes. Go back to keep editing or choose **Apply** to save.
+- In **Typing**, turn on **Haptic sounds** to choose the effect and volume on the two segmented controls.
+- In **Dictation**, review the model size before confirming a download. The model row shows its progress and lets you cancel it.
 
 With **Grab to move** enabled, point at the panel before squeezing the grip. The movement line stays available on PC, including when the dashboard reserves a controller's grip.
 
@@ -36,7 +43,7 @@ PC input needs the RemoteDesktop portal, a KWin session with libei keyboard and 
 
 The keyboard sends shortcuts and controls as physical presses and releases. A matching plain or shifted ASCII key can also stay physically held. By default, Unicode, composed text, emoji, and characters absent from the active PC keymap use direct text delivery. Applications that only handle physical keys can ignore those text events. For held letter controls, turn off **Swipe typing** and **Pull for Shift**, which can defer typing until release.
 
-The PC window shows the last focused application. Select its Unicode mode, then return focus to the destination. Only explicit overrides are saved in `input-modes.json` in the PC settings folder.
+Open **Settings → Application modes** to change how the last focused application receives Unicode, then return focus to the destination. You can also edit saved overrides here before starting SteamVR. Changes take effect immediately and stay on this PC in `input-modes.json`, outside the shared settings draft and device sync.
 
 - **Automatic** is the default and removes a saved override. It uses direct text when KWin reports native text input or its answer is unknown. Without native text support it uses Ctrl+Shift+U for recognized compatible apps, and direct text elsewhere.
 - **Direct** always sends UTF-8. Use this for native Qt fields on Wayland.
@@ -58,7 +65,7 @@ Both sides use local copies of layouts, languages and themes. Sync copies the se
 
 A new speech model on either device requests the matching download through the other device's own downloader. This can use several hundred MB. Deletion never removes the other copy. With on-device dictation, the app in use runs its own CPU speech engines. The link carries neither speech audio nor typing.
 
-The PC looks for the Frame over the local network via UDP discovery and the hostnames `steam-frame` and `steam-frame.local`. The Frame worker listens on UDP and TCP port 48732 while enabled. It uses Python 3, OpenSSL and TLS 1.3. Pairing state is private to each settings folder under `.sync`. The PC window reports connection status. Disabling sync stops the worker and keeps the pairing.
+The PC looks for the Frame over the local network via UDP discovery and the hostnames `steam-frame` and `steam-frame.local`. The Frame worker listens on UDP and TCP port 48732 while enabled. It uses Python 3, OpenSSL and TLS 1.3. Pairing state is private to each settings folder under `.sync`. **Settings → Device sync** shows connection and pairing status. Disabling sync stops the worker and keeps the pairing.
 
 ## Optional startup
 

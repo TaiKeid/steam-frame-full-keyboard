@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -15,15 +16,24 @@ struct ModeTarget {
     bool compatibility{};
     bool operator==(const ModeTarget&) const = default;
 };
+using ModeOverrides = std::map<std::string, UnicodeMode>;
+// Session-local UI wiring. These preferences never enter the shared VR
+// settings draft or the device-sync schema.
+struct ModeControls {
+    ModeTarget target;
+    const ModeOverrides* saved{};
+    std::function<bool(const std::string&, UnicodeMode)> set;
+};
 class UnicodeModes {
   public:
     explicit UnicodeModes(std::filesystem::path directory = {});
+    const ModeOverrides& overrides() const { return overrides_; }
     ModeTarget target(const std::string& id, std::optional<bool> supports) const;
     bool set(const std::string& app, UnicodeMode mode);
 
   private:
     std::filesystem::path file_;
-    std::map<std::string, UnicodeMode> overrides_;
+    ModeOverrides overrides_;
     bool invalid_{};
 };
 

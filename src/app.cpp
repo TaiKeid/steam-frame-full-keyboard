@@ -504,42 +504,7 @@ std::vector<Control> App::controls() const {
                 {"quit", tr("button.quit"), {body.x + body.width - 78, 12, 60, 42}, false, Icon::Quit});
         }
         append_move_handle();
-        if (confirm_ != Confirm::None) {
-            const bool learned = confirm_ == Confirm::ClearLearning;
-            const bool streaming = confirm_ == Confirm::EnableStreaming;
-            const bool leaving = confirm_ == Confirm::LeaveStreaming;
-            const Rect panel = learned     ? learned_popup_bounds()
-                               : streaming ? streaming_popup_bounds
-                                           : confirm_popup_bounds;
-            const bool save = confirm_ == Confirm::SaveLanguages;
-            for (std::size_t i = 0; learned && i < learned_rows_.size(); ++i) {
-                Control row{"confirm-row-" + std::to_string(i), learned_rows_[i].title,
-                            learned_row_bounds(i), learned_rows_[i].on};
-                row.style = ControlStyle::Checkbox;
-                add({ControlKind::ClearLearnedRow, static_cast<int>(i)}, std::move(row));
-            }
-            add(confirmation_action(ControlKind::ConfirmCancel),
-                {"confirm-cancel",
-                 tr(dictation_question() ? "popup.dictation-active.cancel"
-                    : save               ? "popup.save-languages.discard"
-                    : leaving            ? "popup.streaming-leave.cancel"
-                                         : "button.cancel"),
-                 {panel.x + 40, panel.y + panel.height - 80, 210, 52}});
-            Control accept{"confirm-accept",
-                           tr(confirm_ == Confirm::ClearLanguages ? "popup.clear-languages.confirm"
-                              : learned                           ? "popup.clear-learned.confirm"
-                              : save                              ? "popup.save-languages.confirm"
-                              : streaming                         ? "popup.streaming-on.confirm"
-                              : leaving                           ? "popup.streaming-leave.confirm"
-                              : dictation_question()              ? "popup.dictation-active.confirm"
-                                                                  : "popup.download-model.confirm"),
-                           {panel.x + panel.width - 250, panel.y + panel.height - 80, 210, 52},
-                           true};
-            // Clear learned words needs a language chosen.
-            accept.enabled = !learned || std::any_of(learned_rows_.begin(), learned_rows_.end(),
-                                                     [](const LearnedRow& row) { return row.on; });
-            add(confirmation_action(ControlKind::ConfirmAccept), std::move(accept));
-        }
+        append_confirmation_controls(result);
         if (address_) {
             // The popup's geometry: a raised panel over the cards, the field, a
             // hint line, recent servers and a 12-column key grid.
@@ -1745,64 +1710,8 @@ PanelView App::build_view(bool picker) const {
             v.disabled_keys.insert("Dictation-paste");
         }
     }
-    if (settings_open_ && confirm_ == Confirm::ClearLanguages) {
-        v.confirm = PanelView::ConfirmView{confirm_popup_bounds, tr("popup.clear-languages.title"),
-                                           tr("popup.clear-languages.body")};
-    } else if (settings_open_ && confirm_ == Confirm::ClearLearning) {
-        v.confirm = PanelView::ConfirmView{learned_popup_bounds(), tr("popup.clear-learned.title"),
-                                           tr("popup.clear-learned.body")};
-        for (std::size_t i = 0; i < learned_rows_.size(); ++i) {
-            v.confirm->rows.push_back(
-                {learned_rows_[i].title, learned_rows_[i].note, learned_row_bounds(i)});
-        }
-    } else if (settings_open_ && confirm_ == Confirm::SaveLanguages) {
-        v.confirm = PanelView::ConfirmView{confirm_popup_bounds, tr("popup.save-languages.title"),
-                                           tr("popup.save-languages.body")};
-    } else if (settings_open_ && confirm_ == Confirm::EnableStreaming) {
-        // What it is, the restart only when one is needed and would help,
-        // then the risk.
-        auto body = tr("popup.streaming-on.body");
-        if (!stream_status_.active && !stream_status_.failed) {
-            body += "\n\n" + tr("popup.streaming-on.restart");
-        }
-        body += "\n\n" + tr("popup.streaming-on.risk");
-        v.confirm = PanelView::ConfirmView{streaming_popup_bounds, tr("popup.streaming-on.title"),
-                                           std::move(body), streaming_popup_bounds.height - 78 - 100};
-    } else if (settings_open_ && confirm_ == Confirm::LeaveStreaming) {
-        v.confirm = PanelView::ConfirmView{confirm_popup_bounds, tr("popup.streaming-leave.title"),
-                                           tr("popup.streaming-leave.body")};
-    } else if (settings_open_ && dictation_question()) {
-        v.confirm = PanelView::ConfirmView{confirm_popup_bounds, tr("popup.dictation-active.title"),
-                                           tr("popup.dictation-active.body")};
-    } else if (settings_open_ && confirm_ != Confirm::None) {
-        const auto& model = pending_dictation_device_model_;
-        const auto [download, kept, names] = model_sizes(model);
-        v.confirm = PanelView::ConfirmView{
-            confirm_popup_bounds, tr("popup.download-model.title"),
-            download == kept
-                ? tr("popup.download-model.body", {{"models", names}, {"download", download}})
-                : tr("popup.download-model.body-kept",
-                     {{"models", names}, {"download", download}, {"kept", kept}})};
-    }
-    if (settings_open_ && address_) {
-        PanelView::AddressView popup;
-        popup.panel = address_popup_bounds;
-        // The field leaves room for Clear at its right.
-        popup.field = {popup.panel.x + 30, popup.panel.y + 70, popup.panel.width - 132, 60};
-        popup.hint = {popup.panel.x + 30, popup.panel.y + 136, popup.panel.width - 60, 28};
-        popup.text = address_->text;
-        popup.cursor = address_->cursor;
-        if (!address_->error.empty()) {
-            popup.message = tr(address_->error);
-            popup.tone = PanelView::AddressView::Tone::Error;
-        } else if (valid_dictation_server(address_->text) && !local_dictation_server(address_->text)) {
-            popup.message = tr("dictation.server.outside-network");
-            popup.tone = PanelView::AddressView::Tone::Warning;
-        } else {
-            popup.message = tr("dictation.server.address-hint");
-        }
-        popup.title = tr("dictation.server.title");
-        v.address = std::move(popup);
+    if (settings_open_) {
+        append_dialog_text(v);
     }
     for (const auto& [pointer, target] : hovered_) {
         (void)pointer;
@@ -3456,7 +3365,7 @@ void App::set_interaction_active(bool active) {
         load_visible_pictures();
     } else {
         output_.set_enabled(false);
-        if (themes_) {
+        if (themes_ && !desktop_settings_) {
             themes_->previews.clear(); // loaded again when shown (tick_themes)
             themes_->filled = false;
         }
@@ -3555,21 +3464,143 @@ void App::close_desktop_settings() {
     }
     dirty = true;
 }
-bool App::desktop_modal() const {
-    return desktop_settings_ && (languages_ || themes_ || address_ || confirm_ != Confirm::None);
-}
-// Build the existing popups in the settings coordinate system. This is
-// synchronous on the UI thread and never changes VR visibility.
-PanelView App::desktop_modal_view() {
-    const bool visible = std::exchange(settings_open_, true);
-    try {
-        auto result = input_view();
-        settings_open_ = visible;
-        return result;
-    } catch (...) {
-        settings_open_ = visible;
-        throw;
+App::DesktopPage App::desktop_page() const {
+    if (!desktop_settings_) {
+        return DesktopPage::Fields;
     }
+    if (confirm_ != Confirm::None) {
+        return DesktopPage::Confirm;
+    }
+    if (address_) {
+        return DesktopPage::Address;
+    }
+    if (languages_) {
+        return DesktopPage::Languages;
+    }
+    if (themes_) {
+        return DesktopPage::Themes;
+    }
+    return DesktopPage::Fields;
+}
+void App::append_confirmation_controls(std::vector<Control>& result) const {
+    auto add = [&](ControlAction action, Control control) {
+        control.action = std::move(action);
+        result.push_back(std::move(control));
+    };
+    if (confirm_ != Confirm::None) {
+        const bool learned = confirm_ == Confirm::ClearLearning;
+        const bool streaming = confirm_ == Confirm::EnableStreaming;
+        const bool leaving = confirm_ == Confirm::LeaveStreaming;
+        const Rect panel = learned     ? learned_popup_bounds()
+                           : streaming ? streaming_popup_bounds
+                                       : confirm_popup_bounds;
+        const bool save = confirm_ == Confirm::SaveLanguages;
+        for (std::size_t i = 0; learned && i < learned_rows_.size(); ++i) {
+            Control row{"confirm-row-" + std::to_string(i), learned_rows_[i].title,
+                        learned_row_bounds(i), learned_rows_[i].on};
+            row.style = ControlStyle::Checkbox;
+            add({ControlKind::ClearLearnedRow, static_cast<int>(i)}, std::move(row));
+        }
+        add(confirmation_action(ControlKind::ConfirmCancel),
+            {"confirm-cancel",
+             tr(dictation_question() ? "popup.dictation-active.cancel"
+                : save               ? "popup.save-languages.discard"
+                : leaving            ? "popup.streaming-leave.cancel"
+                                     : "button.cancel"),
+             {panel.x + 40, panel.y + panel.height - 80, 210, 52}});
+        Control accept{"confirm-accept",
+                       tr(confirm_ == Confirm::ClearLanguages ? "popup.clear-languages.confirm"
+                          : learned                           ? "popup.clear-learned.confirm"
+                          : save                              ? "popup.save-languages.confirm"
+                          : streaming                         ? "popup.streaming-on.confirm"
+                          : leaving                           ? "popup.streaming-leave.confirm"
+                          : dictation_question()              ? "popup.dictation-active.confirm"
+                                                              : "popup.download-model.confirm"),
+                       {panel.x + panel.width - 250, panel.y + panel.height - 80, 210, 52},
+                       true};
+        // Clear learned words needs a language chosen.
+        accept.enabled = !learned || std::any_of(learned_rows_.begin(), learned_rows_.end(),
+                                                 [](const LearnedRow& row) { return row.on; });
+        add(confirmation_action(ControlKind::ConfirmAccept), std::move(accept));
+    }
+}
+// Both surfaces use the same localized model sizes, warnings and confirmation IDs.
+void App::append_dialog_text(PanelView& v) const {
+    if (confirm_ == Confirm::ClearLanguages) {
+        v.confirm = PanelView::ConfirmView{confirm_popup_bounds, tr("popup.clear-languages.title"),
+                                           tr("popup.clear-languages.body")};
+    } else if (confirm_ == Confirm::ClearLearning) {
+        v.confirm = PanelView::ConfirmView{learned_popup_bounds(), tr("popup.clear-learned.title"),
+                                           tr("popup.clear-learned.body")};
+        for (std::size_t i = 0; i < learned_rows_.size(); ++i) {
+            v.confirm->rows.push_back(
+                {learned_rows_[i].title, learned_rows_[i].note, learned_row_bounds(i)});
+        }
+    } else if (confirm_ == Confirm::SaveLanguages) {
+        v.confirm = PanelView::ConfirmView{confirm_popup_bounds, tr("popup.save-languages.title"),
+                                           tr("popup.save-languages.body")};
+    } else if (confirm_ == Confirm::EnableStreaming) {
+        // What it is, the restart only when one is needed and would help,
+        // then the risk.
+        auto body = tr("popup.streaming-on.body");
+        if (!stream_status_.active && !stream_status_.failed) {
+            body += "\n\n" + tr("popup.streaming-on.restart");
+        }
+        body += "\n\n" + tr("popup.streaming-on.risk");
+        v.confirm = PanelView::ConfirmView{streaming_popup_bounds, tr("popup.streaming-on.title"),
+                                           std::move(body), streaming_popup_bounds.height - 78 - 100};
+    } else if (confirm_ == Confirm::LeaveStreaming) {
+        v.confirm = PanelView::ConfirmView{confirm_popup_bounds, tr("popup.streaming-leave.title"),
+                                           tr("popup.streaming-leave.body")};
+    } else if (dictation_question()) {
+        v.confirm = PanelView::ConfirmView{confirm_popup_bounds, tr("popup.dictation-active.title"),
+                                           tr("popup.dictation-active.body")};
+    } else if (confirm_ != Confirm::None) {
+        const auto& model = pending_dictation_device_model_;
+        const auto [download, kept, names] = model_sizes(model);
+        v.confirm = PanelView::ConfirmView{
+            confirm_popup_bounds, tr("popup.download-model.title"),
+            download == kept
+                ? tr("popup.download-model.body", {{"models", names}, {"download", download}})
+                : tr("popup.download-model.body-kept",
+                     {{"models", names}, {"download", download}, {"kept", kept}})};
+    }
+    if (address_) {
+        PanelView::AddressView popup;
+        popup.panel = address_popup_bounds;
+        // The field leaves room for Clear at its right.
+        popup.field = {popup.panel.x + 30, popup.panel.y + 70, popup.panel.width - 132, 60};
+        popup.hint = {popup.panel.x + 30, popup.panel.y + 136, popup.panel.width - 60, 28};
+        popup.text = address_->text;
+        popup.cursor = address_->cursor;
+        if (!address_->error.empty()) {
+            popup.message = tr(address_->error);
+            popup.tone = PanelView::AddressView::Tone::Error;
+        } else if (valid_dictation_server(address_->text) && !local_dictation_server(address_->text)) {
+            popup.message = tr("dictation.server.outside-network");
+            popup.tone = PanelView::AddressView::Tone::Warning;
+        } else {
+            popup.message = tr("dictation.server.address-hint");
+        }
+        popup.title = tr("dictation.server.title");
+        v.address = std::move(popup);
+    }
+}
+PanelView App::desktop_dialog() const {
+    PanelView result;
+    if (desktop_page() != DesktopPage::Address && desktop_page() != DesktopPage::Confirm) {
+        return result;
+    }
+    append_dialog_text(result);
+    append_confirmation_controls(result.controls);
+    if (result.address) {
+        for (const auto& server : settings_.dictation_recent_servers) {
+            Control c{"recent-" + std::to_string(result.controls.size()), server, {}};
+            c.action = {ControlKind::AddressRecent, 0, server};
+            result.controls.push_back(std::move(c));
+        }
+    }
+    return result;
 }
 void App::desktop_settings_action(const ControlAction& command) {
     if (!desktop_settings_) {
@@ -3581,36 +3612,6 @@ void App::desktop_settings_action(const ControlAction& command) {
         status_ = tr(error);
     }
     dirty = true;
-}
-bool App::desktop_modal_pointer(DesktopPointer event, double x, double y, double delta) {
-    constexpr unsigned cursor = 0xfff00000;
-    if (!desktop_modal() || !languages_ || confirm_ != Confirm::None) {
-        return false;
-    }
-    if (event == DesktopPointer::Cancel) {
-        if (languages_->drag && languages_->drag->pointer == cursor) {
-            languages_->drag.reset();
-        }
-    } else if (event == DesktopPointer::Down) {
-        languages_press(cursor, x, y);
-    } else if (event == DesktopPointer::Move) {
-        return languages_move(cursor, x, y);
-    } else if (event == DesktopPointer::Up) {
-        return languages_release(cursor);
-    } else if (event == DesktopPointer::Scroll) {
-        auto* list = languages_list_under(x, y);
-        if (!list) {
-            return false;
-        }
-        using Which = LanguagesPopup::Which;
-        const auto which = list == &languages_->layouts     ? Which::Layouts
-                           : list == &languages_->languages ? Which::Languages
-                                                            : Which::Additional;
-        list->scroll = list->target = std::clamp(list->target + delta * 52., 0., languages_limit(which));
-        dirty = true;
-        return true;
-    }
-    return false;
 }
 void App::begin_settings_draft() {
     settings_edited_ = false;
@@ -6846,6 +6847,9 @@ ControlAction App::confirmation_action(ControlKind kind) const {
 }
 
 void App::action(const ControlAction& command) {
+    if (desktop_settings_) {
+        ++desktop_revision_;
+    }
     if (command.kind == ControlKind::DeviceSync) {
         if (device_sync_ && (settings_open_ || desktop_settings_)) {
             device_sync_->command(command.value);
