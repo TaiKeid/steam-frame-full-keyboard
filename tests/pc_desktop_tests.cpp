@@ -381,6 +381,19 @@ void receiver() {
         check(field("hover-fade"), "VR edits missing from desktop");
         mouse(827, 280, SDL_MOUSEBUTTONUP);
         check(field("hover-fade"), "desktop release reversed a concurrent VR edit");
+        const auto hover = std::find_if(view.controls.begin(), view.controls.end(),
+                                        [](const auto& c) { return c.id == "hover-fade"; });
+        check(hover != view.controls.end(), "missing hover fade checkbox");
+        const double x = hover->bounds.x + hover->bounds.width / 2;
+        const double y = hover->bounds.y + hover->bounds.height / 2;
+        for (bool initial : {true, false}) {
+            check(field("hover-fade") == initial, "wrong starting state");
+            app.down(2, x, y, initial ? 2.58 : 2.59);
+            click(827, 280);
+            check(field("hover-fade") != initial, "desktop toggle did not reach VR");
+            app.up(2, x, y);
+            check(field("hover-fade") != initial, "VR release reversed a concurrent desktop edit");
+        }
         editor.tick();
         click(875, 612);
         check(!editor.tick() && !app.view().settings && app.use_drag_to_move(),

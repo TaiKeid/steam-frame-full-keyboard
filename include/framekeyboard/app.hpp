@@ -1661,12 +1661,14 @@ class App {
         // Bar: a part of the shortcut bar or its menu (bar_hit names them).
         enum class Kind { None, Key, Control, Status, Bar } kind{Kind::None};
         std::string id;
+        std::optional<bool> checked{};
         bool operator==(const HoverTarget&) const = default;
     };
     std::map<unsigned, HoverTarget> hovered_;
     struct PressedControl {
         std::string id;
         ControlAction action;
+        std::optional<bool> checked{};
     };
     std::map<unsigned, PressedControl> pressed_controls_;
     std::string status_;

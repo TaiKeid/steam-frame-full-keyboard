@@ -37,7 +37,7 @@ class SettingsWriter {
     struct Receipt {
         fs::path path;
         std::string token;
-        void publish() const;
+        void publish(const std::string& profile_hash = {}) const;
     };
     void enqueue(Settings settings, Receipt receipt = {});
     // Startup/Reload reconcile saved settings without writing JSON or changing profiles.

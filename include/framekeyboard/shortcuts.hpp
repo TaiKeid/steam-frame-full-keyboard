@@ -197,7 +197,9 @@ class ShortcutStore {
     // reason when nothing was written: an invalid model, a file that could
     // not be moved aside, or a failed write; or `unsynced` when the file
     // was written in place but its folder's sync failed (R336).
-    std::optional<std::string> save(const ShortcutModel& model);
+    // An import can request a fingerprint of the saved profiles before
+    // assignment and selection state is added. It stays on this device.
+    std::optional<std::string> save(const ShortcutModel& model, std::string* profile_hash = nullptr);
     static constexpr std::string_view unsynced = "the file could not be synced to disk";
     // Whether the last save was refused because the file would pass 512 KB (R410).
     bool refused_too_large() const { return too_large_; }

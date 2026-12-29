@@ -112,13 +112,14 @@ void profiles() {
               merge_profiles(a, shared).apps.empty(),
           "app assignments must belong to this host");
 }
-void recover_native_save(const fs::path& worker, bool keep_local) {
+void recover_native_save(const fs::path& worker, const std::string& scenario) {
+    const bool keep_local = scenario == "retained";
     Temp temp;
     Options options;
     options.mode = Mode::Vr;
     options.steamvr_desktop = true;
     options.input = InputBackend::DesktopPortal;
-    options.config_dir = fs::path(temp.name) / (keep_local ? "retained" : "normalized");
+    options.config_dir = fs::path(temp.name) / scenario;
     options.models_dir = options.config_dir / "models";
     Settings defaults;
     defaults.hide_numpad = keep_local;
@@ -126,9 +127,17 @@ void recover_native_save(const fs::path& worker, bool keep_local) {
     save_settings(options.config_dir, defaults);
     ShortcutModel model;
     model.profiles.push_back({"old", "Old", {}});
-    if (keep_local) {
+    if (scenario == "private") {
+        // A legacy mixed bar keeps its own Run when the incoming bar is upgraded.
+        model.profiles[0].id = "p1";
+        ShortcutAction keys;
+        keys.chords.push_back({{}, "KeyA"});
+        model.profiles[0].buttons.push_back({"Key", keys});
+    }
+    if (keep_local || scenario == "private") {
         ShortcutAction run;
         run.kind = ShortcutAction::Kind::Run;
+        run.script = "private-test.sh";
         ShortcutButton button{"Private", run};
         button.run_id = std::string(32, 'b');
         model.profiles[0].buttons.push_back(button);
@@ -136,13 +145,24 @@ void recover_native_save(const fs::path& worker, bool keep_local) {
     check(write_private_file(shortcuts_path(options.config_dir), serialize_shortcuts(model)),
           "seed previous shortcuts");
     NullSink sink;
-    App app(options, sink);
+    App app(options, sink, [&](const Settings& settings) {
+        if (settings.hide_numpad &&
+            (scenario == "reverted" || scenario == "edited" || scenario == "private")) {
+            throw std::runtime_error("simulated preferences write failure");
+        }
+        save_settings(options.config_dir, settings);
+    });
     app.flush_settings();
     SettingsSync worker_link(worker, options.config_dir, options.models_dir, true, app.localization());
     worker_link.headset(std::string(64, 'b'));
     const auto end = monotonic_seconds() + 8;
     while (!fs::exists(options.config_dir / "recovered")) {
-        check(monotonic_seconds() < end, "saved defaults blocked the next first copy");
+        check(monotonic_seconds() < end, "native sync recovery timed out");
+        if (scenario == "private" && fs::exists(options.config_dir / "reload")) {
+            app.reload();
+            app.flush_settings();
+            fs::remove(options.config_dir / "reload");
+        }
         worker_link.poll(app, monotonic_seconds());
         std::this_thread::sleep_for(20ms);
     }
@@ -565,8 +585,12 @@ int main(int argc, char** argv) {
     try {
         check(argc == 2, "missing helper");
         profiles();
-        recover_native_save(argv[1], false);
-        recover_native_save(argv[1], true);
+        recover_native_save(argv[1], "normalized");
+        recover_native_save(argv[1], "retained");
+        recover_native_save(argv[1], "repeated");
+        recover_native_save(argv[1], "reverted");
+        recover_native_save(argv[1], "edited");
+        recover_native_save(argv[1], "private");
         session(argv[1], true);
         session(argv[1], false);
         std::cout << "Device sync loopback tests passed.\n";

@@ -8,6 +8,7 @@
 #include <fstream>
 #include <glib.h>
 #include <json-c/json.h>
+#include <map>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -683,9 +684,55 @@ std::vector<std::string> read_markers(json_object* obj, const char* key, std::si
     }
     return tags;
 }
+
+// Build the same comparison document as receipt_fingerprint in the worker.
+// Sort object keys, never the shared key sequence or a macro's steps. Local
+// Run buttons have their own order, independent of where they sit among keys.
+Json receipt_value(json_object* value, std::string_view field = {}) {
+    if (json_object_is_type(value, json_type_object)) {
+        std::map<std::string_view, json_object*> fields;
+        json_object_object_foreach(value, key, child) {
+            const std::string_view name(key);
+            if (name != "script" && name != "command") {
+                fields.emplace(name, child);
+            }
+        }
+        Json result(json_object_new_object(), json_object_put);
+        for (const auto& [name, item] : fields) {
+            json_object_object_add(result.get(), name.data(), receipt_value(item, name).release());
+        }
+        return result;
+    }
+    if (!json_object_is_type(value, json_type_array)) {
+        return Json(json_object_get(value), json_object_put);
+    }
+    std::vector<json_object*> rows;
+    for (std::size_t i = 0; i < json_object_array_length(value); ++i) {
+        rows.push_back(json_object_array_get_idx(value, i));
+    }
+    if (field == "buttons") {
+        std::stable_partition(rows.begin(), rows.end(), [](auto* button) {
+            auto* action = json_object_object_get(button, "action");
+            return std::string_view(json_object_get_string(json_object_object_get(action, "kind"))) !=
+                   "run";
+        });
+    } else if (field == "remote_buttons" || field == "remote_runs") {
+        const auto owner = [field](auto* item) {
+            return std::string_view(json_object_get_string(
+                field == "remote_buttons" ? json_object_object_get(item, "owner") : item));
+        };
+        std::stable_sort(rows.begin(), rows.end(),
+                         [&](auto* a, auto* b) { return owner(a) < owner(b); });
+    }
+    Json result(json_object_new_array(), json_object_put);
+    for (auto* item : rows) {
+        json_object_array_add(result.get(), receipt_value(item).release());
+    }
+    return result;
+}
 } // namespace
 
-std::string serialize_shortcuts(const ShortcutModel& model) {
+static std::string serialize_shortcuts(const ShortcutModel& model, std::string* profile_hash) {
     Json document(json_object_new_object(), json_object_put);
     json_object_object_add(document.get(), "schema_version", json_object_new_int(1));
     auto* profiles = json_object_new_array();
@@ -727,6 +774,16 @@ std::string serialize_shortcuts(const ShortcutModel& model) {
     }
     json_object_object_add(document.get(), "profiles", profiles);
     add_markers(document.get(), "removed_runs", model.removed_runs);
+    if (profile_hash) {
+        // Exclude local app ties and picker history. Only an import that
+        // requests a receipt pays for this projection on the save worker.
+        const auto receipt = receipt_value(document.get());
+        const auto* text = json_object_to_json_string_ext(
+            receipt.get(), JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE);
+        std::unique_ptr<gchar, decltype(&g_free)> hash(
+            g_compute_checksum_for_string(G_CHECKSUM_SHA256, text, -1), &g_free);
+        *profile_hash = hash.get();
+    }
     auto* apps = json_object_new_array();
     for (const auto& tie : model.apps) {
         auto* object = json_object_new_object();
@@ -750,6 +807,10 @@ std::string serialize_shortcuts(const ShortcutModel& model) {
     return std::string(json_object_to_json_string_ext(
                document.get(), JSON_C_TO_STRING_PRETTY | JSON_C_TO_STRING_NOSLASHESCAPE)) +
            '\n';
+}
+
+std::string serialize_shortcuts(const ShortcutModel& model) {
+    return serialize_shortcuts(model, nullptr);
 }
 
 ShortcutModel parse_shortcuts(const std::string& json) {
@@ -987,12 +1048,12 @@ ShortcutsLoad ShortcutStore::load() {
 bool shortcuts_fit(const ShortcutModel& model) {
     return serialize_shortcuts(model).size() <= limits::file_bytes;
 }
-std::optional<std::string> ShortcutStore::save(const ShortcutModel& model) {
+std::optional<std::string> ShortcutStore::save(const ShortcutModel& model, std::string* profile_hash) {
     too_large_ = false;
     if (auto problem = validate_shortcuts(model)) {
         return problem;
     }
-    const auto text = serialize_shortcuts(model);
+    const auto text = serialize_shortcuts(model, profile_hash);
     // The next load would refuse it: the file on disk stays as it is (R399).
     too_large_ = text.size() > limits::file_bytes;
     if (too_large_) {

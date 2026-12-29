@@ -176,6 +176,22 @@ def profiles(obj, run_tag=None, device=None):
     return doc
 
 
+def receipt_fingerprint(bars):
+    # Match receipt_value in the native writer. Shared keys and references
+    # use the portable ordering. The local owner is implicit, so append
+    # only its Run IDs and labels, in their own relative order.
+    document = profiles(bars)
+    del document["apps"]
+    for profile, saved in zip(document["profiles"], bars["profiles"]):
+        for button in saved["buttons"]:
+            if button["action"]["kind"] == "run":
+                entry = {"label": button["label"], "action": {"kind": "run"}}
+                if button.get("run_id"):
+                    entry["run_id"] = button["run_id"]
+                profile["buttons"].append(entry)
+    return digest(encode(document))
+
+
 def profile_metadata(doc):
     return ({p["id"]: p["legacy_id"] for p in doc["profiles"] if p.get("legacy_id")},
             {p["id"]: p["remote_runs"] for p in doc["profiles"] if p.get("remote_runs")},
@@ -222,12 +238,13 @@ class Replica:
         data = [preferences(config), profiles(shortcuts, self.run_tag, self.device)]
         if marks != self.stamps():
             raise ValueError
-        self.cache = marks, data
+        # Heartbeats reuse the fingerprint until a source file changes.
+        self.cache = marks, data, digest(encode(data))
         return data
 
     def version(self, imported=None):
-        data = self.local()
-        fingerprint = digest(encode(data))
+        self.local()
+        fingerprint = self.cache[2]
         # A crash or a rejected two-file write can leave just one new file.
         # Keep advertising the last complete revision so the source retries.
         if imported is None and self.recovering():
@@ -272,13 +289,19 @@ class Replica:
         self.checkpoint({**self.meta, "pending": pending})
         return True
 
-    def saved_by_app(self, pending, name):
+    def saved_by_app(self, pending, name, *, check_profiles=False):
         token = pending.get("receipts", {}).get(name)
         if not token:
             return False
         try:
             with (self.root / "incoming" / (name + ".saved")).open("rb") as f:
-                return f.read(33) == token.encode()
+                saved, _, fingerprint = f.read(98).partition(b" ")
+            if saved != token.encode():
+                return False
+            if not check_profiles:
+                return True
+            bars = read(self.files[1], None)
+            return bars is not None and receipt_fingerprint(bars).encode() == fingerprint
         except OSError:
             return False
 
@@ -325,7 +348,8 @@ class Replica:
         # Match the approved link, direction and the two portable documents.
         same_setup = (setup_link is not None and pending.get("setup_link") == setup_link and
                       revision[1] == pending["revision"][1] and
-                      pending["incoming"] == [digest(encode(x)) for x in data])
+                      (pending["incoming"] == [digest(encode(x)) for x in data] or
+                       self.completed_copy(setup_link, revision[1], data) is not None))
         for index, current in enumerate(self.local()):
             fingerprint = digest(encode(current))
             offered = pending["incoming"][index]
@@ -333,6 +357,11 @@ class Replica:
             if fingerprint == offered or (fingerprint == pending["before"][index] and not preserved):
                 # Unwritten or partially imported. Complete it from the peer,
                 # never promote the untouched sibling to a new local revision.
+                continue
+            if (index == 1 and not preserved and
+                    self.saved_by_app(pending, "shortcuts", check_profiles=True)):
+                # This is the interrupted offer in its native representation,
+                # not a subsequent edit. Use the sender's latest document.
                 continue
             if same_setup or revision == pending["revision"] or self.cache[0][index] > revision[0]:
                 # A separate edit landed while the receipt was missing. Keep
@@ -409,10 +438,12 @@ class Replica:
             receipts["config"] = secrets.token_hex(16)
         bars = profiles(data[1])
         returned = []
+        migrated = False
         for profile in bars["profiles"]:
             # Stage the ordinary upgraded model. The metadata difference
             # triggers the same return trip as a receiver-generated GUID.
             if "migration_id" in profile:
+                migrated = True
                 profile["legacy_id"] = profile["id"]
                 profile["id"] = profile.pop("migration_id")
                 profile.setdefault("created_on", "frame")
@@ -446,9 +477,9 @@ class Replica:
                     row["removed"] = True
                     returned.append(p["id"])
                 local.append(row)
-        # Keeping local Run actions and confirmed removals can make a
-        # successful merge identical to the previous portable profile set.
-        if data[1] != local_bars and (local or returned or local_bars.get("removed_runs")):
+        # A repeated pN migration, retained Run action or confirmed removal
+        # can produce the existing bar even when the wire document differs.
+        if data[1] != local_bars and (migrated or local or returned or local_bars.get("removed_runs")):
             receipts["shortcuts"] = secrets.token_hex(16)
         write(folder / "shortcuts.json", bars)
         write(folder / "request.json", {"id": serial, "marks": marks, "setup_device": setup_device,
@@ -950,6 +981,9 @@ class Service:
         if self.r.role == "frame" and (not self.host or stream_host() != self.host):
             raise ConnectionError
 
+    def import_context(self, initial):
+        return self.active, self.generation, initial, self.reload_id, self.r.stamps()
+
     async def import_data(self, packet, original, initial="auto"):
         self.check_route()
         incoming = version(packet["version"])
@@ -957,8 +991,8 @@ class Service:
             raise ValueError
         # A missing profile will not validate on the next heartbeat. Key
         # the refusal by content (first-copy timestamps change on retry).
-        signature = (self.active, self.generation, initial, self.reload_id, self.r.stamps(),
-                     digest(encode(packet["data"])), packet.get("setup_device") is True)
+        signature = (self.import_context(initial), digest(encode(packet["data"])),
+                     packet.get("setup_device") is True)
         if self.refused_import == signature:
             self.ui.state("invalid")
             return False
@@ -1172,6 +1206,10 @@ class Service:
                     if initial not in ("ask", "pc", "frame"):
                         raise ValueError
                     await send(writer, confirmed=initial)
+        # Offer numbers are private to this session. A refusal refers to
+        # one sender snapshot and the receiver state that rejected it.
+        offer, offered_marks, refused = 0, None, None
+        self.refused_import = None
         while True:
             self.check_route()
             # A local configuration error must not take the authenticated
@@ -1180,6 +1218,13 @@ class Service:
                 if self.r.recovering() and initial in ("auto", self.r.role):
                     self.r.recover_source(self.links.saved, initial == self.r.role)
                 here = self.r.summary()
+                if offered_marks != self.r.cache[0]:
+                    offered_marks = self.r.cache[0]
+                    offer += 1
+                here["offer"] = offer
+                if (refused is not None and self.refused_import and
+                        self.refused_import[0] == self.import_context(initial)):
+                    here["refused"] = refused
                 if self.r.recovering():
                     here["recovering"] = True
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -1195,15 +1240,29 @@ class Service:
             local = here["version"]
             source = initial
             if initial == "auto":
+                # During recovery the advertised revision is frozen at the
+                # last complete copy. Equality alone cannot confirm a link.
+                if local == remote and (here.get("recovering") or there.get("recovering")):
+                    self.ui.state("invalid" if here.get("recovering") else "peer_busy")
+                    await asyncio.sleep(2)
+                    continue
                 # A subsequent heartbeat proves the peer retired setup.
                 self.r.retire_copy(self.active)
             if source == "auto" and local != remote:
                 source = self.r.role if local > remote else ("pc" if self.r.role == "frame" else "frame")
             success = True
-            if source != "auto" and (here if source == self.r.role else there).get("recovering"):
-                self.ui.state("invalid" if source == self.r.role else "peer_busy")
-                await asyncio.sleep(2)
-                continue
+            if source != "auto":
+                sender, receiver = (here, there) if source == self.r.role else (there, here)
+                if sender.get("recovering"):
+                    self.ui.state("invalid" if source == self.r.role else "peer_busy")
+                    await asyncio.sleep(2)
+                    continue
+                # Both peers decide from the same two summaries. With an
+                # older peer one field is missing and normal transfer runs.
+                if "offer" in sender and sender["offer"] == receiver.get("refused"):
+                    self.ui.state("peer_busy" if source == self.r.role else "invalid")
+                    await asyncio.sleep(2)
+                    continue
             if source == self.r.role:
                 # A deliberate first copy supersedes either prior clock.
                 revision = local if initial == "auto" else [max(local[0], remote[0], time.time_ns()) + 1, source]
@@ -1221,12 +1280,16 @@ class Service:
                     self.r.version(accepted)
             elif source != "auto":
                 packet = await receive(reader)
+                # A previous receipt identifies a reverted offer, but an
+                # intervening attempt may have written only one document.
+                # Reconcile it before acknowledging or switching to auto.
                 done = (self.r.completed_copy(self.active, source, packet["data"])
-                        if initial != "auto" else None)
+                        if initial != "auto" and not self.r.recovering() else None)
                 if done:
                     await send(writer, saved=True, applied=done)
                 else:
                     success = await self.import_data(packet, local, initial)
+                    refused = there.get("offer") if self.refused_import else None
                     await send(writer, saved=success)
             self.check_route()
             if success:

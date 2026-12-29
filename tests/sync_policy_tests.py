@@ -390,6 +390,72 @@ class TestPolicy(unittest.TestCase):
             changed = [config, bars]
             self.assertEqual(r.retry_data(changed, revision, "first"), changed)
 
+    def test_reverted_setup_repairs_a_partial_retry_before_acknowledging(self):
+        async def exercise(failed, edit):
+            root = self.replica.config.parent / f"reverted-{failed}-{edit}"
+            pc = sync.Replica(root, root / "models", "pc")
+            config, bars = pc.local()
+            first = [{**config, "vibration": True},
+                     {**bars, "profiles": [{"id": "first", "name": "A", "buttons": []}]}]
+            other = [{**config, "vibration": False},
+                     {**bars, "profiles": [{"id": "second", "name": "B", "buttons": []}]}]
+            for path, doc in zip(pc.files, first):
+                sync.write(path, doc)
+            version = pc.version()[0] + 1
+            pc.finish_import([version, "frame"], first, ["clean", *pc.stamps()],
+                             setup_link="pair", setup_device=True)
+            pc.begin_import([version + 1, "frame"], other, "pair", "pair")
+            sync.write(pc.files[1 - failed], other[1 - failed])
+            if edit:
+                edited = [{**first[0], "hide_numpad": True},
+                          {**bars, "profiles": [{"id": "mine", "name": "Mine", "buttons": []}]}]
+                sync.write(pc.files[failed], edited[failed])
+            pc = sync.Replica(root, pc.models, "pc")
+            expected = list(first)
+            if edit:
+                expected[failed] = pc.local()[failed]
+            svc = sync.Service(pc, Events())
+            svc.active = svc.headset = "pair"
+            svc.links.saved = {"pair": {"name": "Test", "initial": "frame"}}
+
+            async def save(options, timeout):
+                if isinstance(options, set):
+                    return "accept 1"
+                folder = pc.root / "incoming"
+                self.assertFalse(sync.read(folder / "request.json", {})["setup_device"])
+                for path in pc.files:
+                    sync.write(path, sync.read(folder / path.name, None))
+                return "saved 1 clean " + " ".join(map(str, pc.stamps()))
+
+            svc.ui.wait = save
+            inbox = asyncio.Queue()
+            inbox.put_nowait({"version": [version + 2, "frame"]})
+            inbox.put_nowait({"version": [version + 3, "frame"], "data": first})
+            outbox = asyncio.Queue()
+
+            async def send(queue, **packet):
+                await queue.put(packet)
+
+            with patch.object(sync, "send", send):
+                task = asyncio.create_task(svc.exchange(inbox, outbox, "frame"))
+                try:
+                    await asyncio.wait_for(outbox.get(), 1)
+                    self.assertTrue((await asyncio.wait_for(outbox.get(), 1))["saved"])
+                    self.assertFalse(pc.recovering())
+                    self.assertEqual(pc.local(), expected)
+                    self.assertEqual(svc.links.saved["pair"]["initial"], "auto")
+                    self.assertTrue(svc.links.saved["pair"]["setup_download"])
+                    last = pc.version()
+                    sync.write(pc.files[0], {**expected[0], "curved_keyboard": True})
+                    self.assertGreater(pc.version(), last)
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+        for failed in (0, 1):
+            for edit in (False, True):
+                asyncio.run(exercise(failed, edit))
+
     def test_lost_network_ack_does_not_repeat_setup_or_advance_source(self):
         root = self.replica.config.parent
         pc = self.replica
@@ -531,6 +597,85 @@ class TestPolicy(unittest.TestCase):
                                 setup_link=name, setup_device=on_device)
             links.finish_setup(name, source)
             self.assertEqual(links.saved[name].get("setup_download", False), on_device)
+
+    def test_unchanged_invalid_offers_stay_out_of_heartbeats(self):
+        async def exercise(initial, legacy=False):
+            root = self.replica.config.parent / f"offers-{initial}-{legacy}"
+            pc = sync.Replica(root / "pc", root / "models", "pc")
+            frame = sync.Replica(root / "frame", root / "models", "frame")
+            receiver, sender = sync.Service(pc, Events()), sync.Service(frame, Events())
+            for svc in (sender, receiver):
+                svc.headset = svc.host = svc.active = "pair"
+                svc.links.saved = {"pair": {"name": "Test", "initial": initial}}
+            cfg = frame.local()[0]
+            sync.write(frame.files[0], {**cfg, "active": {**cfg["active"], "theme": "missing"}})
+            to_pc, to_frame, waiting = asyncio.Queue(), asyncio.Queue(), asyncio.Queue()
+            offers = []
+            reply = "invalid"
+
+            async def transfer(queue, **packet):
+                if "data" in packet:
+                    offers.append(packet)
+                if legacy and queue is to_pc:
+                    packet.pop("offer", None)
+                await queue.put(packet)
+
+            async def answer(options, timeout):
+                action = "accept" if isinstance(options, set) else reply
+                return f"{action} {receiver.serial}"
+
+            async def pause(delay):
+                self.assertEqual(delay, 2)
+                wake = asyncio.get_running_loop().create_future()
+                waiting.put_nowait(wake)
+                await wake
+
+            gates = []
+
+            async def heartbeat(count):
+                for gate in gates:
+                    gate.set_result(None)
+                gates.clear()
+                for _ in range(2):
+                    gates.append(await asyncio.wait_for(waiting.get(), 1))
+                self.assertEqual(len(offers), count)
+
+            receiver.ui.wait = answer
+            with (patch.object(sync, "stream_host", return_value="pair"),
+                  patch.object(sync, "send", transfer), patch.object(asyncio, "sleep", pause)):
+                tasks = [asyncio.create_task(sender.exchange(to_frame, to_pc, initial)),
+                         asyncio.create_task(receiver.exchange(to_pc, to_frame, initial))]
+                try:
+                    await heartbeat(1)
+                    if legacy:
+                        await heartbeat(2)
+                        self.assertEqual(receiver.serial, 1)
+                        return
+                    for _ in range(5):
+                        await heartbeat(1)
+                    self.assertEqual(receiver.serial, 1)
+                    receiver.command("profiles-reloaded")
+                    await heartbeat(2)
+                    await heartbeat(2)
+                    sync.write(pc.files[0], {**pc.local()[0], "keep_open": True})
+                    await heartbeat(3)
+                    await heartbeat(3)
+                    # Busy and transient write errors must still retry.
+                    reply = "busy"
+                    sync.write(frame.files[0], {**frame.local()[0], "vibration": False})
+                    await heartbeat(4)
+                    reply = "write-failed"
+                    await heartbeat(5)
+                    await heartbeat(6)
+                    self.assertEqual(receiver.serial, 6)
+                finally:
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+
+        asyncio.run(exercise("auto"))
+        asyncio.run(exercise("frame"))
+        asyncio.run(exercise("auto", legacy=True))
 
     def test_invalid_import_waits_for_changed_profiles(self):
         svc = self.service

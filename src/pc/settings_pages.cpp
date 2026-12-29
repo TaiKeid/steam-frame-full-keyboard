@@ -437,7 +437,7 @@ void SettingsWindow::dialog(cairo_t* cr) {
                 }
                 const auto& opt = ask.rows[i];
                 Rect r{240, y + 130 + double(i) * 56 - dialog_rows_.offset, 466, 51};
-                bool hot = hit(r, id, c->action, c->enabled);
+                bool hot = hit(r, id, c->action, c->enabled, c->selected);
                 fill(cr, r, hot ? hover : box, 7);
                 label(cr, opt.title, {254, r.y + 3, 381, 25}, 14);
                 label(cr, opt.note, {254, r.y + 27, 381, 20}, 12, dim);

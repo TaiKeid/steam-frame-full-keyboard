@@ -23,11 +23,11 @@ SettingsWriter::~SettingsWriter() {
     changed_.notify_all();
     worker_.join(); // The worker drains the final snapshot before stopping.
 }
-void SettingsWriter::Receipt::publish() const {
+void SettingsWriter::Receipt::publish(const std::string& profile_hash) const {
     if (!token.empty()) {
         // The regular saved reply still works if this recovery hint fails.
         // A missing marker leaves an ambiguous import pending after a crash.
-        write_private_file(path, token, false, true);
+        write_private_file(path, profile_hash.empty() ? token : token + " " + profile_hash, false, true);
     }
 }
 void SettingsWriter::enqueue(Settings settings, Receipt receipt) {
@@ -123,9 +123,11 @@ void SettingsWriter::run() {
             lock.unlock();
             std::optional<std::string> problem;
             try {
-                problem = shortcuts_store_.save(request.model);
+                std::string profile_hash;
+                problem = shortcuts_store_.save(request.model,
+                                                request.receipt.token.empty() ? nullptr : &profile_hash);
                 if (!problem) {
-                    request.receipt.publish();
+                    request.receipt.publish(profile_hash);
                 }
             } catch (const std::exception& error) {
                 problem = error.what();

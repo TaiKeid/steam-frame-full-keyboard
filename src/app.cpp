@@ -1937,6 +1937,9 @@ bool App::move(unsigned pointer, double x, double y) {
         }
         if (it->hit(x, y)) {
             target = {HoverTarget::Kind::Control, it->id};
+            if (it->style == ControlStyle::Checkbox) {
+                target.checked = it->selected;
+            }
             break;
         }
     }
@@ -2146,7 +2149,7 @@ bool App::down(unsigned pointer, double x, double y, double now) {
             std::find_if(v.controls.rbegin(), v.controls.rend(),
                          [&](const Control& item) { return item.id == hovered_[pointer].id; });
         if (control != v.controls.rend()) {
-            pressed_controls_[pointer] = {control->id, control->action};
+            pressed_controls_[pointer] = {control->id, control->action, hovered_[pointer].checked};
             if (editor_screen()) {
                 editor_press(pointer, control->id, x, y); // a row or button may be dragged
             }
@@ -2720,7 +2723,9 @@ bool App::up(unsigned pointer, double x, double y) {
     if (it != pressed_controls_.end()) {
         const auto pressed = it->second;
         pressed_controls_.erase(it);
-        if (hovered_[pointer] == HoverTarget{HoverTarget::Kind::Control, pressed.id}) {
+        // A desktop click or the other hand can already have toggled
+        // this checkbox. Releasing the trigger must not toggle it back.
+        if (hovered_[pointer] == HoverTarget{HoverTarget::Kind::Control, pressed.id, pressed.checked}) {
             try {
                 action(pressed.action);
             } catch (const std::exception& error) {
