@@ -459,6 +459,7 @@
         "pc.companion": "Companion mode",
         "pc.companion-help": "With sync on, this PC types for a paired Steam Frame during flatscreen Steam Remote Play. The app stays open when SteamVR exits. Close to the tray and right-click the tray icon to quit.",
         "pc.show": "Show Full Keyboard",
+        "pc.wait-play": "Waiting for Steam Remote Play or SteamVR.",
         "pc.start": "Start SteamVR to connect.",
         "pc.starting": "Waiting for SteamVR to start…",
         "pc.allow": "Allow keyboard access in the desktop dialog.",

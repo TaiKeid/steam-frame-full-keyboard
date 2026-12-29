@@ -1,4 +1,5 @@
 #pragma once
+#include "companion.hpp"
 #include "localization.hpp"
 #include "placement_store.hpp"
 #include "settings_ui.hpp"
@@ -37,6 +38,9 @@ class SettingsSync {
     void poll(App& app, double now);
     bool enabled() const { return enabled_; }
     void headset(std::string id);
+    void companion_mode(bool on);
+    void play_client(unsigned pid);
+    CompanionLink& companion() { return play_; }
     bool streaming() const { return streaming_; }
     bool away() const { return streaming_ && away_; }
     void desktop_page(bool selected);
@@ -71,5 +75,8 @@ class SettingsSync {
     std::optional<PanelSnapshot> incoming_panel_;
     std::map<std::string, std::string> peers_, candidates_;
     std::string setup_link_;
+    bool companion_mode_{};
+    unsigned play_pid_{};
+    CompanionLink play_{[this](const auto& message) { send(message); }};
 };
 } // namespace framekeyboard

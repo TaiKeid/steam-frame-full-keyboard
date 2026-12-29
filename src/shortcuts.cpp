@@ -1098,7 +1098,7 @@ std::optional<std::string> ShortcutStore::save(const ShortcutModel& model, std::
 bool ShortcutProfileChoice::visible(const ShortcutProfile* profile) const {
     return profile && (!hide_empty_ || std::any_of(profile->buttons.begin(), profile->buttons.end(),
                                                    [](const ShortcutButton& b) {
-                                                       return !shortcut_action_empty(b.action);
+                                                       return b.remote || !shortcut_action_empty(b.action);
                                                    }));
 }
 void ShortcutProfileChoice::rebuild_rows(const ShortcutModel& model) {

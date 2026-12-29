@@ -262,6 +262,7 @@ class App {
     void show_desktop_settings();
     void start_device_sync();
     SettingsSync* panel_sync() { return device_sync_.get(); }
+    void companion_bar(CompanionClient* client);
     bool sync_enabled() const { return device_sync_ && device_sync_->enabled(); }
     void sync_headset(std::string id) {
         if (device_sync_) {
@@ -2242,6 +2243,20 @@ class App {
     // App owns the bars, which one shows and the runner; the panel only
     // draws the view App builds, and only the runner sends a button's keys.
     ShortcutModel shortcuts_;
+    friend class CompanionHost;
+    std::uint64_t shortcut_revision_{};
+    struct PlayBar {
+        CompanionClient* client{};
+        std::uint64_t revision{}, local_revision{};
+        ShortcutModel model;
+        ShortcutProfileChoice choice;
+    };
+    std::optional<PlayBar> play_bar_;
+    const ShortcutModel& bar_model() const { return play_bar_ ? play_bar_->model : shortcuts_; }
+    const ShortcutProfileChoice& bar_choice() const {
+        return play_bar_ ? play_bar_->choice : profile_choice_;
+    }
+    void toggle_bar();
     // An invalid shortcuts.json loaded nothing: Settings says why (never
     // quoting its content), and the next save keeps it as shortcuts.json.bad.
     std::string shortcuts_invalid_;

@@ -6,6 +6,7 @@
 #include <fstream>
 #include <json-c/json.h>
 #include <spawn.h>
+#include <sstream>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -228,6 +229,7 @@ SettingsSync::~SettingsSync() {
     stop();
 }
 void SettingsSync::stop() {
+    play_.lost();
     if (socket_ >= 0) {
         close(socket_);
         socket_ = -1;
@@ -278,8 +280,16 @@ void SettingsSync::start() {
     close(pair[1]);
     if (socket_ < 0) {
         close(pair[0]);
-    } else if (enabled_ && !headset_.empty()) {
-        send("route " + std::to_string(route_) + " " + headset_);
+    } else if (enabled_) {
+        if (route_) {
+            send("route " + std::to_string(route_) + " " + (headset_.empty() ? "-" : headset_));
+        }
+        if (pc_ && companion_mode_) {
+            send("companion on");
+        }
+        if (!pc_ && play_pid_) {
+            send("play-pid " + std::to_string(play_pid_));
+        }
     }
 }
 void SettingsSync::send(const std::string& command) {
@@ -289,8 +299,31 @@ void SettingsSync::send(const std::string& command) {
         stop();
     }
 }
+void SettingsSync::companion_mode(bool on) {
+    if (!pc_ || companion_mode_ == on) {
+        return;
+    }
+    companion_mode_ = on;
+    if (!on) {
+        play_.close();
+    }
+    if (enabled_) {
+        send(on ? "companion on" : "companion off");
+    }
+}
+void SettingsSync::play_client(unsigned pid) {
+    if (pc_ || pid == play_pid_) {
+        return;
+    }
+    play_.close();
+    play_pid_ = pid;
+    if (enabled_) {
+        send("play-pid " + std::to_string(pid));
+    }
+}
 void SettingsSync::headset(std::string id) {
     if (headset_ != id) {
+        play_.close();
         headset_ = std::move(id);
         ++route_;
         streaming_ = away_ = sample_requested_ = false;
@@ -546,7 +579,8 @@ void SettingsSync::poll(App& app, double now) {
     if (now < next_ || (!enabled_ && socket_ < 0)) {
         return;
     }
-    next_ = now + (streaming_ ? .04 : .2);
+    play_.tick(now);
+    next_ = play_.connected() ? now : now + (streaming_ ? .04 : .2);
     const auto old = state_;
     bool lists_changed = false;
     if (socket_ < 0 && now >= retry_) {
@@ -564,7 +598,7 @@ void SettingsSync::poll(App& app, double now) {
         writing_.clear();
     }
     for (int i = 0; i < 10 && socket_ >= 0; ++i) {
-        char buf[768];
+        char buf[12 * 1024];
         const auto count = recv(socket_, buf, sizeof(buf), MSG_DONTWAIT | MSG_TRUNC);
         if (count < 0 && (errno == EAGAIN || errno == EINTR)) {
             break;
@@ -576,6 +610,29 @@ void SettingsSync::poll(App& app, double now) {
             break;
         }
         const std::string event(buf, static_cast<std::size_t>(count));
+        if (event.starts_with("play-")) {
+            const auto space = event.find(' ');
+            if (space == event.npos) {
+                continue;
+            }
+            const auto op = event.substr(0, space);
+            if (op == "play-start") {
+                std::istringstream incoming(event.substr(space + 1));
+                std::string session, key;
+                unsigned generation{}, pid{};
+                if (incoming >> generation >> session >> pid >> key && enabled_ &&
+                    generation == route_ && session.size() == 16 && peers_.contains(key) &&
+                    (pc_ ? companion_mode_ && headset_.empty() && !pid
+                         : pid && pid == play_pid_ && !headset_.empty())) {
+                    play_.begin(session, now);
+                } else if (session.size() == 16) {
+                    send("play-send " + session + " stop");
+                }
+            } else {
+                play_.event(op, std::string_view(event).substr(space + 1), now);
+            }
+            continue;
+        }
         if (event.starts_with("transfer ")) {
             const auto prefix = "transfer " + std::to_string(route_) + " ";
             if (enabled_ && !headset_.empty() && event.starts_with(prefix)) {

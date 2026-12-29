@@ -12,15 +12,29 @@ Launch **FullKeyboard** to type into the focused PC application through KDE Plas
 
 The top-level `FullKeyboard` points to the keyboard executable in `bin`. Keep it together with `bin`, `lib`, `share` and the manifest. The background guard runs as a separate process of the same executable.
 
-### Meta keys
+## Flatscreen Steam Remote Play
+
+The experimental companion lets Steam Frame show Full Keyboard while the paired PC delivers text and keyboard shortcuts to its focused window. It uses the same PC Unicode choices as SteamVR Desktop. You can leave SteamVR off.
+
+1. Pair once in **Device sync** and finish the initial settings copy in SteamVR. Keep sync enabled on both devices. On Steam Frame, enable **Streaming support**.
+2. On the PC main window, turn on **Companion mode**. It starts off and saves only on this PC. Press **?** for details.
+3. Start a flatscreen Steam Remote Play stream from that PC. Allow the keyboard-only desktop request when prompted. The status window shows **Steam Remote Play** while connected.
+4. Open Full Keyboard on the stream. Steam Frame continues handling its local windows. Closing the stream releases held keys and disconnects the companion.
+
+The shortcut bar follows the focused PC application. Picks and assignments made on the stream belong to this PC. The bar combines shared keys and macros with Run buttons that are already known to Steam Frame and available on this PC. A press refers to an existing button on the displayed PC profile. Commands and script paths stay on the PC. **Manage** still edits the Steam Frame model and retains its device ownership rules.
+
+The first implementation targets direct IPv4 LAN streams with one identifiable PC. If broadcast discovery gets no reply, the PC checks the Steam Frame hostname. When that name uses a VPN, the paired headset can supply its local streaming address. The PC verifies the same pairing again on the direct connection. The PC checks for an active stream before opening a companion session. Sharing a network alone does not enable PC input. An unavailable companion leaves Steam’s existing stream keyboard path in place. The companion does not take over VR panel placement, run a settings copy or change another computer’s preferences.
+
+## Meta keys
 
 The standard layouts use the same Meta keys on every system. The left key shows the Steam Frame symbol and the right key shows the SteamOS symbol. Both keep their usual key actions.
 
-### PC data
+## PC data
 
 | Data | Location |
 | --- | --- |
 | Settings, app overrides, shortcut profiles and pairing state | `~/.config/framekeyboard-pc/` or `$XDG_CONFIG_HOME/framekeyboard-pc/` when set to an absolute path |
+| Companion mode enabled | `companion-enabled` in the PC configuration folder |
 | Downloaded speech models | `~/.local/share/framekeyboard-pc/models/` |
 | Theme previews | `~/.cache/framekeyboard-pc/theme-previews/` |
 | Local Run scripts | `scripts/` inside this PC’s configuration folder |
@@ -83,7 +97,7 @@ A profile containing only **Run** buttons on Steam Frame can appear empty on the
 
 Turn on **Settings → General → Hide empty profiles** to skip profiles with no usable buttons in this device’s picker and automatic selection. They remain available under **Manage**. Each device keeps its own choice, off by default.
 
-Dictation settings and speech model files stay local. During setup only, choosing **Steam Frame → PC** while Steam Frame uses **On device** selects **This PC** and downloads any missing speech models on the PC. This can use several hundred MB. Later changes and model deletions affect only the device you use. Local recognition runs on that device’s CPU. Speech audio and typing stay off the sync link.
+Dictation settings and speech model files stay local. During setup only, choosing **Steam Frame → PC** while Steam Frame uses **On device** selects **This PC** and downloads any missing speech models on the PC. This can use several hundred MB. Later changes and model deletions affect only the device you use. Local recognition runs on that device’s CPU. Settings sync carries no speech audio or typing. During a companion session, the keyboard sends input to the streaming PC over a separate paired connection.
 
 The PC looks for the Steam Frame over the local network via UDP discovery and the hostnames `steam-frame` and `steam-frame.local`. The Steam Frame worker listens on UDP and TCP port 48732 while enabled. It uses Python 3, OpenSSL and TLS 1.3. Pairing state is private to each settings folder under `.sync`. **Settings → Device sync** shows connection and pairing status. When sync is off the app can still manage saved pairings locally without network access.
 

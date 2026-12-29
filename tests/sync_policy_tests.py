@@ -748,6 +748,168 @@ class TestPolicy(unittest.TestCase):
             with patch("builtins.open", side_effect=lambda *a, **kw: mock_open(read_data=data)()):
                 self.assertEqual(sync.stream_host(), result)
 
+    def test_flatscreen_requires_one_address_and_a_connected_stream_client(self):
+        play = [b"streaming_client", b"--appid", b"202355"]
+        host = b"192.168.1.23"
+        self.assertEqual(sync.play_address(play + [b"--server", host + b":27036"]), host.decode())
+        self.assertEqual(sync.play_address(play + [b"--server=" + host, b"192.168.1.9"]), host.decode())
+        for args in ([], [host], play, play + [host], play + [b"--server", b"127.0.0.1"],
+                     play + [b"--server", b"0.0.0.0"], play + [b"--server", host + b":0"],
+                     play + [b"--server", host, b"--server", host], play + [b"--host", host],
+                     play + [b"--appid", b"1", b"--server", host]):
+            self.assertIsNone(sync.play_address(args))
+        r = self.replica
+        svc = sync.Service(sync.Replica(r.config.parent / "frame", r.models, "frame"), Events())
+        svc.headset = "a" * 64
+        svc.links.saved = {"saved": {}}
+        discovery = sync.Discovery(playing=svc.on_play_host)
+        transport = Mock()
+        discovery.connection_made(transport)
+        addr = (host.decode(), 123)
+        discovery.datagram_received(sync.PLAY_QUERY, addr)
+        discovery.datagram_received(sync.PLAY_LOOKUP, addr)
+        transport.sendto.assert_not_called()
+        with patch.object(sync, "remote_play_host", return_value=host.decode()):
+            svc.command("play-pid 22")
+            discovery.datagram_received(sync.PLAY_QUERY, ("192.168.1.9", 123))
+            transport.sendto.assert_not_called()
+            discovery.datagram_received(sync.PLAY_QUERY, addr)
+            transport.sendto.assert_called_once_with(sync.PLAY_REPLY, addr)
+            alternate = ("100.70.0.5", 123)
+            discovery.datagram_received(sync.PLAY_LOOKUP, alternate)
+            transport.sendto.assert_called_with(sync.PLAY_REPLY, alternate)
+            svc.command("play-pid 0")
+            discovery.datagram_received(sync.PLAY_QUERY, addr)
+            discovery.datagram_received(sync.PLAY_LOOKUP, alternate)
+            self.assertEqual(transport.sendto.call_count, 2)
+
+    def test_play_discovery_retries_hostname_when_broadcast_is_silent(self):
+        async def exercise():
+            pc = self.service
+            loop = asyncio.get_running_loop()
+            alternate = "100.70.0.5"
+            pc.play_hints = {alternate}
+            pc.resolve_after = loop.time() + 5
+            sent = []
+            async def open_udp(factory, **kwargs):
+                protocol = factory()
+                def sendto(payload, dest):
+                    sent.append(payload)
+                    if payload == sync.PLAY_LOOKUP and dest == (alternate, sync.PORT):
+                        protocol.datagram_received(sync.PLAY_REPLY, dest)
+                return Mock(sendto=sendto), protocol
+            with patch.object(loop, "create_datagram_endpoint", open_udp), patch.object(asyncio, "sleep", AsyncMock()):
+                self.assertEqual(await pc.playing_addresses(), {alternate})
+                self.assertEqual(sent, [sync.PLAY_QUERY, sync.PLAY_LOOKUP])
+        asyncio.run(exercise())
+
+    def test_play_route_rechecks_pair_before_activation(self):
+        async def exercise(pin, device, valid_address=True):
+            pc = self.service
+            pc.companion = True
+            pc.links.saved = {"key": {"initial": "auto", "certificate": "test-pin",
+                                      "token": "mock", "device": "test-device"}}
+            pc.playing_addresses = AsyncMock(return_value={"100.71.0.1"})
+            a, b = asyncio.Queue(), asyncio.Queue()
+            direct = "192.168.1.8" if valid_address else "127.0.0.1"
+            a.put_nowait({"device": "test-device", "play_route": direct})
+            b.put_nowait({"device": device, "companion": True})
+            first, second = Mock(), Mock()
+            pc.connect = AsyncMock(side_effect=[(a, first, "test-pin"), (b, second, pin)])
+            pc.companion_exchange = AsyncMock()
+            with patch.object(sync, "send", AsyncMock()) as send:
+                await pc.companion_scan()
+                if valid_address and pin == "test-pin" and device == "test-device":
+                    pc.companion_exchange.assert_awaited_once_with(b, second, "key")
+                    self.assertEqual(pc.last_address, direct)
+                else:
+                    pc.companion_exchange.assert_not_called()
+                self.assertEqual(pc.connect.await_count, 2 if valid_address else 1)
+                if not valid_address or pin != "test-pin":
+                    self.assertEqual(send.await_count, 1)
+            first.close.assert_called_once()
+            self.assertIsNone(pc.active)
+        asyncio.run(exercise("test-pin", "test-device"))
+        asyncio.run(exercise("different", "test-device"))
+        asyncio.run(exercise("test-pin", "different"))
+        asyncio.run(exercise("test-pin", "test-device", False))
+
+    def test_companion_is_session_only_and_separate_from_steamvr(self):
+        async def exercise():
+            pc = self.service
+            root = pc.r.config.parent
+            frame = sync.Service(sync.Replica(root / "headset", root / "models", "frame"), Events())
+            frame.headset = "d" * 64
+            ctx, cert = sync.server_context(frame.r.root)
+            sent, arrived = asyncio.Queue(), asyncio.Queue()
+            pc.ui.forward = arrived.put_nowait
+            frame.ui.forward = sent.put_nowait
+            pc.playing_addresses = AsyncMock(return_value=set())
+            pc.connect = AsyncMock()
+            await pc.companion_scan()
+            pc.playing_addresses.assert_not_called()
+            pc.command("companion on")
+            await pc.companion_scan()
+            pc.playing_addresses.assert_not_called()
+            token = sync.secrets.token_hex(32)
+            commitment = sync.digest(token.encode())
+            key = commitment[:16]
+            pc.links.saved[key] = {"initial": "ask", "device": frame.headset,
+                                   "token": token, "certificate": cert, "name": "Test"}
+            frame.links.saved[key] = {"commitment": commitment, "name": "PC"}
+            await pc.companion_scan()
+            pc.playing_addresses.assert_not_called()
+            pc.links.saved[key]["initial"] = "auto"
+            pc.headset = frame.headset
+            await pc.companion_scan()
+            pc.playing_addresses.assert_not_called()
+            pc.headset = None
+            await pc.companion_scan()
+            pc.playing_addresses.return_value = {"127.0.0.1", "127.0.0.2"}
+            await pc.companion_scan()
+            pc.connect.assert_not_called()
+
+            async def accept(reader, writer):
+                await frame.serve_one(reader, writer, cert)
+            server = await asyncio.start_server(accept, "127.0.0.1", 0, ssl=ctx)
+            pc.playing_addresses.side_effect = lambda: {"127.0.0.1"}
+            pc.connect = sync.Service.connect.__get__(pc)
+            frame.play_pid = 100
+            frame.play_host = "127.0.0.2"
+            with patch.object(sync, "PORT", server.sockets[0].getsockname()[1]), \
+                 patch.object(sync, "remote_play_host", return_value="127.0.0.1"), \
+                 patch.object(sync, "stream_host", return_value=None):
+                async with server:
+                    with self.assertRaises(asyncio.IncompleteReadError):
+                        await pc.companion_scan()
+                    self.assertIsNone(pc.play_session)
+                    frame.play_host = "127.0.0.1"
+                    pc.job = asyncio.create_task(pc.companion_scan())
+                    start_pc = (await arrived.get()).decode().split()
+                    start_frame = (await sent.get()).decode().split()
+                    self.assertEqual(start_pc[0], "play-start")
+                    self.assertEqual(start_frame[3], "100")
+                    frame.command("play-send retired stale")
+                    frame.command("play-send " + start_frame[2] + " sample")
+                    while True:
+                        packet = await arrived.get()
+                        if packet.startswith(b"play-data"):
+                            self.assertEqual(packet.decode(), "play-data " + start_pc[2] + " sample")
+                            break
+                    pc.command("play-send " + start_pc[2] + " reply")
+                    while True:
+                        packet = await sent.get()
+                        if packet.startswith(b"play-data"):
+                            self.assertEqual(packet.decode(), "play-data " + start_frame[2] + " reply")
+                            break
+                    frame.command("play-pid 0")
+                    await asyncio.gather(pc.job, return_exceptions=True)
+                    self.assertIsNone(pc.play_session)
+                    self.assertIsNone(pc.active)
+                    self.assertFalse(any("transfer " in s for s in pc.ui.messages + frame.ui.messages))
+                    self.assertFalse(pc.r.record.exists())
+        asyncio.run(asyncio.wait_for(exercise(), 6))
+
     def test_resume_to_gamescope(self):
         async def exercise(was_pc, panel):
             root = self.replica.config.parent

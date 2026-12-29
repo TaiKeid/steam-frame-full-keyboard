@@ -143,7 +143,8 @@ bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input)
         raise = true;
     }
     const auto next = !ready ? State::Connecting : visible ? State::Visible : State::Ready;
-    bool repaint = raise || state_ != next || input_ != input;
+    bool repaint = raise || state_ != next || input_ != input || shown_play_ != playing_;
+    shown_play_ = playing_;
     if (app_ && language_ != app_->localization().tag()) {
         language_ = app_->localization().tag();
         sync_tray();
@@ -268,7 +269,10 @@ void StatusWindow::paint() {
     };
     text("Full Keyboard", {78, 15, 200, 27}, 19, ink);
     const bool offline = input_ == InputStatus::WaitingForVR || input_ == InputStatus::StartingVR;
-    text(offline ? "SteamVR  ·  PC" : "SteamVR  ·  " + tr("pc.typing"), {78, 40, 205, 22}, 13, muted);
+    text(playing_  ? "Steam Remote Play"
+         : offline ? "SteamVR  ·  PC"
+                   : "SteamVR  ·  " + tr("pc.typing"),
+         {78, 40, 205, 22}, 13, muted);
     const bool failed = input_ == InputStatus::Denied || input_ == InputStatus::Unsupported ||
                         input_ == InputStatus::NoFocus || input_ == InputStatus::Lost;
     const bool waiting = input_ != InputStatus::Ready;
@@ -287,12 +291,12 @@ void StatusWindow::paint() {
     fill(cr, settings_button, 7, {.14, .24, .32});
     paint::label(cr, tr("tooltip.settings"), settings_button, 14, "Noto Sans, sans-serif", accent);
     fill(cr, {20, 77, 378, 1}, 0, {.21, .235, .27});
-    const char* message = state_ == State::Visible ? "pc.focus"
-                          : state_ == State::Ready ? "pc.open"
-                                                   : "pc.connect-vr";
+    const char* message = playing_ || state_ == State::Visible ? "pc.focus"
+                          : state_ == State::Ready             ? "pc.open"
+                                                               : "pc.connect-vr";
     switch (input_) {
     case InputStatus::WaitingForVR:
-        message = "pc.start";
+        message = companion_ && app_ && app_->sync_enabled() ? "pc.wait-play" : "pc.start";
         break;
     case InputStatus::StartingVR:
         message = "pc.starting";

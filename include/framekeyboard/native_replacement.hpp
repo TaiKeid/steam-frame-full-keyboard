@@ -1,4 +1,5 @@
 #pragma once
+#include "companion.hpp"
 #include "input.hpp"
 #include "localization.hpp"
 #include <atomic>
@@ -28,10 +29,15 @@ class NativeReplacement : public KeySink {
         // Steam's own keyboard serves a request the bridge left with it, such
         // as a field in an embedded web page.
         bool steam{};
-        // A game streamed with Steam Link holds the request. Its text is typed by the streaming
-        // client through the helper's private channel, never by Steam or the local input backend.
+        // Steam Remote Play holds the request. The paired PC can deliver
+        // input directly, with the streaming client's channel as fallback.
         bool stream{};
+        unsigned stream_pid{}; // Verified local streaming client, never sent to a PC.
     };
+    void companion(CompanionLink* link, double now);
+    CompanionClient* active_companion() {
+        return stream_session_target() && companion_.ready() ? &companion_ : nullptr;
+    }
     void poll(double now);
     // Between hidden frames, wake the idle sleep when session metadata changes.
     void wait_until(std::chrono::steady_clock::time_point deadline,
@@ -43,7 +49,9 @@ class NativeReplacement : public KeySink {
     // Why replacement is unavailable, as a key App shows; empty while it works.
     UiText unavailable_reason() const;
     void route(bool remote) { remote_ = remote; }
-    bool compositor_repeats() const override { return !remote_ && local_.compositor_repeats(); }
+    bool compositor_repeats() const override {
+        return remote_ ? stream_session_target() && companion_.ready() : local_.compositor_repeats();
+    }
     // Whether Streaming support is on: the helper keeps the streaming client's
     // socket only while it is (R176). Sent with every frame.
     void set_streaming_support(bool on) { streaming_support_ = on; }
@@ -68,6 +76,9 @@ class NativeReplacement : public KeySink {
     // would, so a shortcut bar run ends there (R360). Held keys still go up
     // through the request they went down in (send).
     std::uint64_t focus_serial() const override {
+        if (stream_session_target() && companion_.ready()) {
+            return companion_.revision() | (1ULL << 63);
+        }
         return remote_ ? state_.request : local_.focus_serial();
     }
     // The keys go to Steam's own field: no app has them.
@@ -86,7 +97,12 @@ class NativeReplacement : public KeySink {
     // The same by the library's own pacing (keys_through), whatever is routed.
     double stream_paced_through() const { return stream_paced_through_; }
     // A Steam field is never a terminal, whatever app Gamescope has focused.
-    EditKeys edit_keys() const override { return remote_ ? EditKeys::Standard : local_.edit_keys(); }
+    EditKeys edit_keys() const override {
+        if (stream_session_target() && companion_.ready()) {
+            return companion_.edit_keys();
+        }
+        return remote_ ? EditKeys::Standard : local_.edit_keys();
+    }
     bool edit_keys_known() const override { return remote_ || local_.edit_keys_known(); }
     void set_terminal_hint(bool terminal) override { local_.set_terminal_hint(terminal); }
     bool remote() const { return remote_; }
@@ -159,7 +175,10 @@ class NativeReplacement : public KeySink {
     void set_text_guard(std::function<bool()> guard) override {
         local_.set_text_guard(std::move(guard));
     }
-    void set_private_text(bool value) override { local_.set_private_text(value); }
+    void set_private_text(bool value) override {
+        private_text_ = value;
+        local_.set_private_text(value);
+    }
     void omit_automatic_space() override {
         if (!remote_) {
             local_.omit_automatic_space();
@@ -249,6 +268,9 @@ class NativeReplacement : public KeySink {
     // The helper presses them on the PC through the streaming client and lets go of them itself
     // when that session ends.
     std::map<int, std::uint64_t> stream_keys_;
+    CompanionClient companion_;
+    std::set<int> companion_keys_;
+    bool companion_text_{}, private_text_{};
     bool stream_key(std::uint64_t request, int code, int value);
 };
 

@@ -20,6 +20,10 @@ PORT = 48732
 MAX = 768 * 1024
 DISCOVERY = b"FullKeyboard/2 PC"
 RESPONSE = b"FullKeyboard/2 Frame"
+PLAY_QUERY = b"FullKeyboard/2 RemotePlay"
+PLAY_REPLY = b"FullKeyboard/2 Streaming"
+PLAY_LOOKUP = b"FullKeyboard/2 PlayRoute"
+PLAY_LIMIT = 10 * 1024
 # Server URLs, credentials, system integration, placement and PC input routes
 # are intentionally machine-local. No learned data or executable payloads.
 PREFS = set("""remember_last_language hide_numpad background_surface hover_fade curved_keyboard
@@ -528,9 +532,62 @@ def local_ip(address):
     return a.is_private or a in ipaddress.ip_network("100.64.0.0/10")
 
 
+def play_address(arguments):
+    # Only explicit, unambiguous LAN literals can select a paired PC.
+    # The command line also holds account details. Do not retain it, log
+    # it, or pass it to discovery or the native keyboard.
+    if arguments.count(b"--appid") != 1:
+        return None
+    at = arguments.index(b"--appid") + 1
+    if at >= len(arguments) or not arguments[at].isdigit():
+        return None
+    # Steam Remote Play supplies --server <IPv4>:<port>. Other fields
+    # may contain IP literals too, and must never select a different PC.
+    servers = []
+    for index, arg in enumerate(arguments):
+        if arg == b"--server":
+            if index + 1 == len(arguments):
+                return None
+            servers.append(arguments[index + 1])
+        elif arg.startswith(b"--server="):
+            servers.append(arg[9:])
+    if len(servers) != 1:
+        return None
+    try:
+        address, sep, port = servers[0].decode("ascii").partition(":")
+        if sep and (not port.isdecimal() or not 0 < int(port) <= 65535):
+            return None
+        host = ipaddress.IPv4Address(address)
+        if host.is_unspecified or host.is_multicast or host.is_loopback or host.is_link_local:
+            return None
+        return str(host) if local_ip(str(host)) else None
+    except (ValueError, UnicodeError):
+        return None
+
+
+def remote_play_host(pid):
+    # The bridge supplies the PID of the connected Steam streaming client
+    # from its local socket. A process name alone never enables a route.
+    if not pid:
+        return None
+    try:
+        directory = Path("/proc") / str(pid)
+        if directory.stat().st_uid != os.getuid() or (directory / "exe").readlink().name != "streaming_client":
+            return None
+        with (directory / "cmdline").open("rb") as f:
+            arguments = f.read(65537)
+        if len(arguments) <= 65536 and arguments.endswith(b"\0"):
+            return play_address(arguments.split(b"\0"))
+    except OSError:
+        pass
+    return None
+
+
 class Discovery(asyncio.DatagramProtocol):
-    def __init__(self, queue=None):
+    def __init__(self, queue=None, *, playing=None, response=RESPONSE):
         self.queue = queue
+        self.playing = playing
+        self.response = response
 
     def connection_made(self, transport):
         self.transport = transport
@@ -540,7 +597,10 @@ class Discovery(asyncio.DatagramProtocol):
             return
         if self.queue is None and data == DISCOVERY:
             self.transport.sendto(RESPONSE, addr)
-        if self.queue is not None and data == RESPONSE and not self.queue.full():
+        if self.playing and ((data == PLAY_QUERY and self.playing(addr[0])) or
+                             (data == PLAY_LOOKUP and self.playing(None))):
+            self.transport.sendto(PLAY_REPLY, addr)
+        if self.queue is not None and data == self.response and not self.queue.full():
             self.queue.put_nowait(addr[0])
 
 
@@ -692,9 +752,13 @@ class Control:
             self.sock.send(message.encode())
             self.last = message
 
+    def forward(self, packet):
+        # Transient traffic never enters the status deduplication cache.
+        self.sock.send(packet)
+
     async def listen(self):
         while True:
-            msg = await self.loop.sock_recv(self.sock, 768)
+            msg = await self.loop.sock_recv(self.sock, PLAY_LIMIT + 256)
             if not msg:
                 return
             self.command(msg.decode())
@@ -723,12 +787,19 @@ class Service:
         self.pairing = False
         self.job = self.session = self.prompt = None
         self.active = None
+        self.companion = False
+        self.play_pid = 0
+        self.play_host = None
+        self.play_writer = self.play_session = None
+        self.retry_revocation = 0
         self.pause_until = 0
         self.serial = 0
         self.refused_import = None
         self.reload_id = 0
         self.status = "idle"
         self.last_address = None
+        self.play_hints = set()
+        self.resolve_after = 0
         self.local_panel = self.remote_panel = "0"
         self.panel_writer = self.returning = self.departure = None
         self.sample_op = None
@@ -739,6 +810,32 @@ class Service:
         self.links.publish()
 
     def command(self, message):
+        if message.startswith("play-pid ") and self.r.role == "frame":
+            pid = int(message[9:])
+            if pid != self.play_pid:
+                self.play_pid = pid
+                self.play_host = remote_play_host(pid)
+                if self.play_writer:
+                    self.play_writer.close()
+            return
+        if message.startswith("companion ") and self.r.role == "pc":
+            enabled = message == "companion on"
+            if enabled != self.companion:
+                self.companion = enabled
+                if self.job and not self.pairing and not self.headset:
+                    self.job.cancel()
+                self.changed.set()
+            return
+        if message.startswith("play-send "):
+            _, session, body = message.split(" ", 2)
+            writer = self.play_writer
+            if writer and self.play_session == session and not writer.is_closing():
+                if (len(body.encode()) > PLAY_LIMIT or writer.transport.get_write_buffer_size() > MAX or
+                        body == "stop"):
+                    writer.close()
+                    return
+                write_packet(writer, play=body)
+            return
         if message == "profiles-reloaded":
             self.reload_id += 1
             self.refused_import = None
@@ -797,6 +894,7 @@ class Service:
         elif message.startswith("forget "):
             key = message[7:]
             self.links.forget(key)
+            self.retry_revocation = 0
             if self.active == key and self.session:
                 self.session.cancel()
             # The PC scan owns the entire live exchange. A different link's
@@ -1302,6 +1400,65 @@ class Service:
                 self.ui.state("peer_busy")
             await asyncio.sleep(2)
 
+    def on_play_host(self, address):
+        return bool(self.headset and self.links.saved and self.play_pid and self.play_host and
+                    (address is None or self.play_host == address))
+
+    def companion_idle(self):
+        return self.companion and not self.headset and not self.pairing and any(
+            p.get("initial") == "auto" and p.get("device") for p in self.links.saved.values())
+
+    async def companion_exchange(self, reader, writer, key):
+        # This transport never negotiates panel ownership and cannot open
+        # pairing. It is independent of the normal SteamVR settings exchange.
+        pc = self.r.role == "pc"
+        pid = self.play_pid
+        address = writer.get_extra_info("peername")[0]
+
+        def current():
+            if key not in self.links.saved or self.active != key or writer.is_closing():
+                return False
+            if pc:
+                return self.companion_idle() and self.links.saved[key].get("initial") == "auto"
+            return (self.play_pid == pid and self.on_play_host(address) and
+                    remote_play_host(pid) == address and not stream_host())
+
+        if not current():
+            return
+        session = secrets.token_hex(8)
+        self.play_writer, self.play_session = writer, session
+
+        async def pulse():
+            while current():
+                await send(writer, alive=True)
+                await asyncio.sleep(.5)
+            raise ConnectionError
+
+        async def consume():
+            while True:
+                packet = await receive(reader, 2)
+                if packet == {"alive": True}:
+                    self.ui.forward(f"play-alive {session}".encode())
+                    continue
+                body = packet.get("play")
+                if not isinstance(body, str) or len(body.encode()) > PLAY_LIMIT:
+                    raise ValueError
+                self.ui.forward(f"play-data {session} ".encode() + body.encode())
+
+        tasks = []
+        try:
+            self.ui.forward(f"play-start {self.generation} {session} {pid} {key}".encode())
+            tasks = [asyncio.create_task(pulse()), asyncio.create_task(consume())]
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        finally:
+            self.play_writer = self.play_session = None
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self.ui.forward(f"play-end {session}".encode())
+
     async def serve_one(self, reader, writer, fingerprint):
         try:
             if not local_ip(writer.get_extra_info("peername")[0]):
@@ -1327,9 +1484,29 @@ class Service:
                         self.session.cancel()
                     await send(writer, gone=True)
                 return
-            if action != "sync" or self.session or not self.headset:
+            if action not in ("sync", "companion") or self.session or not self.headset:
                 return
             if not hmac.compare_digest(peer["commitment"], digest(hex_id(first["token"]).encode())):
+                return
+            if action == "companion":
+                address = writer.get_extra_info("peername")[0]
+                if (not self.on_play_host(None) or remote_play_host(self.play_pid) != self.play_host
+                        or stream_host()):
+                    return
+                if not self.on_play_host(address):
+                    # A paired name may resolve via a VPN. Return only the
+                    # headset's interface for this stream, never input or
+                    # session access over the alternate path.
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+                        route.connect((self.play_host, PORT))
+                        direct = route.getsockname()[0]
+                    await send(writer, device=self.headset, play_route=direct)
+                    return
+                self.session = asyncio.current_task()
+                self.active = key
+                await send(writer, device=self.headset, companion=True)
+                if (await receive(reader, 5)).get("accepted") is True:
+                    await self.companion_exchange(reader, writer, key)
                 return
             self.host = stream_host()
             if not self.host:
@@ -1363,13 +1540,88 @@ class Service:
 
         server = await asyncio.start_server(accept, "0.0.0.0", PORT, ssl=ctx, ssl_handshake_timeout=5)
         transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-            Discovery, local_addr=("0.0.0.0", PORT))
+            lambda: Discovery(playing=self.on_play_host), local_addr=("0.0.0.0", PORT))
         self.ui.state("ready")
         try:
             async with server:
                 await server.serve_forever()
         finally:
             transport.close()
+
+    async def playing_addresses(self):
+        # An idle paired headset is silent. Do not open TLS to nearby
+        # devices just because they run Full Keyboard on this network.
+        loop = asyncio.get_running_loop()
+        if loop.time() >= self.resolve_after:
+            self.resolve_after = loop.time() + 60
+            self.play_hints.clear()
+            for name in ("steam-frame", "steam-frame.local"):
+                try:
+                    answers = await asyncio.wait_for(loop.getaddrinfo(
+                        name, PORT, family=socket.AF_INET, type=socket.SOCK_STREAM), 1.2)
+                    self.play_hints.update(a[4][0] for a in answers if local_ip(a[4][0]))
+                    if self.play_hints:
+                        break
+                except (OSError, asyncio.TimeoutError):
+                    pass
+        queue = asyncio.Queue(16)
+        udp, _ = await loop.create_datagram_endpoint(
+            lambda: Discovery(queue, response=PLAY_REPLY),
+            local_addr=("0.0.0.0", 0), allow_broadcast=True)
+        try:
+            udp.sendto(PLAY_QUERY, ("255.255.255.255", PORT))
+            if self.last_address:
+                udp.sendto(PLAY_QUERY, (self.last_address, PORT))
+            await asyncio.sleep(.35)
+            if queue.empty() and self.play_hints:
+                for address in self.play_hints:
+                    udp.sendto(PLAY_LOOKUP, (address, PORT))
+                await asyncio.sleep(.35)
+        finally:
+            udp.close()
+        hosts = set()
+        while not queue.empty():
+            hosts.add(queue.get_nowait())
+        return hosts
+
+    async def companion_scan(self):
+        if not self.companion_idle():
+            return
+        hosts = await self.playing_addresses()
+        if len(hosts) != 1 or not self.companion_idle():
+            return
+        address = hosts.pop()
+        reader, writer, cert = await self.connect(address)
+        try:
+            match = [(k, p) for k, p in self.links.saved.items()
+                     if p.get("certificate") == cert and p.get("initial") == "auto" and p.get("device")]
+            if len(match) != 1:
+                return
+            key, peer = match[0]
+            await send(writer, action="companion", link=key, token=peer["token"])
+            reply = await receive(reader, 5)
+            if "play_route" in reply and reply.get("device") == peer["device"]:
+                direct = ipaddress.IPv4Address(reply["play_route"])
+                if (not self.companion_idle() or not local_ip(str(direct)) or direct.is_multicast or
+                        direct.is_unspecified or direct.is_loopback or direct.is_link_local or str(direct) == address):
+                    return
+                writer.close()
+                address = str(direct)
+                reader, writer, pin = await self.connect(address)
+                if pin != cert or not self.companion_idle() or key not in self.links.saved:
+                    return
+                await send(writer, action="companion", link=key, token=peer["token"])
+                reply = await receive(reader, 5)
+            if (not self.companion_idle() or reply.get("device") != peer["device"] or
+                    reply.get("companion") is not True):
+                return
+            self.active = key
+            self.last_address = address
+            await send(writer, accepted=True)
+            await self.companion_exchange(reader, writer, key)
+        finally:
+            self.active = None
+            writer.close()
 
     async def addresses(self):
         loop = asyncio.get_running_loop()
@@ -1516,12 +1768,23 @@ class Service:
             pairing = self.pairing
             if ask and not pairing:
                 self.ui.state("direction " + ask)
-            if pairing or live or self.links.revoked:
+            play = self.companion_idle()
+            revoke = self.links.revoked and time.monotonic() >= self.retry_revocation
+            if pairing or live or revoke:
+                self.retry_revocation = time.monotonic() + 60
                 self.job = asyncio.create_task(self.scan())
+            elif play:
+                self.job = asyncio.create_task(self.companion_scan())
             else:
                 if not ask:
                     self.ui.state(self.status)
-                await self.changed.wait()
+                if self.links.revoked:
+                    try:
+                        await asyncio.wait_for(self.changed.wait(), max(.1, self.retry_revocation - time.monotonic()))
+                    except asyncio.TimeoutError:
+                        pass
+                else:
+                    await self.changed.wait()
                 continue
             try:
                 await self.job
@@ -1542,7 +1805,7 @@ class Service:
             ask = self.pending_copy()
             self.ui.state("direction " + ask if ask else "looking" if live else self.status)
             try:
-                await asyncio.wait_for(self.changed.wait(), 4 if live else 60)
+                await asyncio.wait_for(self.changed.wait(), 4 if live or play else 60)
             except asyncio.TimeoutError:
                 pass
 

@@ -3,6 +3,7 @@
 #include "framekeyboard/emoji_words.hpp"
 #include "framekeyboard/mozc.hpp"
 #include "framekeyboard/native_replacement.hpp"
+#include "framekeyboard/settings_sync.hpp"
 #include "framekeyboard/vr_runtime.hpp"
 #include "guard.hpp"
 #include "openvr.h"
@@ -159,6 +160,7 @@ int run(const fs::path& root, bool check) {
     fk::pc::SteamVrSession session;
     fk::pc::StatusWindow window(Status::WaitingForVR);
     fk::pc::DesktopInput sink(options.config_dir);
+    fk::pc::DesktopInput remote_input(sink.modes());
     using DesktopAction = fk::Options::DesktopAction;
     options.desktop_window = [&](bool ready, bool visible, bool raise) {
         // This callback runs only after the overlay and its graphics
@@ -180,6 +182,7 @@ int run(const fs::path& root, bool check) {
     options.desktop_wait = [&](int timeout) { return window.wait_for_editor(timeout); };
     GuardProcess guard;
     fk::App app(options, sink);
+    fk::CompanionHost companion(remote_input, &app);
     window.bind(
         app, {{},
               &sink.overrides(),
@@ -194,15 +197,37 @@ int run(const fs::path& root, bool check) {
         const auto phase = session.poll(now);
         const auto request = instance.poll();
         if ((phase == Phase::Finished && !window.companion()) ||
-            request == fk::VrInstance::Request::Quit ||
-            !window.poll(false, false, request == fk::VrInstance::Request::Recenter,
-                         phase == Phase::Waiting ? Status::WaitingForVR : Status::StartingVR)) {
+            request == fk::VrInstance::Request::Quit) {
+            break;
+        }
+        auto* sync = app.panel_sync();
+        const auto waiting = phase == Phase::Waiting;
+        const bool playing = waiting && window.companion() && sync && sync->companion().connected();
+        window.remote_play(playing);
+        if (!window.poll(playing && remote_input.status() == Status::Ready, false,
+                         request == fk::VrInstance::Request::Recenter,
+                         playing   ? remote_input.status()
+                         : waiting ? Status::WaitingForVR
+                                   : Status::StartingVR)) {
             break;
         }
         if (phase == Phase::Finished) {
             session.wait_for_restart();
         }
+        if (sync) {
+            sync->companion_mode(waiting && window.companion());
+        }
         app.tick(now);
+        if (waiting && window.companion() && sync && sync->enabled() && sync->companion().connected()) {
+            remote_input.request_access();
+            companion.tick(&sync->companion(), !window.focused(), now);
+            if (!window.focused()) {
+                window.target(remote_input.target());
+            }
+        } else if (remote_input.status() != Status::WaitingForVR) {
+            companion.stop();
+            remote_input.disconnect();
+        }
         if (phase == Phase::Connect) {
             try {
                 // Overlay and guard state belong to one runtime, even when
@@ -228,8 +253,13 @@ int run(const fs::path& root, bool check) {
         }
         // SDL wakes for settings interactions. No VR render loop or
         // frame-rate process scanning before a session is available.
-        SDL_WaitEventTimeout(nullptr, app.desktop_settings_open() ? 30 : 120);
+        const int timeout = companion.delivering_text()   ? 2
+                            : companion.typing()          ? 8
+                            : app.desktop_settings_open() ? 30
+                                                          : 120;
+        SDL_WaitEventTimeout(nullptr, timeout);
     }
+    companion.stop();
     app.flush_settings();
     return result;
 }

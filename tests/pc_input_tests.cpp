@@ -1,4 +1,6 @@
 #include "framekeyboard/app.hpp"
+#include "framekeyboard/native_replacement.hpp"
+#include "framekeyboard/settings_sync.hpp"
 #include "pc/desktop_input.hpp"
 #include <chrono>
 #include <cstring>
@@ -8,6 +10,7 @@
 #include <linux/input-event-codes.h>
 #include <stdexcept>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
 
@@ -147,6 +150,240 @@ struct Receiver {
         eis_unref(server);
     }
 };
+
+void companion_loopback(const fs::path& worker) {
+    struct Temp {
+        std::string path = "/tmp/fk-companion-XXXXXX";
+        Temp() { check(mkdtemp(path.data()), "temporary companion profile"); }
+        ~Temp() {
+            std::error_code error;
+            fs::remove_all(path, error);
+        }
+    } tmp;
+    const fs::path root(tmp.path);
+    std::ofstream(root / "test-companion") << "loopback";
+    Options options;
+    options.mode = Mode::Vr;
+    options.config_dir = root / "frame";
+    options.models_dir = root / "models";
+    NullSink sink;
+    Settings settings;
+    settings.shortcuts = true;
+    save_settings(options.config_dir, settings);
+    ShortcutAction keys;
+    keys.chords.push_back({{}, "KeyA"});
+    ShortcutAction run;
+    run.kind = ShortcutAction::Kind::Run;
+    run.script = "not-executed.sh";
+    const std::string host_run(32, 'c'), other_run(32, 'd');
+    const AppIdentity app{AppIdentity::Kind::Desktop, "org.test.Editor"};
+    ShortcutModel bars;
+    bars.profiles = {{"first", "First", {{"Headset", run, std::string(32, 'e')}, {"Shared", keys}}},
+                     {"second", "Second", {{"Other key", keys}}}};
+    bars.profiles[0].remote_runs = {std::string(32, 'a'), std::string(32, 'b')};
+    bars.profiles[0].remote_buttons = {{host_run, std::string(32, 'a'), "Host", "Host action"},
+                                       {other_run, std::string(32, 'b'), "Other", "Other action"}};
+    bars.free_profile = "first";
+    check(bars.assign(app, "Editor", "second"), "seed local tie");
+    ShortcutStore headset_store(shortcuts_path(options.config_dir));
+    check(!headset_store.save(bars), "seed headset profiles");
+    App remote(options, sink);
+    SettingsSync frame(worker, options.config_dir, options.models_dir, false, remote.localization());
+    frame.headset(std::string(64, 'a'));
+    frame.play_client(123);
+    options.steamvr_desktop = true;
+    options.config_dir = root / "pc";
+    options.input = InputBackend::DesktopPortal;
+    save_settings(options.config_dir, settings);
+    bars.apps.clear();
+    bars.profiles[0].remote_runs.clear();
+    bars.profiles[0].remote_buttons.clear();
+    bars.profiles[0].buttons[0] = {"Host action", run, host_run};
+    bars.free_profile = "second";
+    check(bars.assign(app, "Editor", "first"), "seed host tie");
+    ShortcutStore pc_store(shortcuts_path(options.config_dir));
+    check(!pc_store.save(bars), "seed PC profiles");
+    App desktop(options, sink);
+    Receiver receiver;
+    receiver.focus.app = app.id;
+    Input input(receiver.connect(), [&] { return receiver.focus; });
+    check(input.set_mode(app.id, pc::UnicodeMode::Direct), "test override");
+    receiver.ready(input);
+    CompanionHost host(input, &desktop);
+    CompanionClient source;
+    receiver.until([&] { return fs::exists(root / "port"); });
+    SettingsSync pc(worker, options.config_dir, options.models_dir, true, desktop.localization());
+    auto wait = [&](auto done) {
+        receiver.until([&] {
+            const auto now = monotonic_seconds();
+            pc.poll(desktop, now);
+            frame.poll(remote, now);
+            source.update(&frame.companion(), 17, now);
+            remote.companion_bar(source.ready() ? &source : nullptr);
+            host.tick(&pc.companion(), true, now);
+            return done();
+        });
+    };
+    pc.companion_mode(true);
+    wait([&] { return source.ready() && source.profiles().app == app.id; });
+    check(source.profiles().assigned == "first" && source.profiles().selected == "first",
+          "PC app assignment");
+    const auto projected = remote.view().shortcut_bar.value();
+    check(projected.buttons.size() == 2 && projected.buttons.front().run &&
+              projected.buttons.front().label == "Host action" &&
+              projected.buttons.back().label == "Shared",
+          "wrong Run owner or order");
+    check(!frame.streaming() && !pc.streaming(), "companion took over the VR panel");
+    const std::string sample = "  Test 😄日本語\n";
+    check(source.text(1, sample, false), "submit to paired host");
+    std::optional<bool> result;
+    wait([&] {
+        if (!result) {
+            result = source.result(1);
+        }
+        return result && !receiver.commits.empty();
+    });
+    check(*result && receiver.commits == std::vector<std::string>{sample}, "mismatched companion text");
+    receiver.focus.app = "org.test.Second";
+    ++receiver.focus.serial;
+    wait([&] { return source.profiles().app == receiver.focus.app; });
+    check(source.profiles().selected == "second" && source.profiles().assigned.empty(),
+          "PC free profile");
+    source.choose("first", true);
+    wait([&] { return source.profiles().assigned == "first"; });
+    desktop.flush_settings();
+    const auto assigned = pc_store.load().model;
+    const AppIdentity second{AppIdentity::Kind::Desktop, receiver.focus.app};
+    check(assigned.profile_for(second) && assigned.profile_for(second)->id == "first",
+          "PC assignment lost");
+    const auto unchanged = headset_store.load().model;
+    check(!unchanged.profile_for(second) && unchanged.profile_for(app) &&
+              unchanged.profile_for(app)->id == "second",
+          "companion modified headset ties");
+    source.choose("second", false);
+    wait([&] { return source.profiles().selected == "second"; });
+    check(remote.view().shortcut_bar->buttons.front().label == "Other key", "PC pick mismatch");
+    check(source.key(KEY_LEFTCTRL, 1), "submit hold");
+    wait([&] { return receiver.keys.size() == 1; });
+    frame.play_client(0);
+    wait([&] { return !pc.companion().connected() && receiver.keys.size() == 2; });
+    check(!source.ready() && receiver.keys == Keys{{KEY_LEFTCTRL, true}, {KEY_LEFTCTRL, false}},
+          "stream end stranded a modifier");
+    check(!fs::exists(root / "pc/.sync/revision.json"), "companion initiated a settings copy");
+    check(remote.view().shortcut_bar->buttons.front().label == "Headset", "local bar was not restored");
+}
+
+void companion_input() {
+    Receiver r;
+    Input input(r.connect(), [&] { return r.focus; });
+    input.set_unicode_entry(false);
+    r.ready(input);
+    CompanionHost host(input);
+    NullSink local;
+    int pair[2]{};
+    check(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair), "mock stream");
+    NativeReplacement keyboard(local, pair[0]);
+    const std::string state =
+        R"({"op":"state","version":1,"request":9,"open":true,"eligible":true,"active":true,)"
+        R"("stream":true,"streamPid":123})";
+    check(send(pair[1], state.data(), state.size(), 0) > 0, "test stream session");
+    keyboard.poll(1);
+    keyboard.route(true);
+    check(keyboard.state().stream_pid == 123, "missing Steam client");
+    double now = 1;
+    auto relay = [&](CompanionLink& other, const std::string& message) {
+        check(message.starts_with("play-send "), "unexpected transport");
+        other.event("play-data", message.substr(10), now);
+    };
+    CompanionLink* remote{};
+    CompanionLink frame([&](auto& data) { relay(*remote, data); });
+    CompanionLink pc([&](auto& data) { relay(frame, data); });
+    remote = &pc;
+    frame.begin("session", now);
+    pc.begin("session", now);
+    const auto pump = [&] {
+        now += .005;
+        keyboard.companion(&frame, now);
+        host.tick(&pc, true, now);
+        keyboard.companion(&frame, now);
+        r.dispatch();
+    };
+    pump();
+    check(host.typing() && keyboard.compositor_repeats(), "ready target");
+    std::string mixed = std::string(253, 'a') + "😄й日本語";
+    check(!keyboard.commit_text(mixed) && keyboard.text_pending(), "UTF-8 acknowledgment");
+    r.until([&] {
+        pump();
+        return keyboard.commit_text(mixed);
+    });
+    r.until([&] { return r.commits.size() == 2; });
+    check(r.commits.at(0) + r.commits.at(1) == mixed, "UTF-8 split or duplicate");
+    keyboard.send(KEY_LEFTCTRL, 1);
+    keyboard.send(KEY_C, 1);
+    keyboard.send(KEY_C, 2);
+    keyboard.send(KEY_C, 0);
+    keyboard.send(KEY_LEFTCTRL, 0);
+    pump();
+    r.until([&] { return r.keys.size() >= 4; });
+    check(r.keys == Keys{{KEY_LEFTCTRL, true}, {KEY_C, true}, {KEY_C, false}, {KEY_LEFTCTRL, false}},
+          "companion chord or repeat");
+    keyboard.send(KEY_LEFTALT, 1);
+    pump();
+    ++r.focus.serial;
+    keyboard.send(KEY_F1, 1);
+    pump();
+    check(keyboard.take_input_reset(), "did not revoke the old target");
+    r.until([&] { return r.keys.size() >= 6; });
+    check(r.keys.size() == 6 && r.keys.back() == Keys::value_type(KEY_LEFTALT, false),
+          "delivered to next window or stranded Alt");
+    pump();
+    keyboard.send(KEY_LEFTSHIFT, 1);
+    pump();
+    check(host.busy(), "held key missing");
+    keyboard.route(false);
+    pump();
+    r.until([&] { return r.keys.size() >= 8; });
+    check(!host.typing() && r.keys.back() == Keys::value_type(KEY_LEFTSHIFT, false),
+          "hide did not release");
+    keyboard.take_input_reset();
+    keyboard.route(true);
+    pump();
+    input.set_unicode_entry(true);
+    check(!keyboard.commit_text("😄"), "Unicode expected async");
+    r.until([&] {
+        pump();
+        return keyboard.commit_text("😄");
+    });
+    check(r.commits.size() == 2 && r.keys.size() > 8, "compatibility route");
+    for (const auto& event : r.keys) {
+        check(event.first != KEY_ENTER, "companion submitted a form");
+    }
+    keyboard.set_private_text(true);
+    check(!keyboard.commit_text("あ"), "private direct route expected async");
+    pump();
+    check(keyboard.commit_text("あ"), "private text failed");
+    r.until([&] { return r.commits.size() == 3; });
+    check(r.commits.back() == "あ", "private text was converted");
+    keyboard.set_private_text(false);
+    keyboard.send(KEY_F2, 1);
+    pump();
+    check(host.busy(), "missing hold before stall");
+    host.tick(&pc, true, now + 2.);
+    r.until([&] { return r.keys.back() == Keys::value_type(KEY_F2, false); });
+    check(!pc.connected() && !host.busy(), "renderer timeout");
+    char buffer[256]{};
+    check(recv(pair[1], buffer, sizeof(buffer), MSG_DONTWAIT) < 0 && errno == EAGAIN,
+          "duplicate Steam delivery");
+    frame.lost();
+    keyboard.companion(&frame, now + 2.);
+    keyboard.send(KEY_F2, 0);
+    keyboard.send(KEY_F3, 1);
+    check(recv(pair[1], buffer, sizeof(buffer), MSG_DONTWAIT) > 0 &&
+              std::string_view(buffer).find("stream-key") != std::string_view::npos,
+          "missing Steam fallback");
+    keyboard.send(KEY_F3, 0);
+    close(pair[1]);
+}
 
 void transport() {
     Receiver r;
@@ -684,9 +921,15 @@ void app_input() {
           "missing window blocks text and keys");
 }
 } // namespace
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 2) {
+            companion_loopback(argv[1]);
+            std::cout << "Paired companion loopback passed.\n";
+            return 0;
+        }
         transport();
+        companion_input();
         overlapping_devices();
         unicode_entry();
         unicode_modifiers();

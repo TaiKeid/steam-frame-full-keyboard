@@ -88,7 +88,8 @@ struct ShortcutButton {
     std::string label; // Up to two lines, split by one '\n'.
     ShortcutAction action;
     std::string run_id{};
-    // Only in the editor's temporary copy, never on the live bar.
+    // Only in the editor or companion's temporary view. The local
+    // shortcut store rejects buttons carrying this transient reference.
     std::optional<RemoteRun> remote{};
     bool operator==(const ShortcutButton&) const = default;
 };

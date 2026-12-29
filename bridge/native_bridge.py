@@ -1308,7 +1308,8 @@ def run(parent, client_factory=CDP, parent_pid=None, guard_factory=NativeGuard, 
                     stream.release()  # Nothing stays held on the PC after its session.
                     stream.take_lost()  # A hang-up there takes nothing from the next session.
                 state = {"op": "state", **result,
-                         "streamClient": stream.client_number() if stream else 0}
+                         "streamClient": stream.client_number() if stream else 0,
+                         "streamPid": (stream.client_pid or 0) if stream and stream.connected() else 0}
                 if not announced:
                     # The parent's startup deadline counts when this was sent,
                     # not when a slow frame of its own reads it.

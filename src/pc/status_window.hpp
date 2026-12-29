@@ -27,6 +27,7 @@ class StatusWindow {
     bool focused() const;
     bool wait_for_editor(int timeout) const;
     void target(const ModeTarget& target);
+    void remote_play(bool active) { playing_ = active; }
 
   private:
     enum class State { Connecting, Ready, Visible };
@@ -38,7 +39,7 @@ class StatusWindow {
     std::unique_ptr<SDL_Window, void (*)(SDL_Window*)> window_;
     State state_{State::Connecting};
     InputStatus input_;
-    bool companion_{}, hidden_{}, help_{}, save_failed_{};
+    bool companion_{}, hidden_{}, help_{}, save_failed_{}, playing_{}, shown_play_{};
     bool companion_pressed_{}, help_pressed_{};
     std::unique_ptr<Tray> tray_;
     bool pressed_{};

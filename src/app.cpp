@@ -645,7 +645,7 @@ std::vector<Control> App::controls() const {
     // button), after Pull for Shift: the fourth of a compact second row,
     // which dictation's editor needs, so it hides there with the bar.
     if (shortcuts_enabled() && !dictation_open_) {
-        const bool on = profile_choice_.button_on();
+        const bool on = bar_choice().button_on();
         add({ControlKind::ShortcutsToggle},
             {"bar-toggle", tr(on ? "tooltip.shortcuts-hide" : "tooltip.shortcuts-show"),
              compact ? button(next_slot, next_column++, 1) : button(next_slot, 0, 0), false,
@@ -7223,8 +7223,7 @@ void App::action(const ControlAction& command) {
         settings_.key_flicks_switch = !settings_.key_flicks_switch;
         save();
     } else if (kind == ControlKind::ShortcutsToggle) {
-        // Its three cases are the bar's own (ShortcutProfileChoice::toolbar).
-        apply_bar_changes(profile_choice_.toolbar(shortcuts_));
+        toggle_bar();
     } else if (kind == ControlKind::Shortcuts) {
         pending_shortcuts_ = !pending_shortcuts_;
         update_settings_ui();

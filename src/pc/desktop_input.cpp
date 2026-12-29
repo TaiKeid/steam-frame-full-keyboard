@@ -391,7 +391,7 @@ bool DesktopInput::pump() {
     focus_ = std::move(next);
     if (terminal_ || !focus_.app.empty()) {
         if (focus_.active) {
-            target_ = modes_.target(focus_.app);
+            target_ = (mode_source_ ? *mode_source_ : modes_).target(focus_.app);
         }
         // An in-progress request owns its route until completed or cancelled.
         if (!entry_) {

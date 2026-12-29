@@ -175,9 +175,31 @@ async def run():
         await ui.listen()
         return
 
+    companion = (root / "test-companion").exists()
+    if companion:
+        # Synthetic consent and routing apply only to this isolated worker.
+        token = "b" * 64
+        commitment = sync.digest(token.encode())
+        key = commitment[:16]
+        if role == "frame":
+            sync.stream_host = lambda: None
+            sync.remote_play_host = lambda pid: "127.0.0.1" if pid == 123 else None
+            service.links.saved[key] = {"name": "PC", "commitment": commitment}
+        else:
+            async def only_local():
+                return {"127.0.0.1"}
+            service.playing_addresses = only_local
+            service.links.saved[key] = {"name": "Steam Frame", "device": "a" * 64,
+                                        "initial": "auto", "token": token,
+                                        "certificate": (root / "test-pin").read_text()}
+        service.links.publish()
+
     if role == "frame":
         ctx, fingerprint = sync.server_context(r.root)
-        sync.stream_host = lambda: "127.0.0.1" if (root / "stream").exists() else None
+        if companion:
+            (root / "test-pin").write_text(fingerprint)
+        if not companion:
+            sync.stream_host = lambda: "127.0.0.1" if (root / "stream").exists() else None
         sync.secrets.randbelow = lambda _: 12345
 
         async def display(_):

@@ -297,7 +297,7 @@ void App::open_shortcut_editor() {
     bar_press_.reset();
     close_emoji();
     release_input(false); // a reading stays, out of sight, as Settings keeps it
-    shortcut_editor_.emplace(shortcuts_, profile_choice_.shown());
+    shortcut_editor_.emplace(shortcuts_, bar_choice().shown());
     // Its candidates go out of sight and take no press until the editor closes (R333).
     candidate_list_ = false;
     sync_candidates();

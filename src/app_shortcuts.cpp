@@ -59,15 +59,68 @@ ShortcutButton macro(std::string label, std::vector<MacroStep> steps, MacroRepea
 #endif
 } // namespace
 
+void App::companion_bar(CompanionClient* client) {
+    // This is a transient view of the paired host. Neither its selection
+    // nor its application ties may enter the headset's shortcuts file.
+    if (client && (!client->ready() || !shortcuts_enabled() || shortcut_editor_)) {
+        client = nullptr;
+    }
+    if (!client && !play_bar_) {
+        return;
+    }
+    if (client && play_bar_ && play_bar_->client == client &&
+        play_bar_->revision == client->bar_revision() &&
+        play_bar_->local_revision == shortcut_revision_) {
+        return;
+    }
+    stop_shortcut_run("companion focus changed");
+    bar_press_.reset();
+    bar_menu_ = false;
+    play_bar_.reset();
+    if (client) {
+        auto& view = play_bar_.emplace();
+        view.client = client;
+        view.revision = client->bar_revision();
+        view.local_revision = shortcut_revision_;
+        const auto& host = client->profiles();
+        view.model = host.project(shortcuts_);
+        view.choice.configure(view.model, true, settings_.shortcuts_switch, host.hide_empty);
+        if (!host.app.empty()) {
+            view.choice.focus(view.model, AppIdentity{AppIdentity::Kind::Desktop, host.app});
+        }
+        if (settings_.shortcuts_switch && view.model.profile(host.selected)) {
+            view.choice.pick(view.model, host.selected);
+        }
+    }
+    reconcile_bar_scroll();
+    dirty = true;
+}
+void App::toggle_bar() {
+    if (!play_bar_) {
+        apply_bar_changes(profile_choice_.toolbar(shortcuts_));
+        return;
+    }
+    auto& play = *play_bar_;
+    const auto changes = play.choice.toolbar(play.model);
+    if (changes.shortcuts_switch) {
+        settings_.shortcuts_switch = play.choice.switch_on();
+        profile_choice_.configure(shortcuts_, shortcuts_enabled(), settings_.shortcuts_switch,
+                                  settings_.hide_empty_profiles);
+        save();
+    }
+    bar_menu_ = false;
+    bar_press_.reset();
+    dirty = true;
+}
 bool App::bar_shown() const {
     // The editor's screen takes the keys' place, and its fields show the
     // editor's own bar (append_field_bar).
     return shortcuts_enabled() && !settings_open_ && !dictation_open_ && !shortcut_editor_ &&
-           (profile_choice_.shown() || profile_choice_.empty_bar());
+           (bar_choice().shown() || bar_choice().empty_bar());
 }
 const ShortcutProfile* App::shown_profile() const {
-    const auto* id = profile_choice_.shown();
-    return id ? shortcuts_.profile(*id) : nullptr;
+    const auto* id = bar_choice().shown();
+    return id ? bar_model().profile(*id) : nullptr;
 }
 void App::load_shortcuts(bool reloading) {
     auto loaded = settings_writer_.load_shortcuts();
@@ -93,7 +146,7 @@ void App::reconcile_bar_scroll() {
     // Only revisit stored positions when the model changes. A shorter bar
     // must not retain invisible space at the end of the drag or stick range.
     for (auto it = bar_scroll_.begin(); it != bar_scroll_.end();) {
-        const auto* bar = shortcuts_.profile(it->first);
+        const auto* bar = bar_model().profile(it->first);
         if (!bar) {
             it = bar_scroll_.erase(it);
             continue;
@@ -107,6 +160,7 @@ void App::reconcile_bar_scroll() {
     }
 }
 void App::configure_bar() {
+    ++shortcut_revision_;
     reconcile_bar_scroll();
     profile_choice_.configure(shortcuts_, shortcuts_enabled(), settings_.shortcuts_switch,
                               settings_.hide_empty_profiles);
@@ -117,7 +171,7 @@ void App::configure_bar() {
         // Both hit testing and rendering use the same bounded scroll state.
         const auto* bar = shown_profile();
         const auto menu = shortcut_menu_geometry(bar_geometry(bar ? bar->buttons.size() : 0),
-                                                 profile_choice_.rows().size());
+                                                 bar_choice().rows().size());
         menu_scroll_.target = std::clamp(menu_scroll_.target, 0., menu.scroll_limit);
         menu_scroll_.shown = std::clamp(menu_scroll_.shown, 0., menu.scroll_limit);
         menu_scroll_.remainder = 0;
@@ -125,6 +179,7 @@ void App::configure_bar() {
     dirty = true;
 }
 void App::save_shortcuts(SettingsWriter::Receipt receipt) {
+    ++shortcut_revision_;
     settings_writer_.save_shortcuts(shortcuts_, std::move(receipt));
 }
 void App::apply_bar_changes(const ShortcutProfileChoice::Changes& changes) {
@@ -143,6 +198,9 @@ void App::apply_bar_changes(const ShortcutProfileChoice::Changes& changes) {
     dirty = true;
 }
 bool App::shortcut_button_enabled(const ShortcutButton& button) const {
+    if (button.remote) {
+        return play_bar_ && play_bar_->client->ready();
+    }
     if (shortcut_action_empty(button.action)) {
         return false;
     }
@@ -226,7 +284,7 @@ void App::append_shortcut_bar(PanelView& v) const {
     view.picker_hovered = hovered("picker");
     view.picker_pressed = pressed("picker");
     if (bar_menu_) {
-        const auto m = shortcut_menu_geometry(g, profile_choice_.rows().size());
+        const auto m = shortcut_menu_geometry(g, bar_choice().rows().size());
         ShortcutBarView::Menu menu;
         menu.bounds = m.bounds;
         menu.header = m.header;
@@ -235,17 +293,17 @@ void App::append_shortcut_bar(PanelView& v) const {
         menu.title = tr("shortcuts.menu.title");
         // The menu doesn't name the focused app; the assign buttons' tooltips
         // do (design, Picker menu).
-        const auto app_name = focused_app_name();
-        const auto* tie = bar_focus_.app ? shortcuts_.tie(*bar_focus_.app) : nullptr;
+        const auto app_name = play_bar_ ? play_bar_->client->profiles().app : focused_app_name();
+        const auto* tie = !play_bar_ && bar_focus_.app ? shortcuts_.tie(*bar_focus_.app) : nullptr;
         const bool assignable = assign_unavailable().empty();
-        const auto* showing = profile_choice_.shown();
-        for (std::size_t row_index = 0; row_index < profile_choice_.rows().size(); ++row_index) {
-            const auto i = profile_choice_.rows()[row_index];
+        const auto* showing = bar_choice().shown();
+        for (std::size_t row_index = 0; row_index < bar_choice().rows().size(); ++row_index) {
+            const auto i = bar_choice().rows()[row_index];
             const auto r = m.row(row_index, menu_scroll_.shown);
             if (r.y + r.height <= m.list.y || r.y >= m.list.y + m.list.height) {
                 continue;
             }
-            const auto& listed = shortcuts_.profiles[i];
+            const auto& listed = bar_model().profiles[i];
             ShortcutBarView::Menu::Row row;
             row.name = listed.name;
             row.bounds = r;
@@ -254,7 +312,8 @@ void App::append_shortcut_bar(PanelView& v) const {
             row.hovered = hovered("row-" + std::to_string(i));
             row.pressed = pressed("row-" + std::to_string(i));
             row.assign_enabled = assignable;
-            row.assigned = assignable && tie && tie->profile == listed.id;
+            row.assigned = assignable && (play_bar_ ? play_bar_->client->profiles().assigned == listed.id
+                                                    : tie && tie->profile == listed.id);
             row.assign_hovered = hovered("assign-" + std::to_string(i));
             if (row.assign_hovered) {
                 // What a press will do, naming the profile and the app; on a
@@ -299,9 +358,9 @@ std::optional<std::string> App::bar_hit(const PanelView& view, double x, double 
         const auto& menu = *bar.menu;
         if (menu.list.contains(x, y)) {
             const auto g = bar_geometry(shown_profile() ? shown_profile()->buttons.size() : 0);
-            const auto m = shortcut_menu_geometry(g, profile_choice_.rows().size());
-            for (std::size_t row_index = 0; row_index < profile_choice_.rows().size(); ++row_index) {
-                const auto i = profile_choice_.rows()[row_index];
+            const auto m = shortcut_menu_geometry(g, bar_choice().rows().size());
+            for (std::size_t row_index = 0; row_index < bar_choice().rows().size(); ++row_index) {
+                const auto i = bar_choice().rows()[row_index];
                 const auto row = m.row(row_index, menu_scroll_.shown);
                 if (row.contains(x, y)) {
                     return (m.assign(row).contains(x, y) ? "assign-" : "row-") + std::to_string(i);
@@ -406,7 +465,7 @@ bool App::bar_down(unsigned pointer, const std::string& target, double x, double
     }
     if (const auto row = target_index(target, "assign-")) {
         // A disabled button takes the press, which goes nowhere else.
-        if (*row >= shortcuts_.profiles.size() || !assign_unavailable().empty()) {
+        if (*row >= bar_model().profiles.size() || !assign_unavailable().empty()) {
             return false;
         }
     }
@@ -492,17 +551,17 @@ void App::bar_action(const std::string& target) {
     if (target == "picker") {
         bar_menu_ = !bar_menu_;
         menu_scroll_ = {};
-        if (bar_menu_) {
+        if (bar_menu_ && !play_bar_) {
             look_up_focused_name();
         }
         // The chosen profile's row in view.
-        if (const auto* id = profile_choice_.shown(); bar_menu_ && id) {
+        if (const auto* id = bar_choice().shown(); bar_menu_ && id) {
             const auto* bar = shown_profile();
             const auto m = shortcut_menu_geometry(bar_geometry(bar ? bar->buttons.size() : 0),
-                                                  profile_choice_.rows().size());
-            for (std::size_t row_index = 0; row_index < profile_choice_.rows().size(); ++row_index) {
-                const auto i = profile_choice_.rows()[row_index];
-                if (shortcuts_.profiles[i].id == *id) {
+                                                  bar_choice().rows().size());
+            for (std::size_t row_index = 0; row_index < bar_choice().rows().size(); ++row_index) {
+                const auto i = bar_choice().rows()[row_index];
+                if (bar_model().profiles[i].id == *id) {
                     const double below =
                         static_cast<double>(row_index + 1) * m.row_height - m.list.height;
                     menu_scroll_.shown = menu_scroll_.target = std::clamp(below, 0.0, m.scroll_limit);
@@ -511,11 +570,16 @@ void App::bar_action(const std::string& target) {
         }
     } else if (const auto row = target_index(target, "assign-")) {
         assign_profile(*row); // The menu stays open.
-    } else if (const auto row = target_index(target, "row-"); row && *row < shortcuts_.profiles.size()) {
+    } else if (const auto row = target_index(target, "row-");
+               row && *row < bar_model().profiles.size()) {
         // A choice closes the menu; a free profile becomes the one returned to.
         bar_menu_ = false;
-        const auto changes = profile_choice_.pick(shortcuts_, shortcuts_.profiles[*row].id);
-        apply_bar_changes(changes);
+        if (play_bar_) {
+            play_bar_->client->choose(bar_model().profiles[*row].id, false);
+        } else {
+            const auto changes = profile_choice_.pick(shortcuts_, shortcuts_.profiles[*row].id);
+            apply_bar_changes(changes);
+        }
     } else if (target == "manage") {
         bar_menu_ = false;
         open_shortcut_editor(); // on the profile showing
@@ -537,7 +601,7 @@ std::optional<bool> App::bar_scroll(unsigned pointer, double dx, double dy) {
     // dashboard, and the passthrough pointer's stick in fractions that add up.
     const double delta = std::isfinite(dx) && std::abs(dx) > std::abs(dy) ? dx : dy;
     const bool on_menu =
-        bar_menu_ && shortcut_menu_geometry(g, profile_choice_.rows().size()).bounds.contains(x, y);
+        bar_menu_ && shortcut_menu_geometry(g, bar_choice().rows().size()).bounds.contains(x, y);
     // The menu and the plates take every scroll over them, at an end too:
     // the candidates, the dictation editor or the emoji grid under the menu
     // never move (R325).
@@ -566,7 +630,7 @@ std::optional<bool> App::bar_scroll(unsigned pointer, double dx, double dy) {
         return scroll.target != old;
     };
     if (on_menu) {
-        const auto m = shortcut_menu_geometry(g, profile_choice_.rows().size());
+        const auto m = shortcut_menu_geometry(g, bar_choice().rows().size());
         return step(menu_scroll_, m.row_height, m.scroll_limit);
     }
     if (bar && g.plate.contains(x, y)) {
@@ -582,7 +646,7 @@ std::optional<ScrollRoom> App::bar_scroll_room(double x, double y) const {
     const auto* bar = shown_profile();
     const auto g = bar_geometry(bar ? bar->buttons.size() : 0);
     if (bar_menu_) {
-        const auto m = shortcut_menu_geometry(g, profile_choice_.rows().size());
+        const auto m = shortcut_menu_geometry(g, bar_choice().rows().size());
         if (m.bounds.contains(x, y)) {
             return m.scroll_limit > 0 ? std::optional{ScrollRoom{menu_scroll_.target > 0,
                                                                  menu_scroll_.target < m.scroll_limit}}
@@ -597,8 +661,9 @@ std::optional<ScrollRoom> App::bar_scroll_room(double x, double y) const {
     return ScrollRoom{target > 0, target < g.scroll_limit};
 }
 void App::track_stream_session() {
-    const auto session =
-        output_.stream_session_target() ? std::optional<std::uint64_t>(native_request_) : std::nullopt;
+    const auto session = !play_bar_ && output_.stream_session_target()
+                             ? std::optional<std::uint64_t>(native_request_)
+                             : std::nullopt;
     if (session != stream_session_) {
         // A stream began, ended or another took its place: the last one's
         // app goes with it, and a run stops, as for another app (R359).
@@ -724,7 +789,7 @@ void App::tick_shortcut_bar(double now) {
     if (!nothing_local) {
         stream_focus_held_ = false;
     }
-    if (!dashboard_focus_known_ || stream_app_pending() || stream_focus_held_) {
+    if (play_bar_ || !dashboard_focus_known_ || stream_app_pending() || stream_focus_held_) {
         // nothing to compare
     } else if (focus.window != bar_focus_.window || focus.app != bar_focus_.app) {
         bar_focus_ = std::move(focus);
@@ -982,6 +1047,10 @@ void App::keep_found_name(const AppIdentity& app, const std::string& name) {
     settings_writer_.save_private(options_.app_name_record, serialize_app_name_record(name_record_));
 }
 std::string App::assign_unavailable() const {
+    if (play_bar_) {
+        return play_bar_->client->profiles().app.empty() ? tr("tooltip.shortcuts-assign-unknown")
+                                                         : std::string{};
+    }
     if (dashboard_focus_) {
         return tr("tooltip.shortcuts-assign-dashboard");
     }
@@ -1003,11 +1072,15 @@ std::string App::assign_unavailable() const {
     return {};
 }
 void App::assign_profile(std::size_t row) {
-    if (row >= shortcuts_.profiles.size() || !assign_unavailable().empty()) {
+    if (row >= bar_model().profiles.size() || !assign_unavailable().empty()) {
+        return;
+    }
+    const auto id = bar_model().profiles[row].id;
+    if (play_bar_) {
+        play_bar_->client->choose(id, true);
         return;
     }
     const auto app = *bar_focus_.app;
-    const auto id = shortcuts_.profiles[row].id;
     const auto* tie = shortcuts_.tie(app);
     ShortcutProfileChoice::Changes changes;
     if (tie && tie->profile == id) {
@@ -1144,6 +1217,12 @@ void App::press_shortcut_button(std::size_t index, double now, std::shared_ptr<H
     const auto profile_id = bar->id;
     auto action = bar->buttons[index].action;
     if (action.kind == ShortcutAction::Kind::Run) {
+        if (play_bar_) {
+            if (const auto& ref = bar->buttons[index].remote) {
+                play_bar_->client->press(profile_id, ref->id);
+            }
+            return;
+        }
         start_run_button(profile_id, index, bar->buttons[index]);
         return;
     }

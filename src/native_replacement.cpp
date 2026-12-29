@@ -488,6 +488,10 @@ void NativeReplacement::poll(double now) {
                       json_object_get_boolean(field("multiline")) != 0,
                       json_object_get_boolean(field("steam")) != 0,
                       json_object_get_boolean(field("stream")) != 0};
+            if (auto* pid = field("streamPid");
+                json_object_is_type(pid, json_type_int) && json_object_get_int(pid) > 0) {
+                state_.stream_pid = static_cast<unsigned>(json_object_get_int(pid));
+            }
             // Another streaming client, or none: the library's queue went with the last one, so
             // nothing sent before is still on its way (R433). A panel reopened in the same stream
             // keeps its client, and the estimates. A helper without the number sends none.
@@ -613,7 +617,11 @@ void NativeReplacement::poll(double now) {
     if (pending_id_ && !pending_result_ && now - pending_since_ > pending_limit_) {
         diagnostic("text-timeout", now, state_.request);
         pending_result_ = false;
-        force_fallback_ = true;
+        if (companion_text_) {
+            companion_.cancel();
+        } else {
+            force_fallback_ = true;
+        }
     }
     if (native_id_ && !native_result_ && now - native_since_ > 1.0) {
         diagnostic("key-timeout", now, state_.request);
@@ -708,6 +716,22 @@ void NativeReplacement::pace_stream_text(const std::string& text) {
         stream_last_down_ = -1;
     }
 }
+void NativeReplacement::companion(CompanionLink* link, double now) {
+    companion_.update(link, stream_session_target() ? state_.request : 0, now);
+    if (companion_.take_reset()) {
+        // The host releases its own holds on a target/session change.
+        // Never forward a late release or queued text to another target.
+        companion_keys_.clear();
+        reset_ = true;
+    }
+    if (companion_text_ && !pending_result_) {
+        if (auto reply = companion_.result(pending_id_)) {
+            pending_result_ = *reply;
+        } else if (!companion_.ready()) {
+            pending_result_ = false;
+        }
+    }
+}
 bool NativeReplacement::stream_key(std::uint64_t request, int code, int value) {
     if (value != 0) {
         // A press or a repeat's fresh press: on the way to the PC a while (R369).
@@ -763,6 +787,13 @@ void NativeReplacement::send(int code, int value) {
         local_.send(code, value);
         return;
     }
+    if (companion_keys_.contains(code)) {
+        if (value == 0) {
+            companion_keys_.erase(code);
+            companion_.key(code, 0);
+        }
+        return;
+    }
     // A streamed game takes real key presses, so every key and shortcut works there, unlike in a
     // Steam field. A key goes up through the session it went down in, whatever is routed by then.
     if (const auto pressed = stream_keys_.find(code); pressed != stream_keys_.end()) {
@@ -779,6 +810,12 @@ void NativeReplacement::send(int code, int value) {
         return;
     }
     if (remote_ && state_.stream) {
+        if (state_.active && stream_keys_.empty() && companion_.ready()) {
+            if (value == 1 && companion_.key(code, 1)) {
+                companion_keys_.insert(code);
+            }
+            return;
+        }
         if (value == 1 && state_.active && stream_key(state_.request, code, 1)) {
             stream_keys_.emplace(code, state_.request);
         }
@@ -841,7 +878,9 @@ Delivery NativeReplacement::deliver_key(int code, int value) {
         // The streaming client gives no answer per key, so a key that went out counts as delivered,
         // as on the local route. Reporting it as failed would discard the rest of a shortcut.
         send(code, value);
-        return value != 1 || stream_keys_.contains(code) ? Delivery::Success : Delivery::Failure;
+        return value != 1 || stream_keys_.contains(code) || companion_keys_.contains(code)
+                   ? Delivery::Success
+                   : Delivery::Failure;
     }
     if (native_id_) {
         if (native_code_ != code || native_value_ != value) {
@@ -872,6 +911,10 @@ Delivery NativeReplacement::deliver_key(int code, int value) {
 void NativeReplacement::cancel_delivery() {
     native_id_ = 0;
     native_result_.reset();
+    if (companion_text_) {
+        companion_.cancel();
+    }
+    companion_text_ = false;
     pending_id_ = 0;
     pending_result_.reset();
     pending_text_.clear();
@@ -903,6 +946,18 @@ bool NativeReplacement::commit_text(const std::string& text) {
         return false;
     }
     const auto id = ++sequence_;
+    if (state_.stream && stream_keys_.empty() && companion_.ready()) {
+        if (!companion_.text(id, text, private_text_)) {
+            return false;
+        }
+        companion_text_ = true;
+        pending_id_ = id;
+        pending_since_ = now_;
+        pending_limit_ = 3.5 + .1 * static_cast<double>(text.size());
+        pending_result_.reset();
+        pending_text_ = text;
+        return false;
+    }
     // "sent": the helper counts a stream text's wait from here, on the clock frames use (R257).
     if (!packet("{\"op\":\"text\",\"request\":" + std::to_string(state_.request) +
                 ",\"id\":" + std::to_string(id) + ",\"sent\":" + std::to_string(now_) +
@@ -925,6 +980,10 @@ bool NativeReplacement::commit_text(const std::string& text) {
     return false;
 }
 void NativeReplacement::cancel_text() {
+    if (companion_text_) {
+        companion_.cancel();
+    }
+    companion_text_ = false;
     local_.cancel_text();
     pending_id_ = 0;
     pending_result_.reset();
