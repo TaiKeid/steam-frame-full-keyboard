@@ -92,24 +92,51 @@ void session(const fs::path& worker, bool from_frame) {
         client = std::make_unique<SettingsSync>(worker, pc.config_dir, pc.models_dir, true);
     };
     connect();
-    auto accept = [](auto& service) {
+    const std::string headset(64, 'a');
+    server.headset(headset);
+    auto action = [](auto& service, std::string prefix) {
         for (auto& f : service.card().fields) {
-            if (f.action.value.starts_with("accept ")) {
+            if (f.action.value.starts_with(prefix)) {
                 return f.action.value;
             }
         }
         return std::string{};
     };
-    wait([&] { return !accept(server).empty() && !accept(*client).empty(); }, "pairing code missing");
-    check(accept(server) == accept(*client), "pairing codes did not match");
+    wait([&] { return client->notice().starts_with("Start pairing"); }, "idle state");
+    check(!fs::exists(root / "window"), "automatic pairing window");
+    client->command("start");
+    auto prompt = [&] { return fs::exists(root / "window") && !action(*client, "code").empty(); };
+    wait(prompt, "missing code window");
+    client->command("pair 123456");
+    wait([&] { return !action(*client, "wrong").empty(); }, "wrong code not rejected");
+    check(fs::exists(root / "window") && action(server, "forget ").empty() &&
+              action(*client, "forget ").empty(),
+          "wrong code closed prompt or stored a pairing");
     check(a.use_drag_to_move() != b.use_drag_to_move(), "unapproved write");
-    client->command(accept(*client));
-    server.command(accept(server));
+    check(write_private_file(root / "close", "close"), "mock close");
+    wait([&] { return !action(*client, "reopen").empty(); }, "closed prompt cannot be reopened");
+    client->command("retry");
+    wait(prompt, "Pair did not reopen the window");
+    client->command("pair 012345");
     wait([&] { return client->notice().starts_with("Choose"); }, "no direction choice");
     check(a.use_drag_to_move() != b.use_drag_to_move(), "copied before choosing");
     a.show_desktop_settings();
     b.show_settings();
     client->command(from_frame ? "frame" : "pc");
+    wait([&] { return client->notice().starts_with("Waiting for a paired"); }, "no idle link");
+    check(!fs::exists(root / "window") && a.use_drag_to_move() != b.use_drag_to_move(),
+          "pairing required VR or copied without VR");
+    check(write_private_file(root / "stream", "connected"), "mock stream");
+    client->headset(std::string(64, 'b'));
+    auto until = monotonic_seconds() + .65;
+    wait(
+        [&] {
+            check(a.use_drag_to_move() != b.use_drag_to_move() && client->notice() != "Connected",
+                  "wrong headset initiated sync");
+            return monotonic_seconds() > until;
+        },
+        "route timeout");
+    client->headset(headset);
     wait([&] { return server.notice() == "Connected" && client->notice() == "Connected"; },
          "first copy failed");
     check(a.use_drag_to_move() == !from_frame && b.use_drag_to_move() == !from_frame,
@@ -133,12 +160,28 @@ void session(const fs::path& worker, bool from_frame) {
     a.desktop_settings_action({ControlKind::Apply});
     wait([&] { return a.use_drag_to_move() == from_frame && b.use_drag_to_move() == from_frame; },
          "later desktop edit did not reach Frame");
+    client->headset({});
+    wait(
+        [&] {
+            return server.notice().starts_with("Waiting for a paired") &&
+                   client->notice().starts_with("Waiting for a paired");
+        },
+        "stream end");
     client.reset();
-    wait([&] { return server.notice() == "Waiting for the PC"; }, "disconnect");
+    wait([&] { return server.notice().starts_with("Waiting for a paired"); }, "disconnect");
     connect();
+    client->headset(headset);
     wait([&] { return client->notice() == "Connected"; }, "trusted reconnect prompted again");
     client->command("toggle");
     check(fs::exists(pc.config_dir / "sync-disabled"), "disable did not persist");
+    check(!action(*client, "forget ").empty(), "disable lost the pairing");
+    client->command("toggle");
+    wait([&] { return client->notice() == "Connected"; }, "toggle lost the pairing");
+    auto& side = from_frame ? server : *client;
+    side.command(action(side, "forget "));
+    wait([&] { return action(*client, "forget ").empty() && action(server, "forget ").empty(); },
+         "unpair did not propagate");
+    check(!fs::exists(root / "window"), "unpair started a new pairing");
 }
 } // namespace
 int main(int argc, char** argv) {

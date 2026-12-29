@@ -14,7 +14,6 @@
 namespace framekeyboard {
 namespace {
 constexpr auto disabled_file = "sync-disabled";
-constexpr auto code_prefix = "pair ";
 std::int64_t changed(const fs::path& path) {
     struct stat st{};
     if (stat(path.c_str(), &st)) {
@@ -77,9 +76,7 @@ ShortcutModel merge_profiles(ShortcutModel incoming, const ShortcutModel& local)
 SettingsSync::SettingsSync(fs::path worker, fs::path config, fs::path models, bool pc)
     : worker_(std::move(worker)), config_(std::move(config)), models_(std::move(models)), pc_(pc) {
     enabled_ = changed(config_ / disabled_file) == 0;
-    if (enabled_) {
-        start();
-    }
+    start();
 }
 SettingsSync::~SettingsSync() {
     stop();
@@ -104,6 +101,10 @@ void SettingsSync::stop() {
 void SettingsSync::start() {
     stop();
     state_ = "offline";
+    candidates_.clear();
+    if (!enabled_ && changed(config_ / ".sync/peers.json") <= 0) {
+        return;
+    }
     int pair[2]{};
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair)) {
         return;
@@ -111,9 +112,10 @@ void SettingsSync::start() {
     posix_spawn_file_actions_t actions;
     if (!posix_spawn_file_actions_init(&actions)) {
         std::string exe = "/usr/bin/python3", isolated = "-I", bytes = "-B", file = worker_,
-                    role = pc_ ? "pc" : "frame", dir = config_, models = models_;
+                    role = pc_ ? "pc" : "frame", dir = config_, models = models_, offline = "--offline";
         char* args[] = {exe.data(),  isolated.data(), bytes.data(),  file.data(),
-                        role.data(), dir.data(),      models.data(), nullptr};
+                        role.data(), dir.data(),      models.data(), enabled_ ? nullptr : offline.data(),
+                        nullptr};
         int pid{};
         if (!posix_spawn_file_actions_adddup2(&actions, pair[1], 3) &&
             !posix_spawn_file_actions_addclosefrom_np(&actions, 4) &&
@@ -126,6 +128,8 @@ void SettingsSync::start() {
     close(pair[1]);
     if (socket_ < 0) {
         close(pair[0]);
+    } else if (enabled_ && !headset_.empty()) {
+        send("route " + std::to_string(route_) + " " + headset_);
     }
 }
 void SettingsSync::send(const std::string& command) {
@@ -135,27 +139,62 @@ void SettingsSync::send(const std::string& command) {
         stop();
     }
 }
+void SettingsSync::headset(std::string id) {
+    if (headset_ != id) {
+        headset_ = std::move(id);
+        ++route_;
+        downloads_.clear();
+        if (enabled_) {
+            send("route " + std::to_string(route_) + " " + (headset_.empty() ? "-" : headset_));
+        }
+    }
+}
 std::string SettingsSync::notice() const {
     if (!enabled_) {
         return "Sync off";
     }
-    if (state_.starts_with(code_prefix)) {
-        return "Compare code  " + state_.substr(5, 5) + "  " + state_.substr(10);
+    if (state_ == "code") {
+        return "Enter the six digits shown in Gamescope on your Frame";
+    }
+    if (state_ == "wrong") {
+        return "Code didn’t match. Check the digits and try again.";
+    }
+    if (state_ == "reopen") {
+        return "Code window closed. Press Pair to show a new code on Frame.";
+    }
+    if (state_ == "prompt") {
+        return "Enter the Gamescope code on the PC";
+    }
+    if (state_ == "discover") {
+        return "Looking for a new Steam Frame";
+    }
+    if (state_ == "choose") {
+        return "Select a Steam Frame to pair";
+    }
+    if (state_ == "missing") {
+        return "No new Frame found. Check Device sync on Frame.";
+    }
+    if (state_ == "failed") {
+        return "Couldn’t pair. Check Frame and try again.";
+    }
+    if (state_ == "idle") {
+        return peers_.empty() ? "Start pairing to connect a Steam Frame"
+                              : "Waiting for a paired SteamVR connection";
     }
     if (state_ == "direction") {
         return "Choose which settings to copy first";
     }
-    if (state_ == "waiting") {
-        return pc_ ? "Confirm the code on Frame" : "Waiting for the PC";
+    if (state_ == "cooldown") {
+        return "Too many attempts. Wait 30 seconds before trying again.";
     }
-    if (state_ == "linked") {
+    if (state_.starts_with("linked ")) {
         return "Connected";
     }
     if (state_ == "looking") {
         return "Looking for Steam Frame";
     }
     if (state_ == "ready") {
-        return "Waiting for the PC";
+        return peers_.empty() ? "Start pairing on the PC" : "Waiting for a paired SteamVR connection";
     }
     if (state_ == "finish") {
         return "Finish editing and close Settings to sync";
@@ -184,27 +223,37 @@ SettingsCard SettingsSync::card() const {
     toggle.checked = enabled_;
     toggle.note = notice();
     if (enabled_) {
-        if (state_.starts_with(code_prefix)) {
-            add("accept", "Compare both screens", "Codes match");
-            add("reject", "", "Decline");
-            for (std::size_t i = 1; i <= 2; i++) {
-                result.fields[i].action.value += " " + state_.substr(5);
-            }
-        } else if (pc_ && state_ == "direction") {
+        if (pc_ && state_ == "direction") {
             add("frame", "Use Frame settings", "Frame → PC");
             add("pc", "Use PC settings", "PC → Frame");
+        } else if (pc_ && (state_ == "code" || state_ == "wrong" || state_ == "reopen")) {
+            // The desktop renders this row as an input and Pair button.
+            // The VR card never receives the entered digits.
+            add(state_, "", "Continue in PC settings");
+            result.fields.back().enabled = false;
+            add("cancel", "", "Cancel pairing");
+        } else if (pc_ && (state_ == "discover" || state_ == "choose")) {
+            if (state_ == "choose") {
+                for (auto& [id, name] : candidates_) {
+                    add("select " + id, name, "Select");
+                }
+            }
+            add("cancel", "", "Cancel pairing");
         } else {
+            if (pc_) {
+                add("start", "", "Start pairing");
+            }
             SettingField note{
                 "sync-note",
-                "After the first copy, the latest saved settings and shortcut profiles win. Missing "
-                "speech models download locally. Commands and scripts stay on this device.",
+                "Only the active SteamVR link syncs. Latest saved settings and shortcut profiles win. "
+                "Missing speech models download locally. Commands and scripts stay on this device.",
                 "", ControlStyle::Note};
             note.plain = true;
             result.fields.push_back(note);
         }
-        if (changed(config_ / ".sync/peer.json") > 0) {
-            add("forget", "Pair with a different device", "Forget pairing");
-        }
+    }
+    for (auto& [id, name] : peers_) {
+        add("forget " + id, state_ == "linked " + id ? "✓ " + name : name, "Unpair");
     }
     return result;
 }
@@ -216,7 +265,7 @@ void SettingsSync::command(const std::string& op) {
                 return;
             }
             enabled_ = false;
-            stop();
+            start();
         } else {
             std::error_code ec;
             fs::remove(path, ec);
@@ -225,17 +274,16 @@ void SettingsSync::command(const std::string& op) {
                 start();
             }
         }
-    } else if (enabled_ && op == "forget") {
-        stop();
-        std::error_code ec;
-        fs::remove(config_ / ".sync/peer.json", ec);
-        start();
-    } else if (enabled_ && ((state_ == "direction" && (op == "pc" || op == "frame")) ||
-                            (state_.starts_with(code_prefix) && (op == "accept " + state_.substr(5) ||
-                                                                 op == "reject " + state_.substr(5))))) {
+    } else if (op.starts_with("forget ") && peers_.contains(op.substr(7))) {
         send(op);
-        if (socket_ >= 0) {
-            state_ = "waiting";
+    } else if (enabled_ && pc_) {
+        const bool digits = (state_ == "code" || state_ == "wrong") && op.starts_with("pair ") &&
+                            op.size() == 11 &&
+                            op.find_first_not_of("0123456789", 5) == std::string::npos;
+        if (op == "cancel" || op == "start" || digits || (state_ == "reopen" && op == "retry") ||
+            (state_ == "choose" && op.starts_with("select ") && candidates_.contains(op.substr(7))) ||
+            (state_ == "direction" && (op == "pc" || op == "frame"))) {
+            send(op);
         }
     }
 }
@@ -311,11 +359,12 @@ void SettingsSync::apply(App& app, const std::string& id) {
     }
 }
 void SettingsSync::poll(App& app, double now) {
-    if (!enabled_ || now < next_) {
+    if (now < next_ || (!enabled_ && socket_ < 0)) {
         return;
     }
     next_ = now + .2;
     const auto old = state_;
+    bool lists_changed = false;
     if (socket_ < 0 && now >= retry_) {
         retry_ = now + 15;
         start();
@@ -339,13 +388,33 @@ void SettingsSync::poll(App& app, double now) {
             break;
         }
         const std::string event(buf, static_cast<std::size_t>(count));
-        if (event.starts_with("model ")) {
-            if (valid_device_model(event.substr(6))) {
-                downloads_.insert(event.substr(6));
+        if (event == "peers" || event == "candidates") {
+            (event == "peers" ? peers_ : candidates_).clear();
+            lists_changed = true;
+        } else if (event.starts_with("peer ") || event.starts_with("candidate ")) {
+            auto& list = event.starts_with("peer ") ? peers_ : candidates_;
+            const auto begin = event.find(' ') + 1, end = event.find(' ', begin);
+            if (end != std::string::npos) {
+                list[event.substr(begin, end - begin)] = event.substr(end + 1);
+                lists_changed = true;
             }
-        } else if (event.starts_with("apply ")) {
-            apply(app, event.substr(6));
+        } else if (event.starts_with("model ") || event.starts_with("apply ")) {
+            // Reject work still in the pipe from a previous VR connection.
+            const auto end = event.find(' ', 6);
+            if (!enabled_ || headset_.empty() || end == std::string::npos ||
+                event.substr(6, end - 6) != std::to_string(route_)) {
+                continue;
+            }
+            const auto item = event.substr(end + 1);
+            if (event.starts_with("apply ")) {
+                apply(app, item);
+            } else if (valid_device_model(item)) {
+                downloads_.insert(item);
+            }
         } else {
+            if (event == "ready" || event == "idle" || event == "looking" || event == "discover") {
+                downloads_.clear();
+            }
             state_ = event;
         }
     }
@@ -355,7 +424,7 @@ void SettingsSync::poll(App& app, double now) {
         downloads_.erase(downloads_.begin());
         app.start_download(model);
     }
-    if (old != state_) {
+    if (old != state_ || lists_changed) {
         app.update_settings_ui();
         app.dirty = true;
     }

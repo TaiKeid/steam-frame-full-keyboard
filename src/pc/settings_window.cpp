@@ -75,7 +75,29 @@ bool SettingsWindow::tick() {
     if (page != page_) {
         page_change(page);
     }
-    text_input(focused() && (page_ == Page::Address || search_focus_));
+    std::string pairing;
+    if (page_ == Page::Fields && tab_ == "sync") {
+        for (const auto& card : app_.settings_fields().cards()) {
+            if (card.id == "sync") {
+                for (const auto& field : card.fields) {
+                    if (field.id == "sync-code" || field.id == "sync-wrong" ||
+                        field.id == "sync-reopen") {
+                        pairing = field.id;
+                    }
+                }
+            }
+        }
+    }
+    if (pairing != pairing_) {
+        pairing_ = pairing;
+        digits_.clear();
+        if (!pairing_.empty()) {
+            body_.offset = 0;
+        }
+        redraw_ = true;
+    }
+    text_input(focused() && (page_ == Page::Address || search_focus_ ||
+                             (!pairing_.empty() && pairing_ != "sync-reopen")));
     // Content updates (including sync, previews and download progress) are
     // not navigation. Keep a valid menu, scroll position and active page.
     if (app_.settings_fields().revision() != revision_ || app_.desktop_revision() != desktop_revision_) {
@@ -103,6 +125,15 @@ std::optional<SettingsWindow::Hit> SettingsWindow::at(double x, double y) const 
     }
     return {};
 }
+void SettingsWindow::submit_pairing() {
+    if (pairing_ == "sync-reopen") {
+        app_.desktop_settings_action({ControlKind::DeviceSync, 0, "retry"});
+    } else if (!pairing_.empty() && digits_.size() == 6) {
+        app_.desktop_settings_action({ControlKind::DeviceSync, 0, "pair " + digits_});
+    }
+    digits_.clear();
+    redraw_ = true;
+}
 void SettingsWindow::key(SDL_Keycode k) {
     if (language_drag_) {
         if (k == SDLK_ESCAPE) {
@@ -111,7 +142,10 @@ void SettingsWindow::key(SDL_Keycode k) {
         return;
     }
     if (k == SDLK_ESCAPE) {
-        if (!menu_.empty()) {
+        if (!pairing_.empty()) {
+            digits_.clear();
+            app_.desktop_settings_action({ControlKind::DeviceSync, 0, "cancel"});
+        } else if (!menu_.empty()) {
             menu_.clear();
         } else if (search_focus_) {
             search_focus_ = false;
@@ -121,6 +155,12 @@ void SettingsWindow::key(SDL_Keycode k) {
             app_.back();
         } else {
             app_.close_desktop_settings();
+        }
+    } else if (!pairing_.empty()) {
+        if (k == SDLK_BACKSPACE && !digits_.empty()) {
+            digits_.pop_back();
+        } else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) {
+            submit_pairing();
         }
     } else if (!menu_.empty() && dropdown_) {
         const auto& list = dropdown_->choices;
@@ -206,6 +246,12 @@ void SettingsWindow::event(const SDL_Event& e) {
                 if (g_ascii_isalnum(c) || std::string_view(".-:/[]").find(c) != std::string_view::npos) {
                     app_.desktop_settings_action(
                         {ControlKind::AddressKey, 0, std::string(1, g_ascii_tolower(c))});
+                }
+            }
+        } else if (!pairing_.empty() && pairing_ != "sync-reopen") {
+            for (char c : std::string_view(e.text.text)) {
+                if (c >= '0' && c <= '9' && digits_.size() < 6) {
+                    digits_.push_back(c);
                 }
             }
         } else if (search_focus_ && search_.size() < 128 && g_utf8_validate(e.text.text, -1, nullptr)) {
@@ -344,6 +390,8 @@ void SettingsWindow::activate(const Hit& item) {
         app_.close_desktop_settings();
     } else if (id == "back") {
         app_.back();
+    } else if (id == "pair") {
+        submit_pairing();
     } else if (id == "search") {
         search_focus_ = true;
     } else if (id == "clear-search") {
@@ -566,6 +614,25 @@ void SettingsWindow::fields(cairo_t* cr, const SettingsCard& card) {
         Rect r{x, y, 931 - x, step - 7};
         y += step;
         if (r.y > bottom || r.y + r.height < top) {
+            continue;
+        }
+        if (!pairing_.empty() && f.id == pairing_) {
+            const bool reopen = pairing_ == "sync-reopen";
+            fill(cr, r, box, 10);
+            label(cr, reopen ? "Show a new code on Frame" : "Pairing code", {x + 18, r.y, 255, r.height},
+                  16);
+            if (!reopen) {
+                for (std::size_t i = 0; i < 6; ++i) {
+                    Rect cell{526. + static_cast<double>(i) * 38 + (i >= 3 ? 10 : 0), r.y + 8, 32, 43};
+                    fill(cr, cell, well, 6);
+                    if (i < digits_.size()) {
+                        label(cr, digits_.substr(i, 1), cell, 21, ink, PANGO_ALIGN_CENTER);
+                    } else if (i == digits_.size() && focused()) {
+                        outline(cr, cell, accent, 6);
+                    }
+                }
+            }
+            button(cr, {784, r.y + 9, 128, 41}, "Pair", "pair", {}, true, reopen || digits_.size() == 6);
             continue;
         }
         bool note = f.style == ControlStyle::Note;

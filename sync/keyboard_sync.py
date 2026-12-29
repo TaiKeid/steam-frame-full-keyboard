@@ -1,4 +1,4 @@
-"""Full Keyboard peer worker. Only the owning app can approve a peer or apply a draft."""
+"""Pair on explicit request. Exchange drafts only on the current SteamVR link."""
 import argparse
 import asyncio
 import hashlib
@@ -17,8 +17,8 @@ import time
 
 PORT = 48732
 MAX = 768 * 1024
-DISCOVERY = b"FullKeyboard/1 PC"
-RESPONSE = b"FullKeyboard/1 Frame"
+DISCOVERY = b"FullKeyboard/2 PC"
+RESPONSE = b"FullKeyboard/2 Frame"
 # Server URLs, credentials, system integration, placement and PC input routes
 # are intentionally machine-local. No learned data or executable payloads.
 PREFS = set("""remember_last_language hide_numpad background_surface hover_fade curved_keyboard
@@ -114,7 +114,6 @@ class Replica:
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.record = self.root / "revision.json"
         self.meta = read(self.record, {})
-        self.peer = self.root / "peer.json"
         self.cache = None
         self.files = (config / "config.json", config / "shortcuts.json")
 
@@ -218,11 +217,102 @@ def server_context(root):
     return ctx, digest(ssl.PEM_cert_to_DER_cert(cert.read_text()))
 
 
-def comparison(cert, commitment, challenge):
-    # Both sides commit to the Frame certificate and the PC credential
-    # before the Frame generates a fresh, unpredictable pairing challenge.
-    raw = encode(["Full Keyboard pairing 1", cert, commitment, challenge])
-    return f"{int(digest(raw),16) % 10**10:010}"
+def label(value):
+    # A peer supplies only a display label, never an action, path or UI identifier.
+    return "".join(c for c in str(value)[:32] if c.isascii() and (c.isalnum() or c in "-_.")) or "Device"
+
+
+def hex_id(value):
+    if not isinstance(value, str) or len(value) != 64 or any(c not in "abcdef0123456789" for c in value):
+        raise ValueError
+    return value
+
+
+def proof(code, side, cert, commitment, challenge):
+    data = encode(["Full Keyboard pairing 2", side, cert, commitment, challenge])
+    return hmac.digest(code.encode("ascii"), data, "sha256").hex()
+
+
+def stream_host():
+    # VR Link has one connected UDP socket to the streaming PC. Linux
+    # reports IPv4 and dual-stack sockets in different tables, with each
+    # 32-bit word in native byte order. Ignore listeners and ambiguous routes.
+    hosts = set()
+    for table in ("/proc/net/udp", "/proc/net/udp6"):
+        try:
+            with open(table, encoding="ascii") as sockets:
+                for line in sockets:
+                    fields = line.split()
+                    if len(fields) < 4 or fields[3] != "01":
+                        continue
+                    addr, port = fields[2].split(":")
+                    if int(port, 16) != 10400 or int(fields[1].split(":")[1], 16) != 10400:
+                        continue
+                    raw = b"".join(struct.pack("=I", int(addr[i:i+8], 16))
+                                   for i in range(0, len(addr), 8))
+                    ip = ipaddress.ip_address(raw)
+                    hosts.add(str(getattr(ip, "ipv4_mapped", None) or ip))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, IndexError):
+            return None
+    return hosts.pop() if len(hosts) == 1 else None
+
+
+def local_interface(address):
+    # Discovery can use a VPN even when the VR stream uses Wi-Fi. Check
+    # the numeric stream address locally without publishing an interface list.
+    try:
+        ip = ipaddress.ip_address(address)
+        if not ip.is_unspecified and not ip.is_multicast:
+            family = socket.AF_INET if ip.version == 4 else socket.AF_INET6
+            with socket.socket(family, socket.SOCK_DGRAM) as probe:
+                probe.bind((str(ip), 0))
+                return True
+    except (ValueError, TypeError, OSError):
+        pass
+    return False
+
+
+class Links:
+    def __init__(self, replica, ui):
+        self.path = replica.root / "peers.json"
+        self.ui = ui
+        self.pc = replica.role == "pc"
+        data = read(self.path, {})
+        self.saved = data.get("links", {})
+        self.revoked = data.get("revoked", {})
+        old = replica.root / "peer.json"
+        if old.exists():
+            if not self.path.exists():
+                peer = read(old, {})
+                key = digest(peer["token"].encode()) if self.pc else peer["commitment"]
+                peer["name"] = "Steam Frame" if self.pc else "PC"
+                if self.pc:
+                    peer["initial"] = "ask" if peer.get("initial") else "auto"
+                self.saved[hex_id(key)[:16]] = peer
+                self.save()
+            old.unlink()
+
+    def publish(self):
+        self.ui.state("peers")
+        for key, peer in self.saved.items():
+            self.ui.state(f'peer {key} {peer["name"]} · {key[:4]}')
+
+    def save(self):
+        write(self.path, {"links": self.saved, "revoked": self.revoked})
+
+    def forget(self, key, remote=False):
+        peer = self.saved.pop(key, None)
+        if not peer:
+            return
+        if self.pc and not remote:
+            # This receipt can only remove the matching link. Erase the
+            # reusable login token immediately, even while offline.
+            self.revoked[key] = {"certificate": peer["certificate"],
+                                 "receipt": digest(("forget:" + peer["token"]).encode())}
+        self.save()
+        self.publish()
 
 
 def version(value):
@@ -250,47 +340,77 @@ class Control:
             msg = await self.loop.sock_recv(self.sock, 128)
             if not msg:
                 return
-            await self.inbox.put(msg.decode())
+            self.command(msg.decode())
 
     async def wait(self, options, timeout=180):
         async def answer():
             while True:
                 reply = await self.inbox.get()
-                if reply in options:
+                matches = options(reply) if callable(options) else reply in options
+                if matches:
                     return reply
         return await asyncio.wait_for(answer(), timeout)
+
+
+NETWORK_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError,
+                  asyncio.IncompleteReadError, asyncio.TimeoutError)
 
 
 class Service:
     def __init__(self, replica, control):
         self.r, self.ui = replica, control
-        self.busy = False
+        self.links = Links(replica, control)
+        self.ui.command = self.command
+        self.generation, self.headset = "0", None
+        self.changed = asyncio.Event()
+        self.pairing = False
+        self.job = self.session = self.prompt = None
+        self.active = None
         self.pause_until = 0
         self.serial = 0
+        self.status = "idle"
+        self.last_address = None
+        self.links.publish()
+
+    def command(self, message):
+        if message.startswith("route "):
+            _, self.generation, device = message.split()
+            self.headset = None if device == "-" else hex_id(device)
+            if self.session:
+                self.session.cancel()
+            if self.pairing:
+                return
+        elif message.startswith("forget "):
+            key = message[7:]
+            self.links.forget(key)
+            if self.active == key and self.session:
+                self.session.cancel()
+            if self.r.role == "frame" or (self.pairing and self.active != key):
+                return
+            self.pairing = False
+        elif message in ("start", "cancel") and self.r.role == "pc":
+            if (message == "start") == self.pairing:
+                return
+            self.pairing = message == "start"
+            self.status = "idle"
+        else:
+            self.ui.inbox.put_nowait(message)
+            return
+        if self.job:
+            self.job.cancel()
+        self.changed.set()
 
     async def window(self, code):
+        # One Gamescope window per challenge. Only the private pipe carries
+        # the digits. Parent exit or cancellation also closes the window.
         helper = Path(__file__).resolve().parents[3] / "lib/framekeyboard/framekeyboard-pair"
-        if self.r.role != "frame" or not helper.is_file():
-            return None
-        # No code in process arguments or logs. Closing stdin also retires
-        # the standalone dialog if its owning worker disappears.
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                str(helper), stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-        except OSError:
-            return None
+        proc = await asyncio.create_subprocess_exec(
+            str(helper), stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
         try:
             proc.stdin.write(code.encode("ascii"))
             await proc.stdin.drain()
-            result = await proc.wait()
-            if result == 0:
-                return "accept " + code
-            if result == 2:
-                return "reject " + code
-            return None
-        except (BrokenPipeError, ConnectionError):
-            return None
+            return await proc.wait()
         finally:
             proc.stdin.close()
             try:
@@ -300,90 +420,162 @@ class Service:
                     proc.kill()
                 await proc.wait()
 
-    async def approve(self, code, reader=None):
-        self.ui.state("pair " + code)
-        card = asyncio.create_task(self.ui.wait({"accept " + code, "reject " + code}))
-        dialog = asyncio.create_task(self.window(code))
-        tasks = {card, dialog}
-        try:
-            pending = tasks.copy()
-            while True:
-                done, pending = await asyncio.wait(pending, timeout=.25,
-                                                   return_when=asyncio.FIRST_COMPLETED)
-                if reader is not None and reader.at_eof():
-                    raise ConnectionError
-                if card in done:
-                    reply = card.result()
-                    break
-                if dialog in done and dialog.result():
-                    reply = dialog.result()
-                    break
-        finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-        if reply.startswith("reject"):
-            self.pause_until = time.monotonic() + 60
+    async def server_pair(self, reader, writer, cert, first):
+        if time.monotonic() < self.pause_until:
+            await send(writer, cooldown=True)
+            return
+        if self.prompt or not self.headset:
             raise ValueError
-        self.ui.state("waiting")
-
-    async def server_auth(self, reader, writer, fingerprint):
-        first = await receive(reader, 6)
-        known = read(self.r.peer, None)
-        if known:
-            if not hmac.compare_digest(known["commitment"], digest(first["token"].encode())):
-                raise ValueError
-        else:
-            committed = first["commitment"]
-            if len(committed) != 64 or not isinstance(committed, str):
-                raise ValueError
-            challenge = secrets.token_hex(32)
+        committed = hex_id(first["commitment"])
+        key = committed[:16]
+        if key in self.links.saved:
+            raise ValueError
+        code = f"{secrets.randbelow(1000000):06}"
+        challenge = secrets.token_hex(32)
+        self.prompt = asyncio.create_task(self.window(code))
+        self.ui.state("prompt")
+        try:
             await send(writer, challenge=challenge)
-            await self.approve(comparison(fingerprint, committed, challenge), reader)
-            await send(writer, approved=True)
-            token = (await receive(reader, 185))["token"]
-            if not hmac.compare_digest(committed, digest(token.encode())):
+            # A wrong entry leaves this exact window open. Limit guesses per
+            # challenge and fail closed on a simultaneous window close.
+            for attempt in range(3):
+                answer = asyncio.create_task(receive(reader, 180))
+                try:
+                    await asyncio.wait({answer, self.prompt}, return_when=asyncio.FIRST_COMPLETED)
+                    if self.prompt.done():
+                        await send(writer, closed=self.prompt.result() == 2)
+                        return
+                    packet = answer.result()
+                finally:
+                    answer.cancel()
+                    await asyncio.gather(answer, return_exceptions=True)
+                expected = proof(code, "pc", cert, committed, challenge)
+                if hmac.compare_digest(expected, hex_id(packet["proof"])):
+                    break
+                if attempt == 2:
+                    self.pause_until = time.monotonic() + 30
+                    await send(writer, cooldown=True)
+                    return
+                await send(writer, wrong=True)
+            await send(writer, proof=proof(code, "frame", cert, committed, challenge))
+            token = hex_id((await receive(reader, 6))["token"])
+            if self.prompt.done() or not hmac.compare_digest(committed, digest(token.encode())):
                 raise ValueError
-            write(self.r.peer, {"commitment": committed})
-        await send(writer, ready=True)
+            self.links.saved[key] = {"name": label(first.get("name", "PC")), "commitment": committed,
+                                     "remove": digest(digest(("forget:" + token).encode()).encode())}
+            self.links.save()
+            self.links.publish()
+            await send(writer, paired=True, device=self.headset)
+        finally:
+            self.prompt.cancel()
+            await asyncio.gather(self.prompt, return_exceptions=True)
+            self.prompt = None
+            self.ui.state("linked " + self.active if self.session else "ready")
 
-    async def client_auth(self, reader, writer):
-        fingerprint = digest(writer.get_extra_info("ssl_object").getpeercert(binary_form=True))
-        peer = read(self.r.peer, None)
-        if peer:
-            # No credentials or settings before the pinned identity matches.
-            if not hmac.compare_digest(peer["certificate"], fingerprint):
-                raise ValueError
-            await send(writer, token=peer["token"])
-        else:
-            token = secrets.token_hex(32)
-            commitment = digest(token.encode())
-            await send(writer, commitment=commitment)
-            challenge = (await receive(reader))["challenge"]
-            await self.approve(comparison(fingerprint, commitment, challenge), reader)
-            if (await receive(reader, 185)).get("approved") is not True:
+    async def enter_code(self, reader, writer, cert):
+        token = secrets.token_hex(32)
+        commitment = digest(token.encode())
+        await send(writer, action="pair", commitment=commitment, name=label(socket.gethostname()))
+        greeting = await receive(reader)
+        if greeting.get("cooldown") is True:
+            self.status = "cooldown"
+            return None
+        challenge = hex_id(greeting["challenge"])
+        self.ui.state("code")
+        while True:
+            code = None
+            closed = asyncio.create_task(receive(reader, 190))
+            typed = asyncio.create_task(self.ui.wait(lambda s: s.startswith("pair ")))
+            try:
+                await asyncio.wait({typed, closed}, return_when=asyncio.FIRST_COMPLETED)
+                if not closed.done():
+                    code = typed.result()[5:]
+                    if len(code) != 6 or not code.isascii() or not code.isdigit():
+                        raise ValueError
+                    await send(writer, proof=proof(code, "pc", cert, commitment, challenge))
+                response = await closed
+            finally:
+                for task in (closed, typed):
+                    task.cancel()
+                await asyncio.gather(closed, typed, return_exceptions=True)
+            if response.get("closed") is True:
+                return None
+            if response.get("cooldown") is True:
+                self.status = "cooldown"
+                return None
+            if response.get("wrong") is True:
+                self.ui.state("wrong")
+                continue
+            if code is None or not hmac.compare_digest(
+                    proof(code, "frame", cert, commitment, challenge), hex_id(response["proof"])):
                 raise ValueError
             await send(writer, token=token)
-            peer = {"certificate": fingerprint, "token": token, "initial": True}
-        if (await receive(reader)).get("ready") is not True:
-            raise ValueError
-        if peer.get("initial"):
-            write(self.r.peer, peer)
-            self.ui.state("direction")
-            direction = await self.ui.wait({"pc", "frame"}, 300)
-            await send(writer, direction=direction)
-            return direction
-        await send(writer, direction="auto")
-        return "auto"
+            reply = await receive(reader)
+            if reply.get("paired") is not True:
+                raise ValueError
+            return commitment[:16], {"certificate": cert, "token": token, "initial": "ask",
+                                     "device": hex_id(reply["device"])}
+
+    async def pair(self, candidates):
+        if not candidates:
+            self.status = "missing"
+            return
+        if len(candidates) > 1:
+            self.ui.state("candidates")
+            for cert, (_, name) in candidates.items():
+                self.ui.state(f"candidate {cert} {name} · {cert[:4]}")
+            self.ui.state("choose")
+            cert = (await self.ui.wait({"select " + c for c in candidates}))[7:]
+        else:
+            cert = next(iter(candidates))
+        address, name = candidates[cert]
+        self.status = "idle"
+        while True:
+            reader, writer, pin = await self.connect(address)
+            try:
+                if cert != pin:
+                    raise ValueError
+                paired = await self.enter_code(reader, writer, cert)
+            finally:
+                writer.close()
+            if paired:
+                break
+            if self.status == "cooldown":
+                return
+            self.ui.state("reopen")
+            await self.ui.wait({"retry"}, None)
+        key, peer = paired
+        peer["name"] = name
+        self.links.saved[key] = peer
+        self.links.save()
+        self.links.publish()
+        self.last_address = address
+        self.status = "idle"
+
+    async def direction(self, key):
+        self.active = key
+        self.ui.state("direction")
+        choice = await self.ui.wait({"pc", "frame"}, None)
+        self.links.saved[key]["initial"] = choice
+        self.links.save()
+        self.active = None
+        self.status = "idle"
+
+    def check_route(self):
+        if not self.headset or self.active not in self.links.saved:
+            raise ConnectionError
+        if self.r.role == "frame" and (not self.host or stream_host() != self.host):
+            raise ConnectionError
 
     async def import_data(self, packet, original):
+        self.check_route()
         incoming = version(packet["version"])
         if self.r.version() != original:
             raise ValueError
         self.serial += 1
         key = str(self.serial)
         self.r.stage(packet["data"], self.r.cache[0], key)
-        self.ui.state("apply " + key)
+        self.ui.state(f"apply {self.generation} {key}")
         reply = await self.ui.wait({"saved " + key, "busy " + key, "invalid " + key}, 12)
         if reply.startswith("busy"):
             self.ui.state("finish")
@@ -399,7 +591,8 @@ class Service:
             raise ValueError
         # Deleting a model affects this device only. Request a missing model
         # on first sync or when the peer actually adds it, not every poll.
-        old = self.r.meta.get("models", [])
+        peer = self.links.saved[self.active]
+        old = peer.get("models", [])
         if available == old:
             return
         fresh = set(available) - set(old) - set(self.r.inventory())
@@ -407,15 +600,17 @@ class Service:
             fresh.remove("nano")
             fresh.add(next((m for m in available if m in MODELS), "small-q8_0"))
         for model in sorted(fresh):
-            self.ui.state("model " + model)
-        self.r.meta["models"] = available
-        write(self.r.record, self.r.meta)
+            self.ui.state(f"model {self.generation} {model}")
+        peer["models"] = available
+        self.links.save()
 
     async def exchange(self, reader, writer, initial):
         while True:
+            self.check_route()
             here = self.r.summary()
             await send(writer, **here)
             there = await receive(reader, 35)
+            self.check_route()
             remote = version(there["version"])
             local = here["version"]
             source = initial
@@ -435,41 +630,71 @@ class Service:
                 packet = await receive(reader)
                 success = await self.import_data(packet, local)
                 await send(writer, saved=success)
+            self.check_route()
             if success:
                 if initial != "auto" and self.r.role == "pc":
-                    peer = read(self.r.peer, None)
-                    peer["initial"] = False
-                    write(self.r.peer, peer)
+                    self.links.saved[self.active]["initial"] = "auto"
+                    self.links.save()
                 initial = "auto"
                 self.models(there["models"])
-                self.ui.state("linked")
+                self.ui.state("linked " + self.active)
             elif source == self.r.role:
                 self.ui.state("peer_busy")
             await asyncio.sleep(2)
 
     async def serve_one(self, reader, writer, fingerprint):
-        if self.busy or time.monotonic() < self.pause_until or not local_ip(writer.get_extra_info("peername")[0]):
-            writer.close()
-            return
-        self.busy = True
         try:
-            await self.server_auth(reader, writer, fingerprint)
-            self.ui.state("waiting")
-            choice = (await receive(reader, 310))["direction"]
+            if not local_ip(writer.get_extra_info("peername")[0]):
+                return
+            first = await receive(reader, 6)
+            action = first["action"]
+            if action == "hello":
+                await send(writer, name=label(socket.gethostname()),
+                           gone=first.get("link") not in self.links.saved)
+                return
+            if action == "pair":
+                await self.server_pair(reader, writer, fingerprint, first)
+                return
+            key = first["link"]
+            peer = self.links.saved.get(key)
+            if not peer:
+                await send(writer, gone=True)
+                return
+            if action == "forget":
+                if hmac.compare_digest(peer.get("remove", ""), digest(hex_id(first["receipt"]).encode())):
+                    self.links.forget(key, remote=True)
+                    if self.active == key and self.session:
+                        self.session.cancel()
+                    await send(writer, gone=True)
+                return
+            if action != "sync" or self.session or not self.headset:
+                return
+            if not hmac.compare_digest(peer["commitment"], digest(hex_id(first["token"]).encode())):
+                return
+            self.host = stream_host()
+            if not self.host:
+                return
+            self.session = asyncio.current_task()
+            self.active = key
+            await send(writer, device=self.headset, host=self.host)
+            choice = (await receive(reader))["direction"]
             if choice not in ("pc", "frame", "auto"):
-                raise ValueError
+                return
             await self.exchange(reader, writer, choice)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, asyncio.IncompleteReadError):
+        except NETWORK_ERRORS:
             pass
         finally:
             writer.close()
-            self.busy = False
-            self.ui.state("ready")
+            if self.session == asyncio.current_task():
+                self.session = self.active = None
+                self.ui.state("prompt" if self.prompt else "ready")
 
     async def frame(self):
         ctx, fingerprint = server_context(self.r.root)
+
         async def accept(reader, writer):
             await self.serve_one(reader, writer, fingerprint)
+
         server = await asyncio.start_server(accept, "0.0.0.0", PORT, ssl=ctx, ssl_handshake_timeout=5)
         transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
             Discovery, local_addr=("0.0.0.0", PORT))
@@ -480,58 +705,154 @@ class Service:
         finally:
             transport.close()
 
-    async def pc(self):
+    async def addresses(self):
         loop = asyncio.get_running_loop()
         queue = asyncio.Queue(16)
         transport, _ = await loop.create_datagram_endpoint(lambda: Discovery(queue),
             local_addr=("0.0.0.0", 0), allow_broadcast=True)
+        hosts = set()
+        try:
+            transport.sendto(DISCOVERY, ("255.255.255.255", PORT))
+            for name in ("steam-frame", "steam-frame.local"):
+                try:
+                    answers = await asyncio.wait_for(loop.getaddrinfo(name, PORT,
+                        family=socket.AF_INET, type=socket.SOCK_STREAM), 1.2)
+                    hosts.update(item[4][0] for item in answers if local_ip(item[4][0]))
+                    if hosts:
+                        break
+                except OSError:
+                    pass
+            await asyncio.sleep(.35)
+            while not queue.empty():
+                hosts.add(queue.get_nowait())
+        finally:
+            transport.close()
+        if self.last_address:
+            hosts.add(self.last_address)
+        return sorted(hosts, key=lambda a: a != self.last_address)
+
+    async def connect(self, address):
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        # The first connection is verified by comparing codes on the two
-        # screens. Subsequent connections verify the stored certificate pin.
+        # First use requires the Frame-only code. Always check the stored
+        # certificate pin before disclosing a credential or removal receipt.
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         ctx.minimum_version = ssl.TLSVersion.TLSv1_3
-        known_address = None
-        try:
-            while True:
-                self.ui.state("looking")
-                hosts = set()
-                if known_address:
-                    hosts.add(known_address)
-                transport.sendto(DISCOVERY, ("255.255.255.255", PORT))
-                if not known_address:
-                    for name in ("steam-frame", "steam-frame.local"):
-                        try:
-                            answers = await asyncio.wait_for(loop.getaddrinfo(name, PORT,
-                                family=socket.AF_INET, type=socket.SOCK_STREAM), 1.2)
-                            hosts.update(item[4][0] for item in answers if local_ip(item[4][0]))
-                            if hosts:
-                                break
-                        except OSError:
-                            pass
-                await asyncio.sleep(.35)
-                while not queue.empty():
-                    hosts.add(queue.get_nowait())
-                for address in sorted(hosts, key=lambda a: a != known_address):
-                    if time.monotonic() < self.pause_until:
-                        break
-                    writer = None
-                    try:
-                        reader, writer = await asyncio.wait_for(asyncio.open_connection(
-                            address, PORT, ssl=ctx, server_hostname="framekeyboard", ssl_handshake_timeout=3), 4)
-                        direction = await self.client_auth(reader, writer)
-                        known_address = address
-                        await self.exchange(reader, writer, direction)
-                    except (OSError, ValueError, KeyError, TypeError, AttributeError, asyncio.IncompleteReadError):
-                        if known_address == address:
-                            known_address = None
-                    finally:
-                        if writer:
-                            writer.close()
-                        self.ui.state("looking")
-                await asyncio.sleep(4)
-        finally:
-            transport.close()
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(
+            address, PORT, ssl=ctx, server_hostname="framekeyboard", ssl_handshake_timeout=3), 4)
+        pin = digest(writer.get_extra_info("ssl_object").getpeercert(binary_form=True))
+        return reader, writer, pin
+
+    async def revoke(self, address, cert):
+        for key, revocation in list(self.links.revoked.items()):
+            if cert != revocation["certificate"]:
+                continue
+            reader, writer, pin = await self.connect(address)
+            try:
+                if pin != cert:
+                    raise ValueError
+                await send(writer, action="forget", link=key, receipt=revocation["receipt"])
+                if (await receive(reader)).get("gone") is True:
+                    del self.links.revoked[key]
+                    self.links.save()
+            finally:
+                writer.close()
+
+    def matches(self, peer):
+        return self.headset and peer.get("device", self.headset) == self.headset
+
+    async def resume(self, reader, writer, key, address):
+        peer = self.links.saved[key]
+        await send(writer, action="sync", link=key, token=peer["token"])
+        reply = await receive(reader)
+        if reply.get("gone") is True:
+            self.links.forget(key, remote=True)
+            self.status = "idle"
+            return
+        if reply.get("device") != self.headset or not local_interface(reply.get("host")):
+            return
+        if "device" not in peer:
+            peer["device"] = self.headset
+            self.links.save()
+        self.active = key
+        self.last_address = address
+        await send(writer, direction=peer["initial"])
+        await self.exchange(reader, writer, peer["initial"])
+
+    async def scan(self):
+        candidates = {}
+        if self.pairing:
+            self.ui.state("discover")
+        elif self.headset and self.links.saved:
+            self.ui.state("looking")
+        for address in await self.addresses():
+            writer = None
+            try:
+                reader, writer, cert = await self.connect(address)
+                await self.revoke(address, cert)
+                known = next((key for key, peer in self.links.saved.items()
+                              if peer["certificate"] == cert), None)
+                if self.pairing and cert not in candidates:
+                    # Frame may have unpaired while the PC was offline.
+                    await send(writer, action="hello", link=known)
+                    hello = await receive(reader, 4)
+                    if known and hello.get("gone") is True:
+                        self.links.forget(known, remote=True)
+                        known = None
+                    if not known:
+                        candidates[cert] = (address, label(hello["name"]))
+                elif not self.pairing and known and self.matches(self.links.saved[known]):
+                    await self.resume(reader, writer, known, address)
+            except NETWORK_ERRORS:
+                pass
+            finally:
+                self.active = None
+                if writer:
+                    writer.close()
+        if self.pairing:
+            await self.pair(candidates)
+
+    async def pc(self):
+        # Idle unpaired PCs never discover or request a code. One task owns
+        # the PC link at a time, including its first-copy decision.
+        while True:
+            self.changed.clear()
+            while not self.ui.inbox.empty():
+                self.ui.inbox.get_nowait()
+            ask = next((k for k, p in self.links.saved.items() if p["initial"] == "ask"), None)
+            live = any(self.matches(p) for p in self.links.saved.values())
+            pairing = self.pairing
+            if ask and not pairing:
+                self.job = asyncio.create_task(self.direction(ask))
+            elif pairing or live or self.links.revoked:
+                self.job = asyncio.create_task(self.scan())
+            else:
+                self.ui.state(self.status)
+                await self.changed.wait()
+                continue
+            try:
+                await self.job
+            except asyncio.CancelledError:
+                if not self.changed.is_set():
+                    raise
+            except NETWORK_ERRORS:
+                self.status = "failed" if pairing else "idle"
+            finally:
+                self.job = None
+                self.active = None
+            if self.changed.is_set():
+                continue
+            if pairing:
+                self.pairing = False
+                self.ui.state(self.status)
+                continue
+            if ask:
+                continue
+            self.ui.state("looking" if live else self.status)
+            try:
+                await asyncio.wait_for(self.changed.wait(), 4 if live else 60)
+            except asyncio.TimeoutError:
+                pass
 
 
 async def main():
@@ -540,11 +861,15 @@ async def main():
     args.add_argument("role", choices=["pc", "frame"])
     args.add_argument("config", type=Path)
     args.add_argument("models", type=Path)
+    args.add_argument("--offline", action="store_true")
     options = args.parse_args()
     sock = socket.socket(fileno=3)
     ui = Control(sock)
     replica = Replica(options.config, options.models, options.role)
     service = Service(replica, ui)
+    if options.offline:
+        await ui.listen()
+        return
     tasks = [asyncio.create_task(ui.listen()),
              asyncio.create_task(service.pc() if options.role == "pc" else service.frame())]
     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)

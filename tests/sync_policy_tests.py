@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import mock_open, patch
 
 source = Path(__file__).resolve().parents[1] / "sync/keyboard_sync.py"
 spec = importlib.util.spec_from_file_location("keyboard_sync", source)
@@ -18,9 +19,6 @@ class Events:
     def state(self, value):
         self.messages.append(value)
 
-    async def wait(self, options, timeout=0):
-        return next(value for value in options if value.startswith("reject "))
-
 
 class TestPolicy(unittest.TestCase):
     def setUp(self):
@@ -31,6 +29,7 @@ class TestPolicy(unittest.TestCase):
         self.replica.models.mkdir()
         self.events = Events()
         self.service = sync.Service(self.replica, self.events)
+        self.events.messages.clear()
 
     def test_no_secret_or_run_actions(self):
         data = {"schema_version": 1, "active": {"layout": "en-us-full", "theme": "graphite",
@@ -62,9 +61,11 @@ class TestPolicy(unittest.TestCase):
         self.assertEqual(r.version(), revision)
 
     def test_model_inventory_is_additive(self):
+        self.service.links.saved = {"first": {}, "second": {}}
+        self.service.active = "first"
         name = "small-q8_0"
         self.service.models([name, "nano"])
-        self.assertEqual(self.events.messages, ["model " + name])
+        self.assertEqual(self.events.messages, ["model 0 " + name])
         path = self.replica.models / ("ggml-" + name + ".bin")
         with path.open("wb") as f:
             f.truncate(sync.MODELS[name])
@@ -77,20 +78,47 @@ class TestPolicy(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.service.models(["unknown"])
 
-    def test_frame_window_and_disconnect(self):
+        self.service.active = "second"
+        self.service.models([name])
+        self.assertEqual(len(self.events.messages), 2)
+
+    def test_independent_saved_links(self):
+        links = self.service.links
+        for i in ("a", "b"):
+            links.saved[i] = {"token": i * 64, "certificate": i * 64, "device": i * 64, "name": i}
+        links.save()
+        self.service.headset = "b" * 64
+        self.assertFalse(self.service.matches(links.saved["a"]))
+        self.assertTrue(self.service.matches(links.saved["b"]))
+        links.forget("a")
+        restored = sync.Links(self.replica, self.events)
+        self.assertEqual(list(restored.saved), ["b"])
+        self.assertNotIn("token", restored.revoked["a"])
+        self.assertEqual(restored.saved["b"], links.saved["b"])
+
+    def test_stream_host_requires_unambiguous_connected_endpoint(self):
+        line = "  1: 0100007F:28A0 0200007F:28A0 01 00000000:00000000\n"
+        mapped = line.replace("0200007F", "0000000000000000FFFF00000200007F")
+        for data, result in [(line, "127.0.0.2"), (mapped, "127.0.0.2"), (line.replace("28A0", "28A1"), None),
+                             (line.replace(" 01 ", " 07 "), None),
+                             (line + line.replace("0200007F", "0300007F"), None)]:
+            with patch("builtins.open", side_effect=lambda *a, **kw: mock_open(read_data=data)()):
+                self.assertEqual(sync.stream_host(), result)
+
+    def test_stream_gate(self):
+        self.service.links.saved = {"one": {}}
+        self.service.active = "one"
+        with self.assertRaises(ConnectionError):
+            self.service.check_route()
+        self.service.headset = "a" * 64
+        self.service.check_route()
+        self.replica.role = "frame"
+        self.service.host = None
+        with self.assertRaises(ConnectionError):
+            self.service.check_route()
+
+    def test_cancel_window_on_disconnect(self):
         async def exercise():
-            async def wait_for_card(*_):
-                await asyncio.Event().wait()
-
-            self.events.wait = wait_for_card
-
-            async def accept(code):
-                return "accept " + code
-
-            self.service.window = accept
-            await self.service.approve("0000000000")
-            self.assertEqual(self.events.messages[-1], "waiting")
-
             stopped = asyncio.Event()
 
             async def pending(_):
@@ -100,20 +128,109 @@ class TestPolicy(unittest.TestCase):
                     stopped.set()
 
             self.service.window = pending
+            self.service.headset = "a" * 64
             reader = asyncio.StreamReader()
             reader.feed_eof()
-            with self.assertRaises(ConnectionError):
-                await self.service.approve("0000000000", reader)
+
+            class Writer:
+                def write(self, _):
+                    pass
+
+                async def drain(self):
+                    pass
+
+            with self.assertRaises(asyncio.IncompleteReadError):
+                await self.service.server_pair(reader, Writer(), "a" * 64, {"commitment": "b" * 64})
             self.assertTrue(stopped.is_set())
-            self.assertFalse(self.replica.peer.exists())
+            self.assertFalse(self.service.links.saved)
 
         asyncio.run(exercise())
 
-    def test_decline_does_not_pair(self):
-        with self.assertRaises(ValueError):
-            asyncio.run(self.service.approve("0000000000"))
-        self.assertFalse(self.replica.peer.exists())
-        self.assertFalse(self.replica.files[0].exists())
+    def test_two_headsets_and_two_pcs(self):
+        async def exercise():
+            root = self.replica.config.parent
+            opened, connected = [], asyncio.Queue()
+
+            async def frame(name):
+                profile = sync.Replica(root / name, root / "models", "frame")
+                worker = sync.Service(profile, Events())
+                worker.headset = name * 64
+                ctx, pin = sync.server_context(profile.root)
+
+                async def display(_):
+                    opened.append(name)
+                    await asyncio.Event().wait()
+
+                async def accept(reader, writer):
+                    await worker.serve_one(reader, writer, pin)
+
+                async def observe(*_):
+                    connected.put_nowait(name)
+                worker.window = display
+                worker.exchange = observe
+                server = await asyncio.start_server(accept, "127.0.0.1", 0, ssl=ctx)
+                return server, worker, pin
+
+            first, a, pin_a = await frame("a")
+            second, b, pin_b = await frame("b")
+            ports = [s.sockets[0].getsockname()[1] for s in (first, second)]
+
+            async def addresses():
+                return ports
+
+            async def connect(port):
+                with patch.object(sync, "PORT", port):
+                    return await sync.Service.connect(self.service, "127.0.0.1")
+
+            async def answer(options, *args):
+                if callable(options):
+                    return "pair 012345"
+                self.assertIn("select " + pin_a, options)
+                return "select " + pin_a
+
+            async def observe(*_):
+                pass
+
+            async def link(pc):
+                pc.addresses = addresses
+                pc.connect = connect
+                pc.ui.wait = answer
+                pc.exchange = observe
+                pc.pairing = True
+                await pc.scan()
+                pc.pairing = False
+                for peer in pc.links.saved.values():
+                    peer["initial"] = "auto"
+
+            async with first, second:
+                pc = self.service
+                await link(pc)
+                self.assertEqual(opened, ["a"])
+                await link(pc)
+                self.assertEqual(opened, ["a", "b"])
+                self.assertEqual(len(pc.links.saved), 2)
+                other = sync.Service(sync.Replica(root / "other", root / "models", "pc"), Events())
+                await link(other)
+                self.assertEqual(len(a.links.saved), 2)
+                self.assertEqual(len(b.links.saved), 1)
+                self.assertTrue(connected.empty())
+                for hmd in ("b", "a"):
+                    pc.headset = hmd * 64
+                    await pc.scan()
+                    self.assertEqual(await connected.get(), hmd)
+                self.assertTrue(connected.empty())
+                key = next(k for k, peer in pc.links.saved.items() if peer["certificate"] == pin_b)
+                b.links.forget(key)
+                pc.headset = None
+                await link(pc)
+                self.assertEqual(opened, ["a", "b", "a", "b"])
+                self.assertNotIn(key, pc.links.saved)
+                self.assertEqual(len(pc.links.saved), 2)
+                self.assertEqual(len(b.links.saved), 1)
+
+        with patch.object(sync.secrets, "randbelow", return_value=12345), \
+             patch.object(sync, "stream_host", return_value="127.0.0.1"):
+            asyncio.run(asyncio.wait_for(exercise(), 10))
 
 
 if __name__ == "__main__":

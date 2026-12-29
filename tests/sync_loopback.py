@@ -1,8 +1,7 @@
-"""Exercise the real worker and UI over an isolated, ephemeral loopback listener."""
+"""Exercise the worker and UI over isolated TLS with synthetic VR routes and code window."""
 import asyncio
 import importlib.util
 import socket
-import ssl
 import sys
 from pathlib import Path
 
@@ -13,13 +12,33 @@ spec.loader.exec_module(sync)
 
 
 async def run():
-    role, config, models = sys.argv[1:]
+    role, config, models, *options = sys.argv[1:]
     r = sync.Replica(Path(config), Path(models), role)
-    port = r.config.parent / "port"
+    root = r.config.parent
+    port = root / "port"
     ui = sync.Control(socket.socket(fileno=3))
     service = sync.Service(r, ui)
+    if "--offline" in options:
+        await ui.listen()
+        return
+
     if role == "frame":
         ctx, fingerprint = sync.server_context(r.root)
+        sync.stream_host = lambda: "127.0.0.1" if (root / "stream").exists() else None
+        sync.secrets.randbelow = lambda _: 12345
+
+        async def display(_):
+            path = root / "window"
+            path.touch()
+            try:
+                while not (root / "close").exists():
+                    await asyncio.sleep(.02)
+                (root / "close").unlink()
+                return 2
+            finally:
+                path.unlink()
+
+        service.window = display
 
         async def accept(reader, writer):
             await service.serve_one(reader, writer, fingerprint)
@@ -30,14 +49,12 @@ async def run():
         async with server:
             await ui.listen()
     else:
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        reader, writer = await asyncio.open_connection("127.0.0.1", int(port.read_text()), ssl=ctx)
-        task = asyncio.create_task(ui.listen())
-        direction = await service.client_auth(reader, writer)
-        await service.exchange(reader, writer, direction)
-        await task
+        async def addresses():
+            return ["127.0.0.1"]
+
+        service.addresses = addresses
+        sync.PORT = int(port.read_text())
+        await asyncio.gather(ui.listen(), service.pc())
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <glib.h>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -98,6 +99,28 @@ template <typename Interface> class RuntimeInterface {
 };
 auto vr_system() {
     return RuntimeInterface<vr::IVRSystem>(vr::VRSystem);
+}
+// Steam Link presents Frame's local HMD serial on the streaming PC. Only a
+// live remote HMD can select a PC link. Never send the raw serial to the worker.
+std::string sync_headset(bool pc) {
+    constexpr auto hmd = vr::k_unTrackedDeviceIndex_Hmd;
+    vr::ETrackedPropertyError error{};
+    if (pc && (!vr_system()->IsTrackedDeviceConnected(hmd) ||
+               !vr_system()->GetUint64TrackedDeviceProperty(hmd, vr::Prop_SteamRemoteClientID_Uint64,
+                                                            &error) ||
+               error != vr::TrackedProp_Success)) {
+        return {};
+    }
+    char serial[512]{};
+    vr_system()->GetStringTrackedDeviceProperty(hmd, vr::Prop_SerialNumber_String, serial,
+                                                sizeof(serial), &error);
+    if (error != vr::TrackedProp_Success || !serial[0]) {
+        return {};
+    }
+    auto* hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, serial, -1);
+    std::string result(hash);
+    g_free(hash);
+    return result;
 }
 auto vr_overlay() {
     return RuntimeInterface<vr::IVROverlay>(vr::VROverlay);
@@ -2372,6 +2395,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
     }
     haptics.connect(manifest);
     app.start_device_sync();
+    double next_sync_check = 0;
     KeyHaptics feedback;
     std::optional<vr::TrackedDeviceIndex_t> last_pressed; // Controller of the last laser press.
     bool was_listening = false;
@@ -3612,6 +3636,10 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
     while (!done && !app.quitting() && !interrupted) {
         const auto frame_started = std::chrono::steady_clock::now();
         const double now = monotonic_seconds();
+        if (now >= next_sync_check && app.sync_enabled()) {
+            next_sync_check = now + (app.pc_desktop() ? .5 : 10.);
+            app.sync_headset(sync_headset(app.pc_desktop()));
+        }
         laser_rays.begin_frame(now);
         // Sleep can consume the release event. End every held/captured action
         // before reading forwarded or native input from this frame. Boot time

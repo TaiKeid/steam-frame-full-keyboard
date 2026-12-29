@@ -2,6 +2,7 @@
 #include "settings_ui.hpp"
 #include "shortcuts.hpp"
 #include <filesystem>
+#include <map>
 #include <set>
 #include <string>
 
@@ -20,6 +21,8 @@ class SettingsSync {
     SettingsCard card() const;
     void command(const std::string& op);
     void poll(App& app, double now);
+    bool enabled() const { return enabled_; }
+    void headset(std::string id);
     std::string notice() const;
     void save_failed() {
         if (!writing_.empty()) {
@@ -36,7 +39,9 @@ class SettingsSync {
     bool pc_{}, enabled_{}, failed_{};
     int socket_{-1}, child_{-1};
     double next_{}, retry_{};
-    std::string state_, writing_;
+    std::string state_, writing_, headset_;
+    unsigned route_{};
+    std::map<std::string, std::string> peers_, candidates_;
     std::set<std::string> downloads_;
 };
 } // namespace framekeyboard

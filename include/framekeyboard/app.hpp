@@ -257,6 +257,12 @@ class App {
     // Both editors use one set of pending values. Only presentation is independent.
     void show_desktop_settings();
     void start_device_sync();
+    bool sync_enabled() const { return device_sync_ && device_sync_->enabled(); }
+    void sync_headset(std::string id) {
+        if (device_sync_) {
+            device_sync_->headset(std::move(id));
+        }
+    }
     bool desktop_settings_open() const { return desktop_settings_; }
     const SettingsUi& settings_fields() const { return settings_ui_; }
     void desktop_settings_action(const ControlAction& action);

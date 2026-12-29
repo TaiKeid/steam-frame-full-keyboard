@@ -67,6 +67,8 @@ class SettingsWindow {
     void button(cairo_t*, Rect, const std::string& label, std::string id, ControlAction action = {},
                 bool primary = false, bool enabled = true);
     void text_input(bool enabled);
+    void submit_pairing();
+    std::string pairing_, digits_;
     void key(SDL_Keycode);
     void page_change(Page next);
     void play_preview();

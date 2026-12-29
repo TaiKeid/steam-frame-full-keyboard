@@ -55,17 +55,22 @@ Cut, Copy and Paste use the target application's shortcuts. Unicode delivery and
 
 ## Sync with Steam Frame
 
-Run the sync-enabled builds on both devices. The standalone Frame app and the PC app each have **Settings → Device sync**. The switch starts on. It operates immediately and independently on each device.
+Run the sync-enabled build on both devices. The switch in **Settings → Device sync** starts on. You can turn it off on either device to pause sync and keep the saved pairings. Turning it back on never opens a code window.
 
-1. In the PC window, open **Settings → Device sync**. On Frame, a separate pairing window opens in Gamescope or the focused KDE desktop. In VR, open the dashboard to see the pairing panel. The local keyboard can stay hidden. Check all ten digits and press **Codes match** on each device only when they agree. Closing the pairing window declines the request. The Frame keyboard’s **Device sync** card also works if the window is unavailable.
-2. On the PC, choose **Frame → PC** or **PC → Frame**. This determines which saved preferences and shortcut profiles replace the other device's shared choices. Save or cancel outstanding edits first.
-3. After the initial copy, the latest saved set wins. An untouched editor follows incoming changes. Pending edits, composition or typing defer incoming changes. Keep both system clocks set automatically. To pair again, use **Forget pairing** on both devices.
+1. Open **Settings → Device sync** in the PC window and press **Start pairing**. If several unpaired headsets respond, select the one to pair. Frame shows a single Gamescope window. The local keyboard can stay hidden.
+2. Enter the six digits on the PC and press **Pair**. An incorrect entry leaves the same window open for another attempt. If you close the Frame window, press **Pair** again on the PC to get a fresh code. After three incorrect attempts, wait 30 seconds before starting again. **Cancel pairing** ends the request.
+3. Choose **Frame → PC** or **PC → Frame** to decide which saved preferences and shortcut profiles to use first. You can pair before starting SteamVR. The first copy waits for that Frame to stream from that PC.
+4. After the first copy, the latest saved set wins. An untouched editor follows incoming changes. Pending edits, composition or typing defer incoming changes. Keep both system clocks set automatically.
+
+Both devices can remember several links. A check mark identifies the connected device. Only the current SteamVR connection exchanges settings and model availability. To remove one link, press **Unpair** beside its name on either device. This takes effect locally at once. If the other device is offline it can still list the old link until the next contact. You can remove its entry there too.
 
 Both sides use local copies of layouts, languages and themes. Sync copies the selected IDs and favorites. Install any custom profiles on both devices before selecting them. Shortcut and macro buttons travel with their profiles. Run buttons, commands, scripts, application assignments, learned words, server addresses, startup and replacement options, placement, and PC input overrides stay local.
 
 A new speech model on either device requests the matching download through the other device's own downloader. This can use several hundred MB. Deletion never removes the other copy. With on-device dictation, the app in use runs its own CPU speech engines. The link carries neither speech audio nor typing.
 
-The PC looks for the Frame over the local network via UDP discovery and the hostnames `steam-frame` and `steam-frame.local`. The Frame worker listens on UDP and TCP port 48732 while enabled. It uses Python 3, OpenSSL and TLS 1.3. Pairing state is private to each settings folder under `.sync`. **Settings → Device sync** shows connection and pairing status. Disabling sync stops the worker and keeps the pairing.
+The PC looks for the Frame over the local network via UDP discovery and the hostnames `steam-frame` and `steam-frame.local`. The Frame worker listens on UDP and TCP port 48732 while enabled. It uses Python 3, OpenSSL and TLS 1.3. Pairing state is private to each settings folder under `.sync`. **Settings → Device sync** shows connection and pairing status. When sync is off the app can still manage saved pairings locally without network access.
+
+On Linux the PC checks the remote SteamVR headset identity against the pairing. Frame checks for a connected VR Link socket on UDP port 10400. The PC verifies that the stream destination is one of its own addresses, so discovery can use a different interface. If either runtime signal is missing or ambiguous, the devices stay paired and skip the transfer.
 
 ## Optional startup
 
