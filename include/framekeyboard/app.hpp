@@ -278,6 +278,7 @@ class App {
     }
     const SettingsUi& settings_fields() const { return settings_ui_; }
     void desktop_settings_action(const ControlAction& action);
+    void desktop_address_text(std::string_view text);
     void close_desktop_settings();
     enum class DesktopPage { Fields, Languages, Themes, Confirm, Address };
     DesktopPage desktop_page() const;
@@ -1355,6 +1356,7 @@ class App {
         std::string text;
         std::size_t cursor{};
         std::string error; // its key (dictation.server.*), shown in the language then chosen
+        bool rejected{};
     };
     std::optional<AddressEntry> address_;
     // A held Backspace or arrow in the popup repeats like the editor's; it

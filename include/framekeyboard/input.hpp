@@ -112,7 +112,7 @@ class KeySink {
     virtual int shortcut_code(xkb_keysym_t, int fallback) { return fallback; }
     // A physical down/up may stand in for a plain printable key only when the
     // receiving keymap and its current modifiers produce exactly this symbol.
-    virtual bool matches_plain_key(int, xkb_keysym_t, bool) const { return false; }
+    virtual bool matches_plain_key(int, xkb_keysym_t, const std::set<int>&) const { return false; }
     // The target holds one line, so Shift+Enter cannot break it, such as a
     // Steam search field. Unknown targets take line breaks.
     virtual bool single_line_target() const { return false; }

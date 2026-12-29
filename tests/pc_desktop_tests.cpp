@@ -414,6 +414,21 @@ void receiver() {
     app.desktop_settings_action({ControlKind::Apply});
     app.flush_settings();
     check(load_settings(opts.config_dir, timing_errors).pc_dictation_gap == 0, "Fast did not persist");
+    app.show_desktop_settings();
+    for (const char* url : {"localhost:9001/Speech_API~", "[fe80::1%eth0]:8100"}) {
+        app.desktop_settings_action({ControlKind::DictationServer});
+        app.desktop_settings_action({ControlKind::AddressKey, 0, "clear"});
+        app.desktop_address_text(url);
+        check(app.desktop_dialog().address->text == url, "desktop address changed");
+        app.desktop_settings_action({ControlKind::AddressKey, 0, "enter"});
+        check(app.desktop_page() == App::DesktopPage::Fields, "valid speech address refused");
+    }
+    app.desktop_settings_action({ControlKind::DictationServer});
+    app.desktop_address_text("?invalid");
+    app.desktop_settings_action({ControlKind::AddressKey, 0, "enter"});
+    check(app.desktop_dialog().address->tone == PanelView::AddressView::Tone::Error,
+          "invalid input must not silently submit an altered URL");
+    app.close_desktop_settings();
     app.show_settings();
     auto controls = app.view().controls;
     auto has = [&](const std::string& id) {

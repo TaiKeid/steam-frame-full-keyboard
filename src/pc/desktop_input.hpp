@@ -62,7 +62,8 @@ class DesktopInput final : public KeySink {
     Delivery deliver_key(int code, int value) override;
     bool compositor_repeats() const override { return true; }
     int shortcut_code(xkb_keysym_t symbol, int fallback) override;
-    bool matches_plain_key(int code, xkb_keysym_t symbol, bool shift = false) const override;
+    bool matches_plain_key(int code, xkb_keysym_t symbol,
+                           const std::set<int>& shift = {}) const override;
     std::uint32_t focused_window() const override { return focus_.active ? 1 : 0; }
     std::uint64_t focus_serial() const override { return focus_.serial; }
     EditKeys edit_keys() const override { return focus_.edit; }
@@ -115,7 +116,6 @@ class DesktopInput final : public KeySink {
     EiXkbContext context_{nullptr, xkb_context_unref};
     EiXkbMap keymap_{nullptr, xkb_keymap_unref};
     std::unique_ptr<xkb_state, decltype(&xkb_state_unref)> state_{nullptr, xkb_state_unref};
-    std::unique_ptr<xkb_state, decltype(&xkb_state_unref)> shifted_{nullptr, xkb_state_unref};
     xkb_layout_index_t group_{};
 };
 } // namespace framekeyboard::pc

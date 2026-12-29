@@ -1415,10 +1415,21 @@ void pending_input_blocks_updates() {
         opts.start_enabled = true;
         write_config(temp.path, R"(,"dictation":"off")", "es-es", "international-full");
         Sink sink;
+        sink.window = 1;
         App app(opts, sink);
         press(app, "Quote");
         require(!app.idle_for_update(), "pending accent must defer sync");
+        if (pc) {
+            app.desktop_pointer_changed();
+            sink.busy = true;
+        }
         press(app, "KeyA");
+        if (pc) {
+            require(sink.text.empty() && sink.commit_attempts, "accent waiting for desktop");
+            app.desktop_pointer_changed();
+            sink.busy = false;
+            settle(app);
+        }
         require(app.idle_for_update() && sink.text == std::vector<std::string>{"á"},
                 "accent should complete before sync");
         press(app, "ControlLeft");
@@ -1428,7 +1439,8 @@ void pending_input_blocks_updates() {
     }
 }
 void direct_tests() {
-    for (bool switch_window : {false, true}) {
+    enum class Change { Pointer, Window, DeviceReset };
+    for (auto change : {Change::Pointer, Change::Window, Change::DeviceReset}) {
         TemporaryDirectory temp;
         Options opts;
         opts.config_dir = temp.path;
@@ -1450,18 +1462,20 @@ void direct_tests() {
         press(app, "Dictation");
         press(app, "Dictation");
         wait_until(app, [&] { return sink.commit_attempts > 0; });
-        if (switch_window) {
+        if (change != Change::Pointer) {
             sink.acknowledged = 5;
-            ++sink.serial;
+            if (change == Change::Window) {
+                ++sink.serial;
+            }
             sink.reset = true;
             settle(app);
             require(app.view().status_card && sink.text.empty(),
-                    "activation must retain speech for retry");
+                    "a portal reset must retain speech for retry");
         } else {
             app.desktop_pointer_changed();
         }
         sink.busy = false;
-        if (switch_window) {
+        if (change != Change::Pointer) {
             press(app, "Enter");
         }
         settle(app);
@@ -1471,7 +1485,7 @@ void direct_tests() {
         }
         const std::string phrase =
             "This phrase is much longer than thirty-two characters, so it goes out in pieces.";
-        require(joined == phrase.substr(switch_window ? 5 : 0) && sink.keys.empty(),
+        require(joined == phrase.substr(change == Change::Pointer ? 0 : 5) && sink.keys.empty(),
                 "portal handoff must recover speech without replaying Enter or the prefix");
     }
     TemporaryDirectory directory;

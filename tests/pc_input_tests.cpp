@@ -82,7 +82,7 @@ struct Receiver {
                 eis_seat_add(seat);
                 break;
             case EIS_EVENT_SEAT_BIND:
-                if (!keyboard) {
+                if (!keyboard && eis_event_get_seat(e) == seat) {
                     check(eis_event_seat_has_capability(e, EIS_DEVICE_CAP_KEYBOARD),
                           "no keyboard binding");
                     check(eis_event_seat_has_capability(e, EIS_DEVICE_CAP_TEXT), "no text binding");
@@ -155,8 +155,8 @@ void transport() {
     check(input.shortcut_code(XKB_KEY_z, KEY_Z) == KEY_Y, "map shortcut to target layout");
     check(!input.matches_plain_key(KEY_Z, XKB_KEY_z) && input.matches_plain_key(KEY_A, XKB_KEY_a),
           "target keymap");
-    check(input.matches_plain_key(KEY_W, XKB_KEY_W, true) &&
-              !input.matches_plain_key(KEY_W, XKB_KEY_w, true),
+    check(input.matches_plain_key(KEY_W, XKB_KEY_W, {KEY_LEFTSHIFT}) &&
+              !input.matches_plain_key(KEY_W, XKB_KEY_w, {KEY_LEFTSHIFT}),
           "shifted target symbol");
     check(!input.commit_text("") && !input.commit_text(std::string(255, 'x')) &&
               !input.commit_text(std::string("a\0b", 3)) && !input.commit_text("\xff"),
@@ -193,6 +193,20 @@ void transport() {
     check(r.keys.back() == Keys::value_type(KEY_BACKSPACE, false), "text loss must release held key");
     eis_device_resume(r.text);
     r.ready(input);
+    eis_seat_remove(r.seat);
+    r.keyboard = eis_device_unref(r.keyboard);
+    r.text = eis_device_unref(r.text);
+    r.seat = eis_seat_unref(r.seat);
+    r.until([&] { return !input.pump(); });
+    check(!input.text_available(), "removed seat kept input enabled");
+    r.seat = eis_client_new_seat(r.client, "replacement");
+    eis_seat_configure_capability(r.seat, EIS_DEVICE_CAP_KEYBOARD);
+    eis_seat_configure_capability(r.seat, EIS_DEVICE_CAP_TEXT);
+    eis_seat_add(r.seat);
+    r.until([&] { return input.pump(); });
+    check(!input.commit_text("x") && input.take_input_reset() && input.commit_text("x"),
+          "replacement must bind and keep the input reset barrier");
+    r.until([&] { return r.commits.size() == 3; });
     input.send(KEY_F2, 1);
     r.until([&] { return r.keys.size() == 11; });
     eis_client_disconnect(r.client);
@@ -332,6 +346,17 @@ void shifted_digits() {
     }
 }
 void remapped_modifiers() {
+    {
+        Receiver r;
+        r.layout = "us,ru";
+        r.options = "grp:rshift_toggle";
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        check(input.matches_plain_key(KEY_W, XKB_KEY_W, {KEY_LEFTSHIFT}) &&
+                  !input.matches_plain_key(KEY_W, XKB_KEY_W, {KEY_RIGHTSHIFT}) &&
+                  !input.matches_plain_key(KEY_W, XKB_KEY_W, {KEY_LEFTSHIFT, KEY_RIGHTSHIFT}),
+              "only genuine Shift keys may stand in for shifted text");
+    }
     for (bool swap : {false, true}) {
         Receiver r;
         r.layout = "us,ru";

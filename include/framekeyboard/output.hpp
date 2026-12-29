@@ -228,7 +228,7 @@ class OutputController : public KeySink, public TextOutput {
     int shortcut_code(xkb_keysym_t symbol, int fallback) override {
         return target_.shortcut_code(symbol, fallback);
     }
-    bool matches_plain_key(int code, xkb_keysym_t symbol, bool shift) const override {
+    bool matches_plain_key(int code, xkb_keysym_t symbol, const std::set<int>& shift) const override {
         return target_.matches_plain_key(code, symbol, shift);
     }
     std::optional<bool> num_lock_state() override { return target_.num_lock_state(); }

@@ -236,12 +236,7 @@ void SettingsWindow::event(const SDL_Event& e) {
     }
     if (e.type == SDL_TEXTINPUT && e.text.windowID == id && typing_ && focused()) {
         if (page_ == Page::Address) {
-            for (const char c : std::string_view(e.text.text)) {
-                if (g_ascii_isalnum(c) || std::string_view(".-:/[]").find(c) != std::string_view::npos) {
-                    app_.desktop_settings_action(
-                        {ControlKind::AddressKey, 0, std::string(1, g_ascii_tolower(c))});
-                }
-            }
+            app_.desktop_address_text(e.text.text);
         } else if (!pairing_.empty() && pairing_ != "sync-reopen") {
             for (char c : std::string_view(e.text.text)) {
                 if (c >= '0' && c <= '9' && digits_.size() < 6) {

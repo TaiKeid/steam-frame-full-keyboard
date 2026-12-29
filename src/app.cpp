@@ -2503,7 +2503,7 @@ bool App::press_key(unsigned pointer, const Key* key, double x, double y, double
         std::all_of(modifiers.begin(), modifiers.end(),
                     [](int c) { return c == KEY_LEFTSHIFT || c == KEY_RIGHTSHIFT; }) &&
         !retry_text && !cancel_accent && symbol >= XKB_KEY_space && symbol <= XKB_KEY_asciitilde &&
-        output_.matches_plain_key(key_code(key->action), symbol, !modifiers.empty());
+        output_.matches_plain_key(key_code(key->action), symbol, modifiers);
     const bool old_num = keyboard_.num();
     const int code = physical ? key_code(key->action)
                      : local  ? ime_press_code(*key)
@@ -2902,12 +2902,14 @@ void App::release_input(bool discard_composition) {
     end_input(discard_composition, false);
 }
 void App::desktop_pointer_changed() {
-    // Switching between SteamVR's laser and the scene does not itself change
-    // the speech destination. Revalidate it before releasing any taps.
+    // A laser switch ends captures, not a composition or a queued commit.
+    // Pump first so a portal reset or an activation still cancels stale input.
+    const auto before = output_.focus();
     refresh_typing();
-    if (output_.enabled() && output_.focus().window &&
-        ((direct_active() && direct_destination_ && *direct_destination_ == output_.focus()) ||
-         (sending_ && sending_->destination == output_.focus()))) {
+    const auto current = output_.focus();
+    if (output_.enabled() && current.window && current == before &&
+        (!direct_active() || direct_destination_ == current) &&
+        (!sending_ || sending_->destination == current)) {
         release_input(false);
     } else {
         if (direct_active()) {
@@ -5168,11 +5170,14 @@ void App::refresh_typing() {
     const bool can_resume = output_.can_resume();
     if (reset || (backend_ready_ && !ready)) {
         native_num_requested_.reset();
-        // The portal reports window activations as resets. Collect the
-        // delivered prefix before cancel() clears the output queue.
-        if (options_.input == InputBackend::DesktopPortal && direct_active() &&
-            direct_destination_ && destination_moved(*direct_destination_)) {
-            pause_direct_for_target(window_status);
+        // A portal device may pause or disappear without a window change.
+        // Collect the delivered prefix before cancel() clears the queue.
+        if (options_.input == InputBackend::DesktopPortal && direct_active()) {
+            if (direct_destination_ && destination_moved(*direct_destination_)) {
+                pause_direct_for_target(window_status);
+            } else {
+                pause_direct_for_target();
+            }
         }
         // Clear UI holds even if input was already disabled by a hidden dashboard.
         // The backend has released its keys; never replay those holds on resume.
@@ -11591,6 +11596,28 @@ bool App::continue_held_backspace(double now) {
     return continued;
 }
 
+void App::desktop_address_text(std::string_view text) {
+    if (!desktop_settings_ || !address_ || text.empty()) {
+        return;
+    }
+    auto& entry = *address_;
+    // Paths and IPv6 zone names can be case-sensitive. Reject an invalid
+    // input event as a whole instead of silently saving a different URL.
+    if (text.size() > 256 - entry.text.size() || !std::all_of(text.begin(), text.end(), [](char c) {
+            return g_ascii_isalnum(c) || std::string_view(".-:/[]_%~").find(c) != std::string_view::npos;
+        })) {
+        entry.error = "dictation.server.invalid";
+        entry.rejected = true;
+    } else {
+        entry.text.insert(entry.cursor, text);
+        entry.cursor += text.size();
+        if (!entry.rejected) {
+            entry.error.clear();
+        }
+    }
+    dirty = true;
+}
+
 void App::address_key(const std::string& key) {
     auto& entry = *address_;
     if (key == "esc") {
@@ -11599,7 +11626,7 @@ void App::address_key(const std::string& key) {
         // Accepted only as the pending setting; Apply saves it as usual.
         if (entry.text.empty()) {
             entry.error = "dictation.server.empty";
-        } else if (!valid_dictation_server(entry.text)) {
+        } else if (entry.rejected || !valid_dictation_server(entry.text)) {
             entry.error = "dictation.server.invalid";
         } else {
             pending_dictation_server_ = entry.text;
@@ -11610,6 +11637,7 @@ void App::address_key(const std::string& key) {
         if (entry.cursor > 0) {
             entry.text.erase(--entry.cursor, 1);
         }
+        entry.rejected = false;
         entry.error.clear();
     } else if (key == "clear") {
         entry = AddressEntry{};
@@ -11618,8 +11646,7 @@ void App::address_key(const std::string& key) {
     } else if (key == "right") {
         entry.cursor = std::min(entry.cursor + 1, entry.text.size());
     } else if (key.size() == 1 && entry.text.size() < 256) { // config.json's text limit
-        // Only the popup's own characters ever arrive: lowercase letters,
-        // digits and . - : / [ ].
+        // Single keys on the VR address keyboard.
         entry.text.insert(entry.cursor++, key);
         entry.error.clear();
     }

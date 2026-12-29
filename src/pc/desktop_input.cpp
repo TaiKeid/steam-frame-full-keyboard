@@ -55,6 +55,33 @@ std::optional<std::pair<int, int>> unicode_chord(xkb_keymap* map, xkb_state* act
     }
     return {};
 }
+// Rehearse the actual left/right sequence for a shifted printable key.
+// A layout switch or lock must never masquerade as a regular Shift key.
+using KeyState = std::unique_ptr<xkb_state, decltype(&xkb_state_unref)>;
+KeyState shifted_state(xkb_state* active, const std::set<int>& shifts) {
+    KeyState probe(xkb_state_new(xkb_state_get_keymap(active)), xkb_state_unref);
+    const auto group = xkb_state_serialize_layout(active, XKB_STATE_LAYOUT_EFFECTIVE);
+    const auto locks = xkb_state_serialize_mods(active, XKB_STATE_MODS_LOCKED);
+    if (!probe || xkb_state_serialize_mods(active, XKB_STATE_MODS_LATCHED)) {
+        return {nullptr, xkb_state_unref};
+    }
+    xkb_state_update_mask(probe.get(), xkb_state_serialize_mods(active, XKB_STATE_MODS_DEPRESSED), 0,
+                          locks, 0, 0, group);
+    for (int code : shifts) {
+        const auto key = static_cast<xkb_keycode_t>(code + 8);
+        const auto sym = xkb_state_key_get_one_sym(probe.get(), key);
+        if (sym != XKB_KEY_Shift_L && sym != XKB_KEY_Shift_R) {
+            return {nullptr, xkb_state_unref};
+        }
+        xkb_state_update_key(probe.get(), key, XKB_KEY_DOWN);
+        if (xkb_state_serialize_layout(probe.get(), XKB_STATE_LAYOUT_EFFECTIVE) != group ||
+            xkb_state_serialize_mods(probe.get(), XKB_STATE_MODS_LOCKED) != locks ||
+            !xkb_state_mod_name_is_active(probe.get(), XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_DEPRESSED)) {
+            return {nullptr, xkb_state_unref};
+        }
+    }
+    return probe;
+}
 } // namespace
 DesktopInput::DesktopInput(std::filesystem::path directory) : modes_(std::move(directory)) {
 }
@@ -176,7 +203,6 @@ void DesktopInput::end(Status reason) {
         connection_ = ei_unref(connection_);
     }
     state_.reset();
-    shifted_.reset();
     keymap_.reset();
     focus_ = {};
     portal_.reset();
@@ -200,6 +226,16 @@ void DesktopInput::device_event(ei_event* event) {
         }
         break;
     }
+    case EI_EVENT_SEAT_REMOVED:
+        if (seat_ && ei_event_get_seat(event) == seat_) {
+            // libei has already removed the devices. Drop this seat too,
+            // keeping the authorized connection for its replacement.
+            seat_ = ei_seat_unref(seat_);
+            reset_ = true;
+            status_ = Status::Connecting;
+            deadline_ = Clock::now() + negotiation_limit;
+        }
+        break;
     case EI_EVENT_DEVICE_ADDED:
         if (!seat_ || ei_device_get_seat(d) != seat_) {
             break;
@@ -209,10 +245,6 @@ void DesktopInput::device_event(ei_event* event) {
             group_ = 0;
             read_ei_keymap(d, context_, keymap_);
             state_.reset(keymap_ ? xkb_state_new(keymap_.get()) : nullptr);
-            shifted_.reset(keymap_ ? xkb_state_new(keymap_.get()) : nullptr);
-            if (shifted_) {
-                xkb_state_update_key(shifted_.get(), KEY_LEFTSHIFT + 8, XKB_KEY_DOWN);
-            }
         }
         if (!text_ && ei_device_has_capability(d, EI_DEVICE_CAP_TEXT)) {
             text_ = ei_device_ref(d);
@@ -224,14 +256,6 @@ void DesktopInput::device_event(ei_event* event) {
             xkb_state_update_mask(state_.get(), ei_event_keyboard_get_xkb_mods_depressed(event),
                                   ei_event_keyboard_get_xkb_mods_latched(event),
                                   ei_event_keyboard_get_xkb_mods_locked(event), 0, 0, group_);
-            const auto shift = xkb_keymap_mod_get_index(keymap_.get(), XKB_MOD_NAME_SHIFT);
-            if (shifted_ && shift < 32) {
-                xkb_state_update_mask(shifted_.get(),
-                                      ei_event_keyboard_get_xkb_mods_depressed(event) |
-                                          (xkb_mod_mask_t{1} << shift),
-                                      ei_event_keyboard_get_xkb_mods_latched(event),
-                                      ei_event_keyboard_get_xkb_mods_locked(event), 0, 0, group_);
-            }
         }
         break;
     case EI_EVENT_DEVICE_RESUMED:
@@ -262,7 +286,6 @@ void DesktopInput::device_event(ei_event* event) {
                 if (d == keyboard_) {
                     keyboard_ = ei_device_unref(keyboard_);
                     state_.reset();
-                    shifted_.reset();
                     keymap_.reset();
                 }
                 if (d == text_) {
@@ -414,6 +437,7 @@ bool DesktopInput::enter_unicode(char32_t scalar) {
         bool shifted;
     };
     Digit digits[6];
+    KeyState number_row(nullptr, xkb_state_unref);
     int count = 0;
     for (auto* c = hex; c != result.ptr; ++c) {
         const auto symbol = static_cast<xkb_keysym_t>(*c);
@@ -425,8 +449,14 @@ bool DesktopInput::enter_unicode(char32_t scalar) {
         // with its actual locks, without changing the compositor layout.
         int shifted = 0;
         if (*c >= '0' && *c <= '9') {
+            if (!number_row) {
+                number_row = shifted_state(state_.get(), {shift});
+                if (!number_row) {
+                    return false;
+                }
+            }
             for (int code = 1; code <= KEY_MAX; ++code) {
-                if (matches_plain_key(code, symbol, true)) {
+                if (xkb_state_key_get_one_sym(number_row.get(), code + 8) == symbol) {
                     shifted = code;
                     break;
                 }
@@ -550,9 +580,14 @@ bool DesktopInput::commit(const std::string& text, bool dictation) {
 int DesktopInput::shortcut_code(xkb_keysym_t symbol, int fallback) {
     return ei_shortcut_code(keymap_.get(), group_, symbol, fallback);
 }
-bool DesktopInput::matches_plain_key(int code, xkb_keysym_t symbol, bool shift) const {
+bool DesktopInput::matches_plain_key(int code, xkb_keysym_t symbol, const std::set<int>& shift) const {
     // Linux evdev -> XKB; shortcuts use the same target keymap in reverse.
-    auto* state = shift ? shifted_.get() : state_.get();
+    if (!state_) {
+        return false;
+    }
+    const auto probe =
+        shift.empty() ? KeyState(nullptr, xkb_state_unref) : shifted_state(state_.get(), shift);
+    auto* state = shift.empty() ? state_.get() : probe.get();
     return code > 0 && code <= KEY_MAX && state &&
            xkb_state_key_get_one_sym(state, static_cast<xkb_keycode_t>(code + 8)) == symbol;
 }
