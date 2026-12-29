@@ -10,11 +10,14 @@
 #include <fstream>
 #include <glib.h>
 #include <iostream>
+#include <json-c/json.h>
 #include <libeis.h>
 #include <linux/input-event-codes.h>
+#include <spawn.h>
 #include <stdexcept>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 
@@ -215,6 +218,32 @@ void nested_gamescope() {
 }
 #endif
 
+// A disposable PC process. Leave without running any destructors once
+// the private receiver has a modifier down, as with an unexpected PC exit.
+void exit_during_hold(const fs::path& worker, const fs::path& root) {
+    Options options;
+    options.mode = Mode::Vr;
+    options.steamvr_desktop = true;
+    options.config_dir = root / "pc";
+    options.models_dir = root / "models";
+    NullSink sink;
+    App desktop(options, sink);
+    Receiver receiver;
+    Input input(receiver.connect(), [&] { return receiver.focus; });
+    receiver.ready(input);
+    CompanionHost host(input);
+    SettingsSync pc(worker, options.config_dir, options.models_dir, true, desktop.localization());
+    pc.companion_mode(true);
+    receiver.until([&] {
+        const auto now = monotonic_seconds();
+        pc.poll(desktop, now);
+        host.tick(&pc.companion(), true, now);
+        return !receiver.keys.empty();
+    });
+    check(receiver.keys == Keys{{KEY_LEFTALT, true}}, "unexpected key before abrupt exit");
+    _exit(42);
+}
+
 void companion_loopback(const fs::path& worker) {
     struct Temp {
         std::string path = "/tmp/fk-companion-XXXXXX";
@@ -274,22 +303,83 @@ void companion_loopback(const fs::path& worker) {
     check(input.set_mode(app.id, pc::UnicodeMode::Direct), "test override");
     receiver.ready(input);
     CompanionHost host(input, &desktop);
-    CompanionClient source;
-    receiver.until([&] { return fs::exists(root / "port"); });
-    SettingsSync pc(worker, options.config_dir, options.models_dir, true, desktop.localization());
+    // One stream and one open keyboard throughout. The socket stands in
+    // for Steam's ordinary route, independent of the paired TLS workers.
+    int pair[2]{};
+    check(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair), "mock stream");
+    NativeReplacement keyboard(sink, pair[0]);
+    keyboard.route(true);
+    constexpr std::string_view state =
+        R"({"op":"state","version":1,"request":17,"open":true,"eligible":true,"active":true,)"
+        R"("stream":true,"streamPid":123})";
+    std::optional<SettingsSync> pc;
     auto wait = [&](auto done) {
         receiver.until([&] {
             const auto now = monotonic_seconds();
-            pc.poll(desktop, now);
+            check(send(pair[1], state.data(), state.size(), 0) > 0, "stream heartbeat");
+            keyboard.poll(now);
+            if (pc) {
+                pc->poll(desktop, now);
+                host.tick(&pc->companion(), true, now);
+            }
             frame.poll(remote, now);
-            source.update(&frame.companion(), 17, now);
-            remote.companion_bar(source.ready() ? &source : nullptr);
-            host.tick(&pc.companion(), true, now);
+            keyboard.companion(&frame.companion(), now);
+            remote.companion_bar(keyboard.active_companion());
             return done();
         });
     };
-    pc.companion_mode(true);
-    wait([&] { return source.ready() && source.profiles().app == app.id; });
+    auto stream_packet = [&](const char* op) {
+        char buffer[512]{};
+        check(recv(pair[1], buffer, sizeof(buffer) - 1, MSG_DONTWAIT) > 0, "missing Steam packet");
+        std::unique_ptr<json_object, decltype(&json_object_put)> msg(json_tokener_parse(buffer),
+                                                                     json_object_put);
+        auto* name = json_object_get_string(json_object_object_get(msg.get(), "op"));
+        check(name && std::string_view(name) == op &&
+                  json_object_get_int(json_object_object_get(msg.get(), "request")) == 17,
+              "wrong Steam operation or keyboard request");
+        return msg;
+    };
+    auto stream_key = [&](int code, int value) {
+        keyboard.send(code, value);
+        auto packet = stream_packet("stream-key");
+        check(json_object_get_int(json_object_object_get(packet.get(), "code")) == code &&
+                  json_object_get_int(json_object_object_get(packet.get(), "value")) == value,
+              "wrong regular stream key");
+    };
+    auto regular = [&] {
+        check(!keyboard.active_companion(), "stale PC target");
+        stream_key(KEY_F3, 1);
+        stream_key(KEY_F3, 0);
+        check(!keyboard.commit_text("ok") && keyboard.text_pending(), "submit regular Steam text");
+        auto msg = stream_packet("text");
+        const auto id = json_object_get_uint64(json_object_object_get(msg.get(), "id"));
+        const auto ack = R"({"op":"text-result","id":)" + std::to_string(id) + R"(,"ok":true})";
+        check(id && send(pair[1], ack.data(), ack.size(), 0) > 0, "Steam text acknowledgment");
+        keyboard.poll(monotonic_seconds());
+        check(keyboard.commit_text("ok") && !keyboard.text_pending(), "regular text failed");
+    };
+    auto start_pc = [&] {
+        pc.emplace(worker, options.config_dir, options.models_dir, true, desktop.localization());
+        wait([&] { return pc->notice() == desktop.localization().text("sync.waiting"); });
+    };
+    auto enable = [&] {
+        pc->companion_mode(true);
+        wait([&] {
+            auto* client = keyboard.active_companion();
+            return client && client->profiles().app == receiver.focus.app;
+        });
+    };
+    wait([&] { return fs::exists(root / "port"); });
+    regular(); // No PC app.
+    start_pc();
+    regular(); // Running with Companion mode off.
+    stream_key(KEY_LEFTSHIFT, 1);
+    enable();
+    // Finish the regular chord on its original route.
+    stream_key(KEY_F1, 1);
+    stream_key(KEY_F1, 0);
+    stream_key(KEY_LEFTSHIFT, 0);
+    auto& source = *keyboard.active_companion();
     check(source.profiles().assigned == "first" && source.profiles().selected == "first",
           "PC app assignment");
     const auto projected = remote.view().shortcut_bar.value();
@@ -297,17 +387,12 @@ void companion_loopback(const fs::path& worker) {
               projected.buttons.front().label == "Host action" &&
               projected.buttons.back().label == "Shared",
           "wrong Run owner or order");
-    check(!frame.streaming() && !pc.streaming(), "companion took over the VR panel");
+    check(!frame.streaming() && !pc->streaming(), "companion took over the VR panel");
     const std::string sample = "  Test 😄日本語\n";
-    check(source.text(1, sample, false), "submit to paired host");
-    std::optional<bool> result;
-    wait([&] {
-        if (!result) {
-            result = source.result(1);
-        }
-        return result && !receiver.commits.empty();
-    });
-    check(*result && receiver.commits == std::vector<std::string>{sample}, "mismatched companion text");
+    check(!keyboard.commit_text(sample) && keyboard.text_pending(), "submit to paired host");
+    wait([&] { return keyboard.commit_text(sample); });
+    wait([&] { return !receiver.commits.empty(); });
+    check(receiver.commits == std::vector<std::string>{sample}, "mismatched companion text");
     receiver.focus.app = "org.test.Second";
     ++receiver.focus.serial;
     wait([&] { return source.profiles().app == receiver.focus.app; });
@@ -327,12 +412,73 @@ void companion_loopback(const fs::path& worker) {
     source.choose("second", false);
     wait([&] { return source.profiles().selected == "second"; });
     check(remote.view().shortcut_bar->buttons.front().label == "Other key", "PC pick mismatch");
-    check(source.key(KEY_LEFTCTRL, 1), "submit hold");
-    wait([&] { return receiver.keys.size() == 1; });
+    auto hold = [&] {
+        receiver.keys.clear();
+        keyboard.send(KEY_LEFTCTRL, 1);
+        wait([&] { return !receiver.keys.empty(); });
+        check(receiver.keys == Keys{{KEY_LEFTCTRL, true}}, "wrong companion key");
+    };
+    auto released = [&] {
+        wait([&] { return !source.ready() && receiver.keys.size() >= 2; });
+        check(keyboard.take_input_reset() &&
+                  receiver.keys == Keys{{KEY_LEFTCTRL, true}, {KEY_LEFTCTRL, false}},
+              "lost target stranded a modifier");
+        keyboard.send(KEY_LEFTCTRL, 0); // A late release must not leak into Steam.
+    };
+    check(keyboard.take_input_reset() && source.ready(), "focus change lost active companion");
+    for (int repeat = 0; repeat < 2; ++repeat) {
+        hold();
+        pc->companion_mode(false);
+        released();
+        regular();
+        enable();
+    }
+    // An in-flight message cannot safely be retried. Toggle off and
+    // straight back on before either side has polled the old session.
+    const auto previous = frame.companion().session();
+    check(!keyboard.commit_text(sample) && keyboard.text_pending(), "pending PC text");
+    pc->companion_mode(false);
+    pc->companion_mode(true);
+    wait([&] { return frame.companion().session() != previous && source.ready(); });
+    check(keyboard.take_input_reset() && !keyboard.commit_text(sample) && !keyboard.text_pending(),
+          "replayed unconfirmed text or left the old delivery pending");
+    check(input.set_mode(receiver.focus.app, pc::UnicodeMode::Direct), "second test override");
+    check(!keyboard.commit_text(sample) && keyboard.text_pending(), "fresh PC text");
+    wait([&] { return keyboard.commit_text(sample); });
+    wait([&] { return receiver.commits.size() >= 2; });
+    check(receiver.commits == std::vector<std::string>{sample, sample}, "wrong PC text count");
+    hold();
+    host.stop();
+    pc.reset(); // Normal PC exit.
+    released();
+    regular();
+
+    // Only the test child disappears. The stream and the headset worker
+    // stay up and must both survive losing the PC without a goodbye.
+    std::string exe = "/proc/self/exe", mode = "--exit-during-hold";
+    std::string script = worker, directory = root;
+    char* args[]{exe.data(), mode.data(), script.data(), directory.data(), nullptr};
+    pid_t child{};
+    check(!posix_spawn(&child, exe.c_str(), nullptr, nullptr, args, environ), "launch test PC");
+    wait([&] { return source.ready(); });
+    keyboard.send(KEY_LEFTALT, 1);
+    int status{};
+    wait([&] { return waitpid(child, &status, WNOHANG) == child; });
+    check(WIFEXITED(status) && WEXITSTATUS(status) == 42, "PC did not exit during hold");
+    wait([&] { return !frame.companion().connected(); });
+    check(keyboard.take_input_reset(), "abrupt PC exit left keyboard holds active");
+    keyboard.send(KEY_LEFTALT, 0);
+    regular();
+    start_pc();
+    enable();
+    hold();
     frame.play_client(0);
-    wait([&] { return !pc.companion().connected() && receiver.keys.size() == 2; });
-    check(!source.ready() && receiver.keys == Keys{{KEY_LEFTCTRL, true}, {KEY_LEFTCTRL, false}},
-          "stream end stranded a modifier");
+    released();
+    wait([&] { return !pc->companion().connected(); });
+    char unexpected{};
+    check(recv(pair[1], &unexpected, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN,
+          "duplicate delivery to Steam");
+    close(pair[1]);
     check(!fs::exists(root / "pc/.sync/revision.json"), "companion initiated a settings copy");
     check(remote.view().shortcut_bar->buttons.front().label == "Headset", "local bar was not restored");
 }
@@ -429,6 +575,23 @@ void companion_input() {
     r.until([&] { return r.commits.size() == 3; });
     check(r.commits.back() == "あ", "private text was converted");
     keyboard.set_private_text(false);
+    // A single sync poll can retire and replace the transport between
+    // keyboard updates. Its new host has not supplied a focus target yet.
+    auto* prior = keyboard.active_companion();
+    check(prior, "missing PC before fast reconnect");
+    frame.begin("next", now);
+    pc.begin("next", now);
+    check(!prior->key(KEY_F1, 1) && !keyboard.active_companion(),
+          "old focus accepted a key on a new companion connection");
+    for (int value : {1, 0}) {
+        keyboard.send(KEY_F1, value);
+        char packet[256]{};
+        const auto count = recv(pair[1], packet, sizeof(packet) - 1, MSG_DONTWAIT);
+        check(count > 0 && std::string_view(packet).find("stream-key") != std::string_view::npos,
+              "Steam did not cover the reconnect gap");
+    }
+    pump();
+    check(keyboard.take_input_reset() && keyboard.active_companion(), "fresh focus was not acquired");
     keyboard.send(KEY_F2, 1);
     pump();
     check(host.busy(), "missing hold before stall");
@@ -987,6 +1150,10 @@ void app_input() {
 } // namespace
 int main(int argc, char** argv) {
     try {
+        if (argc == 4 && std::string_view(argv[1]) == "--exit-during-hold") {
+            exit_during_hold(argv[2], argv[3]);
+            return 1;
+        }
         if (argc == 2) {
             companion_loopback(argv[1]);
             std::cout << "Paired companion loopback passed.\n";

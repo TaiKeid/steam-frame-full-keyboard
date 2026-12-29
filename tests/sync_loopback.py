@@ -229,7 +229,14 @@ async def run():
 
         service.addresses = addresses
         sync.PORT = int(port.read_text())
-        await asyncio.gather(ui.listen(), service.pc())
+        # Match the production worker's lifetime. A crashed keyboard
+        # closes its control socket even without a graceful shutdown.
+        tasks = [asyncio.create_task(ui.listen()), asyncio.create_task(service.pc())]
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        for task in done:
+            task.result()
 
 
 if __name__ == "__main__":

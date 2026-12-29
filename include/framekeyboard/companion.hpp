@@ -52,7 +52,11 @@ class CompanionLink {
 class CompanionClient {
   public:
     void update(CompanionLink* link, std::uint64_t request, double now);
-    bool ready() const { return link_ && link_->connected() && target_ != 0; }
+    // Settings sync can replace the link session between two updates.
+    // A focus token belongs only to the session that supplied it.
+    bool ready() const {
+        return link_ && target_ != 0 && link_->connected() && link_->session() == session_;
+    }
     bool take_reset() { return std::exchange(reset_, false); }
     bool key(int code, int value);
     bool text(std::uint64_t id, const std::string& value, bool private_text);
