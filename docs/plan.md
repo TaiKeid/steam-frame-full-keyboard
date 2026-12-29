@@ -1,8 +1,17 @@
 # Roadmap
 
-Full Keyboard for Steam Frame is an alternative keyboard for local dashboard apps and, with Streaming support, for games and applications that Steam streams from a PC. On first install, the [installer](installer.md) offers replacement, Start with SteamOS and Streaming support. The package script uses the wizard defaults unless you pass `--no-defaults`. The optional replacement bridge handles supported native requests while the app runs. Streamed VR-app input is outside the project scope.
+Full Keyboard runs on Steam Frame and, experimentally, on Linux PCs with KDE Plasma on Wayland. The [Steam Frame installer](installer.md) offers native keyboard replacement, startup with SteamOS and support for flatscreen Steam Remote Play. The separate [PC app](pc-linux.md) handles SteamVR Desktop and can act as a companion during Remote Play.
+
+## Implemented since 0.22.1
+
+- [SteamVR Desktop on Linux](pc-linux.md#launch), with desktop and VR settings, per-app typing methods, local or self-hosted dictation and optional SteamVR startup.
+- [Device sync](pc-linux.md#sync-with-steam-frame) with explicit pairing, a choice of initial settings and shared shortcut profiles. Each device owns its commands, scripts and app assignments.
+- Keyboard handoff between Steam Frame and PC windows. The keyboard follows each dashboard and keeps its relative position when switching tabs or ending a stream.
+- [Steam Frame Companion mode](pc-linux.md#flatscreen-steam-remote-play) for native PC typing in flatscreen Steam Remote Play. The app can stay in the system tray between streams.
 
 ## Implemented
+
+The following milestones describe the releases in which each feature first appeared.
 
 - Native ARM64 overlay, libei key delivery, desktop preview, and image export.
 - Full-size US, international, and Japanese layouts with editable JSON profiles.
@@ -24,7 +33,7 @@ Full Keyboard for Steam Frame is an alternative keyboard for local dashboard app
 - Additional languages in place of favorites, 35 more keyboards including Traditional Chinese Zhuyin, Cangjie and Quick, haptic sounds, swipe typing in the dictation editor, and automatic update checks (0.13.0).
 - Text selection in the dictation editor with its own Copy, Cut and Paste keys, and a Cut key on the keyboard (0.14.0).
 - Japanese conversion with Mozc, live candidates, learning and a four-row flick layout; Korean typed as on a PC, with 한/영; Pull for Shift; presses between keys; and a desktop simulator (0.15.0).
-- Typing into PC apps through Moonlight and Sunshine: keys go as keys, other text a character at a time through Moonlight's Ctrl+Alt+Shift+V paste, and dictation types. Steam Link streams still cannot receive our keys. See [streamed games](streamed-games.md) (0.16.0).
+- Typing into PC apps through Moonlight and Sunshine: keys go as keys, other text a character at a time through Moonlight's Ctrl+Alt+Shift+V paste, and dictation types. See [streamed games](streamed-games.md) (0.16.0).
 - The keyboard's interface in 14 languages, following Steam's language, with typing suggestions, Colemak-DH, High Contrast and terminal-safe Cut, Copy and Paste (0.16.0). See [localization design](localization-design.md).
 - Chinese with libime for Pinyin and McBopomofo for Zhuyin, learning and typing as PC input methods do; swipe typing and suggestions in 25 more languages; the interface in Czech, Latin American Spanish and European Portuguese; Key vibration; and an installer that sets the keyboard up without a terminal (0.17.0). See [installer](installer.md).
 - Streaming support: typing into games and applications that Steam streams from a PC, every key and shortcut, and text in any language from a Windows PC; a more finished look for the keys with Hover fade, a calmer swipe trail and toolbar tooltips; and an installer that says whether it updates, downgrades or reinstalls (0.18.0). See [streamed games](streamed-games.md).
@@ -80,4 +89,4 @@ A bar of the user's own buttons above the keyboard: shortcuts, macros, and scrip
 - Shell integration: `theme.derive`, the Wayland input method bridge, and headset checks of anchors, two-hand forwarding and the update handover.
 - An in-app update while dictating, tested in the headset.
 
-Swipe typing for native Japanese and Korean conversion was dropped. Their English modes use English swipes; see [swipe typing](swipe-typing.md#milestones). No universal native keyboard replacement, input into VR apps streamed from a PC, or cross-session clipboard synchronization is promised. See [changelog](../CHANGELOG.md) for released behavior changes.
+Swipe typing for native Japanese and Korean conversion was dropped. Their English modes use English swipes; see [swipe typing](swipe-typing.md#milestones). The PC app types into focused desktop windows. Steam Search and VR apps' own keyboard requests continue to use Steam. Full Keyboard does not synchronize clipboards. See [changelog](../CHANGELOG.md) for released behavior changes.

@@ -202,7 +202,23 @@ See [emoji picker](emoji.md#acceptance) for the full list. In the headset:
 - Uncheck replacement and Apply. The Quit action disappears, normal X exits, and the original Steam button behavior is restored.
 - On a Steam client with and without the module registry, replacement takes Steam field and dashboard requests, and the journal shows `status-store` or `status-notification` once per bridge install. On the newer interface, a Steam keyboard already open when Full Keyboard starts stays visible, and the next request in its field opens ours.
 
+## Linux PC and paired devices
+
+Use matching builds, a disposable profile and a dedicated input receiver before testing in apps. Keep the test text non-sensitive. Record the desktop session, headset, controller, SteamVR version and whether the PC build is unpacked or an AppImage.
+
+1. Launch the PC build without SteamVR. Edit settings while idle, then start SteamVR. Check the named KDE typing prompt, denial and recovery. Confirm a second launch raises the existing window.
+2. With pairing off, open Desktop and press its keyboard button. Check Shift, a held arrow, Ctrl+A, non-ASCII text and emoji in the receiver. Change focus while a key is held. Check that it releases and no unfinished input reaches the new window. Test Steam Search and the native fallback separately.
+3. Open Settings in one view at a time, then both. Verify the shared draft, applying and cancelling from each side, immediate typing-method changes, language drag and drop and theme previews.
+4. Pair from the PC window. Check that enabling sync alone shows no prompt. Test cancellation, reopening the headset code window, a wrong code and both first-copy directions with separate profiles. Only an explicit Steam Frame to PC copy with **On device** selected should enable **This PC** and request missing models.
+5. With the keyboard open, switch between a local window, streamed Desktop and the streamed Steam dashboard in both orders. Turn your head during connection, try an intentionally off-center keyboard, then close the dashboard, move and reopen it. Verify position, size and tilt. End the stream and verify the return. Repeat with the keyboard closed.
+6. Verify local app assignments and Run ownership on two paired devices. Try hiding empty profiles. Check that **Manage** still shows the owner, blocks remote edits and asks before deleting a remote button. Use disposable profiles for deletion tests.
+7. Start flatscreen Steam Remote Play with the companion off. Enable it, reconnect, disable it and quit it during the stream. Check fallback and held-key release at each change. Verify that sharing a network alone never starts companion input. Check tray close and explicit quit across SteamVR sessions.
+8. Test Automatic, Direct and Compatibility without clipboard writes. With a disposable clipboard, explicitly enable Clipboard paste for one app and verify that only phrases containing non-ASCII characters replace it. Clear the override and check that another app retains its own selection.
+9. If the Desktop window is blank, record whether capture ever started. Compare a fresh Steam session with a reconnect, keeping the PC keyboard state the same. Check video and keyboard delivery separately.
+
 ## Streaming support
+
+Run these checks with Steam Frame Companion mode off to test Steam Remote Play's ordinary input path. Use the [paired-device checks](#linux-pc-and-paired-devices) for direct PC input.
 
 - Off, a stream from a PC keeps Steam's keyboard, which opens at once.
 - Turning it on asks first, and the line under the switch says it needs a SteamOS restart; after the restart that line is gone.

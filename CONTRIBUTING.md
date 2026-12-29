@@ -1,6 +1,6 @@
 # Contributing
 
-Full Keyboard for Steam Frame welcomes bug reports, review, and focused fixes. The app serves the Frame dashboard, local applications and, with Streaming support, games and applications that Steam streams from a PC. Optional native keyboard replacement must preserve native fallback when the app is unavailable. Typing into streamed VR apps is outside the current scope.
+Full Keyboard for Steam Frame welcomes bug reports, reviews and focused fixes. The [headset app](README.md) handles Steam Frame windows, Steam fields and flatscreen streams. The experimental [Linux PC app](docs/pc-linux.md) types into the focused desktop window in SteamVR or during a paired Steam Remote Play session. Preserve Steam's own keyboard as the fallback when Full Keyboard is unavailable.
 
 ## No Claude-assisted contributions
 
@@ -13,6 +13,8 @@ By submitting an original contribution, you agree to license it under the [Full 
 ## Report a bug
 
 Include the app version, SteamOS/runtime version, controller model, affected app, desktop versus floating-window mode, selected language/layout, reproduction steps, and expected/actual result. Include a screenshot or a short log only if it helps. Remove passwords, private text, account details, and clipboard contents.
+
+For PC issues, include the desktop environment, session type, SteamVR version, headset and typing method. Distinguish SteamVR Desktop from flatscreen Steam Remote Play. For display issues, say whether the PC desktop itself was visible. For handoff issues, include the Full Keyboard version on each device and which window you switched from and to. Omit pairing codes, device identifiers and private settings files.
 
 For Japanese input, include a harmless example reading, the expected conversion, and the selected Romaji, Kana, JIS or flick layout. Feedback from fluent Japanese users is especially useful.
 

@@ -1,6 +1,14 @@
 # Build from source
 
-Most users should install with the [installer](installer.md) or the ARM64 archive described in the [README](../README.md). These instructions are for development and release packaging. Build on a Linux development machine; a host x86-64 binary cannot run on Frame.
+For Steam Frame, use the [installer](installer.md) or the ARM64 archive in the [README](../README.md). On a Linux development machine, choose the target that matches what you want to test.
+
+| Target | Result |
+| --- | --- |
+| Host preview or [desktop simulator](simulator.md) | A local window for testing without sending keys to other apps |
+| [Linux PC app](#linux-pc-app) | An x86-64 SteamVR overlay and Remote Play companion that can type into the focused window |
+| [Steam Frame package](#cross-build-and-package) | An ARM64 build for the headset, cross-compiled on the host |
+
+Keep the host and ARM64 build directories and dependencies separate.
 
 ## Dependencies
 
@@ -99,6 +107,30 @@ CTest reports unavailable `korean-input` and `chinese-input` suites as **Skipped
 The preview uses the same renderer, key state, and settings as VR but never injects OS input, and its shortcut bar Run buttons start no program. `scripts/preview.sh` serves the older HTML layout study, not the application.
 
 The [desktop simulator](simulator.md) types into a text field of its own, for trying the keyboard without a Steam Frame. The `simulator` preset (`cmake --preset simulator`, then `cmake --build --preset simulator`) builds only it, without SteamVR or Vulkan (`-DFRAMEKEYBOARD_VR=OFF`), taking swipe typing and Mozc from `FRAMEKEYBOARD_EXECUTORCH_HOST` and `FRAMEKEYBOARD_MOZC_HOST` as the host preset does. `scripts/simulator-appimage.sh` packs it as an AppImage; its variables are listed under [AppImage](simulator.md#appimage).
+
+## Linux PC app
+
+The experimental PC target runs on Linux x86-64 with KDE Plasma on Wayland. It needs the host OpenVR library, Vulkan, SDL2, libsystemd development files and the input and rendering dependencies above. With libeis 1.6 or newer, the `pc-input` test uses an isolated receiver. See the [PC guide](pc-linux.md) for runtime permissions.
+
+For a complete local folder, use the host ExecuTorch, Whisper, Cohere, Mozc and [Chinese model](#offline-chinese-models) paths from the dependency instructions. The packaging script verifies the pinned Anthy, IBus and Chinese table inputs described in the [simulator packaging guide](simulator.md#appimage). It uses `pacman` on the build host to identify bundled libraries and collect notices.
+
+```sh
+export FRAMEKEYBOARD_EXECUTORCH_HOST=/path/to/executorch-host
+export FRAMEKEYBOARD_WHISPER_HOST=/path/to/whisper-host
+export FRAMEKEYBOARD_COHERE_HOST=/path/to/cohere-host
+export FRAMEKEYBOARD_MOZC_HOST=/path/to/mozc_server
+export FRAMEKEYBOARD_MODEL_PACK_DIR=/path/to/chinese-model-packs
+export FRAMEKEYBOARD_ANTHY_ROOT=/path/to/unpacked-anthy
+export FRAMEKEYBOARD_IBUS_ROOT=/path/to/unpacked-ibus
+export FRAMEKEYBOARD_IBUS_TABLE_ROOT=/path/to/unpacked-ibus-table-chinese
+bash scripts/package-pc-linux.sh
+./out/pc-linux/FullKeyboard/FullKeyboard --check
+./out/pc-linux/FullKeyboard/FullKeyboard --check-window
+```
+
+If one directory contains all three dictionary trees, set `FRAMEKEYBOARD_DICTIONARY_ROOT` instead of the three individual roots. The default is `out/simulator/FullKeyboardSimulator.AppDir`. An individual root takes precedence. The script configures `build/pc-linux` with `FRAMEKEYBOARD_PC_LINUX=ON`, runs the `pc-desktop` test and stages the unpacked app under `out/pc-linux/FullKeyboard/`. The two checks above use no VR session or typing grant. A normal launch can send real input.
+
+The script produces a folder. The Steam Frame installer and desktop simulator AppImage scripts package different programs. If you package the PC folder as an AppImage, keep the installed directory structure together under `usr` and launch `usr/bin/framekeyboard-pc`. Check both the extracted and mounted image, including the KDE permission prompt on a normal desktop. See the [release checklist](releasing.md#third-party-source-bundle) before distributing binaries.
 
 ## Debug mode
 

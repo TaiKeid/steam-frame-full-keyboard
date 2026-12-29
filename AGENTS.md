@@ -8,6 +8,7 @@ Follow any enclosing workspace instructions. This file covers project engineerin
 - The README exists in several languages (`README.md` and `README.*.md`). Every change to one must be made in all of them in the same commit, with the same structure, links and language switcher; name interface items as `locales/<tag>.json` names them in that language.
 - The approved appearance is `design/index.html`. Native key geometry is `layouts/en-us.json`; visual constants are `themes/graphite.json`. Keep fixed-size press movement, the flat case, shallow key sides, and left Copy/Paste keys.
 - Cross-build deployment artifacts on the development host. Keep host and ARM64 output separate. Do not maintain a source checkout on Frame or run an ARM64 artifact on the host.
+- When updating test builds, deploy the matching Steam Frame build whenever headset-side files change, including shared code, the bridge and sync worker. Verify the installed files and running keyboard before reporting the build ready. If deployment is blocked, tell the user what remains on the headset.
 - Treat file-based layouts, languages and themes with in-VR selection as core requirements. Read `docs/configuration.md`; keep key geometry, input mapping and styles independent. Do not equate relabeled keys with working language support.
 - Keep rendering, key state, input backend, and VR lifecycle separate. No actual input delivery from UI rendering code.
 - Default development behavior must not send keys to the user's focused application. Test input with a dedicated receiver before application validation.
@@ -20,4 +21,5 @@ Follow any enclosing workspace instructions. This file covers project engineerin
 - Git stays local until publication is requested. Do not copy build sysroots, credentials, machine logs, or recovery backups into Git.
 
 - Use `.clang-format` for our C++ files. Keep functions focused and comment non-obvious state ownership, coordinate/code conversions and cleanup ordering. Do not reformat vendored code without reason.
-- Run `ctest --test-dir build/host --output-on-failure` for core changes. Run the separate uinput smoke test only against its exclusively grabbed device; never turn it into a test of the user's focused app.
+- While the user is in VR, keep PC resource use low. Prefer one low-priority build job and focused, lightweight tests. Account for checks started by packaging scripts. Defer heavy parallel suites and GPU-intensive work when they could interfere with VR, and pause if the user reports lag.
+- Run `ctest --test-dir build/host --output-on-failure` for core changes when resources permit. Run the separate uinput smoke test only against its exclusively grabbed device; never turn it into a test of the user's focused app.
