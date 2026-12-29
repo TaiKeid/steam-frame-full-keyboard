@@ -23,9 +23,16 @@ SettingsWriter::~SettingsWriter() {
     changed_.notify_all();
     worker_.join(); // The worker drains the final snapshot before stopping.
 }
-void SettingsWriter::enqueue(Settings settings) {
+void SettingsWriter::Receipt::publish() const {
+    if (!token.empty()) {
+        // The regular saved reply still works if this recovery hint fails.
+        // A missing marker leaves an ambiguous import pending after a crash.
+        write_private_file(path, token, false, true);
+    }
+}
+void SettingsWriter::enqueue(Settings settings, Receipt receipt) {
     ++submissions_;
-    queue(Request{std::move(settings), false});
+    queue(Request{std::move(settings), false, std::move(receipt)});
 }
 void SettingsWriter::reconcile(Settings settings) {
     if (reconcile_) {
@@ -74,14 +81,14 @@ void SettingsWriter::save_private(fs::path file, std::string text) {
     }
     changed_.notify_all();
 }
-void SettingsWriter::save_shortcuts(ShortcutModel model) {
+void SettingsWriter::save_shortcuts(ShortcutModel model, Receipt receipt) {
     if (!has_shortcuts_) {
         return;
     }
     ++submissions_;
     {
         std::lock_guard lock(mutex_);
-        shortcuts_pending_ = std::move(model);
+        shortcuts_pending_ = ShortcutRequest{std::move(model), std::move(receipt)};
         shortcuts_result_.reset();
     }
     changed_.notify_all();
@@ -110,13 +117,16 @@ void SettingsWriter::run() {
             continue;
         }
         if (shortcuts_pending_ && !pending_) {
-            auto model = std::move(*shortcuts_pending_);
+            auto request = std::move(*shortcuts_pending_);
             shortcuts_pending_.reset();
             shortcuts_writing_ = true;
             lock.unlock();
             std::optional<std::string> problem;
             try {
-                problem = shortcuts_store_.save(model);
+                problem = shortcuts_store_.save(request.model);
+                if (!problem) {
+                    request.receipt.publish();
+                }
             } catch (const std::exception& error) {
                 problem = error.what();
             }
@@ -155,6 +165,9 @@ void SettingsWriter::run() {
             result.error = error_text(error);
         } catch (...) {
             result.error.english = "unknown settings write failure";
+        }
+        if (result.error.empty()) {
+            request.receipt.publish();
         }
         lock.lock();
         writing_ = false;

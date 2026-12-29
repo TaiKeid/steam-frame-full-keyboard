@@ -692,7 +692,7 @@ class App {
     // `keep_reading`: the selection's language and layout are the ones
     // typing already, and an unfinished reading stays (Apply in Settings).
     void activate(Selection selection, bool keep_reading = false);
-    void save();
+    void save(SettingsWriter::Receipt receipt = {});
     void update_save_status();
     void allow_slow_work();
     void rebuild_cycle_entries();
@@ -2356,7 +2356,7 @@ class App {
     void configure_bar();
     void reconcile_bar_scroll();
     // Saves the model on the preference worker.
-    void save_shortcuts();
+    void save_shortcuts(SettingsWriter::Receipt receipt = {});
     // A finished save's result: a failure's status, or, for one that worked,
     // the end of the note that shortcuts.json can't be read.
     void take_shortcuts_result();

@@ -11,9 +11,40 @@ sync = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sync)
 
 
+def normalized_import(pc, sock):
+    # Send sparse defaults through the real native writer, then simulate
+    # losing the saved reply before the worker could record it.
+    sock.settimeout(8)
+    route = sock.recv(768).split()
+    assert route[0] == b"route"
+    frame = sync.Replica(pc.config.parent / "fresh", pc.models, "frame")
+    offer = frame.local()
+    before = pc.local()
+    marks = pc.stamps()
+    assert before[0] != offer[0] and before[1] != offer[1]
+    receipts = pc.stage(offer, marks, "1")
+    pc.begin_import([pc.version()[0] + 1, "frame"], offer, link="previous", receipts=receipts)
+    sock.send(b"apply " + route[1] + b" 1")
+    assert sock.recv(768).startswith(b"saved 1 ")
+    restarted = sync.Replica(pc.config, pc.models, "pc")
+    assert all(a != b for a, b in zip(marks, restarted.stamps()))
+    if pc.config.name == "retained":
+        assert before[0]["hide_numpad"] and not restarted.local()[0]["hide_numpad"]
+        assert restarted.local()[1] == before[1] and before[1]["profiles"][0]["remote_runs"]
+        assert restarted.saved_by_app(restarted.meta["pending"], "shortcuts")
+    else:
+        assert restarted.local() == [before[0], offer[1]]
+    restarted.recover_source({"other": {}}, True)
+    assert not restarted.recovering()
+    (pc.config / "recovered").touch()
+
+
 async def run():
     role, config, models, *options = sys.argv[1:]
     r = sync.Replica(Path(config), Path(models), role)
+    if r.config.name in ("normalized", "retained"):
+        normalized_import(r, socket.socket(fileno=3))
+        return
     root = r.config.parent
     port = root / "port"
     ui = sync.Control(socket.socket(fileno=3))

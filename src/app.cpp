@@ -3900,7 +3900,7 @@ void App::remember_toolbar_choice() {
     }
     save();
 }
-void App::save() {
+void App::save(SettingsWriter::Receipt receipt) {
     try {
         auto saved = settings_;
         saved.active = persisted_active_;
@@ -3908,7 +3908,7 @@ void App::save() {
             saved.active.theme =
                 profiles_.themes.contains(host_.theme_before) ? host_.theme_before : "graphite";
         }
-        settings_writer_.enqueue(std::move(saved));
+        settings_writer_.enqueue(std::move(saved), std::move(receipt));
     } catch (const std::exception& error) {
         save_status_is_startup_ = false;
         save_status_ = status_ = tr("status.not-saved", {{"error", tr(error)}});

@@ -32,7 +32,14 @@ class SettingsWriter {
     ~SettingsWriter();
     SettingsWriter(const SettingsWriter&) = delete;
     SettingsWriter& operator=(const SettingsWriter&) = delete;
-    void enqueue(Settings settings);
+    // Optional proof for an import whose saved form can equal the old
+    // file. A newer, coalesced save must never inherit an older receipt.
+    struct Receipt {
+        fs::path path;
+        std::string token;
+        void publish() const;
+    };
+    void enqueue(Settings settings, Receipt receipt = {});
     // Startup/Reload reconcile saved settings without writing JSON or changing profiles.
     void reconcile(Settings settings);
     std::optional<Result> take_result();
@@ -48,7 +55,7 @@ class SettingsWriter {
     // replacing one not yet written. Without a config folder nothing is read
     // or written.
     ShortcutsLoad load_shortcuts();
-    void save_shortcuts(ShortcutModel model);
+    void save_shortcuts(ShortcutModel model, Receipt receipt = {});
     // The newest finished shortcuts save, once nothing newer is queued: no
     // problem when it worked, else why it did not (never quoting the user's
     // content), and whether the file would have passed 512 KB (R410).
@@ -67,6 +74,7 @@ class SettingsWriter {
     struct Request {
         Settings settings;
         bool reconcile{};
+        Receipt receipt{};
     };
     void queue(Request request);
     // Only the worker touches the store once App's startup load is done.
@@ -79,7 +87,11 @@ class SettingsWriter {
     std::optional<Request> pending_;
     std::optional<Result> result_;
     bool writing_{}, stopping_{};
-    std::optional<ShortcutModel> shortcuts_pending_;
+    struct ShortcutRequest {
+        ShortcutModel model;
+        Receipt receipt;
+    };
+    std::optional<ShortcutRequest> shortcuts_pending_;
     std::optional<ShortcutsSaved> shortcuts_result_;
     bool shortcuts_writing_{};
     std::optional<std::pair<fs::path, std::string>> private_pending_;

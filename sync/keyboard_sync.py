@@ -255,16 +255,65 @@ class Replica:
             os.close(directory)
         self.meta = meta
 
-    def begin_import(self, revision, data, setup_link=None):
-        if not self.recovering():
-            # A missing reply is ambiguous. Keep per-document fingerprints
-            # of both versions until the app confirms a complete save.
-            pending = {"revision": revision, "setup_link": setup_link,
-                       "before": [digest(encode(x)) for x in self.local()],
-                       "incoming": [digest(encode(x)) for x in data]}
-            self.checkpoint({**self.meta, "pending": pending})
-            return True
-        return False
+    def begin_import(self, revision, data, setup_link=None, link=None, staged=None, receipts=None):
+        # Journal every changed attempt before the app can write either file.
+        # The peer's offer identifies a retry. The staged pair can also
+        # include a local edit rescued from an earlier interrupted attempt.
+        incoming = [digest(encode(doc)) for doc in data]
+        local = self.local()
+        pending = {"revision": revision, "setup_link": setup_link, "link": link,
+                   "before": [digest(encode(doc)) for doc in local], "incoming": incoming}
+        if receipts:
+            pending["receipts"] = receipts
+        if staged is not None and staged != data:
+            pending["staged"] = [digest(encode(doc)) for doc in staged]
+        if pending == self.meta.get("pending"):
+            return False
+        self.checkpoint({**self.meta, "pending": pending})
+        return True
+
+    def saved_by_app(self, pending, name):
+        token = pending.get("receipts", {}).get(name)
+        if not token:
+            return False
+        try:
+            with (self.root / "incoming" / (name + ".saved")).open("rb") as f:
+                return f.read(33) == token.encode()
+        except OSError:
+            return False
+
+    def recover_source(self, peers, explicit):
+        pending = self.meta.get("pending")
+        if not isinstance(pending, dict):
+            return
+        # Let the original link retry normally. After unpairing, or when
+        # explicitly chosen to send a new first copy, it may never return.
+        link = pending.get("link") or pending.get("setup_link")
+        if not explicit and (not link or link in peers):
+            return
+        data = self.local()
+        current = [digest(encode(doc)) for doc in data]
+        if digest(encode(data)) == self.meta["hash"]:
+            # Only the last committed pair is safe to restore directly.
+            # A retry can itself have started from a partially written pair.
+            self.checkpoint({k: v for k, v in self.meta.items() if k != "pending"})
+            return
+        staged = pending.get("staged", pending["incoming"])
+        for index, now in enumerate(current):
+            if now == staged[index]:
+                continue
+            stamp_ns = self.cache[0][index]
+            if not stamp_ns:
+                return  # Missing-file defaults are not a saved edit.
+            if now == pending["before"][index]:
+                # A local-only save can change the timestamp without ever
+                # applying this offer. Require proof from this exact write.
+                if not self.saved_by_app(pending, self.files[index].stem):
+                    return
+        revision = pending["revision"]
+        if current != pending["incoming"]:
+            revision = [max(revision[0] + 1, self.meta["version"][0] + 1, *self.cache[0]), self.role]
+        self.checkpoint({"hash": digest(encode(data)), "version": revision})
 
     def retry_data(self, data, revision, setup_link=None):
         pending = self.meta.get("pending")
@@ -279,7 +328,9 @@ class Replica:
                       pending["incoming"] == [digest(encode(x)) for x in data])
         for index, current in enumerate(self.local()):
             fingerprint = digest(encode(current))
-            if fingerprint in (pending["before"][index], pending["incoming"][index]):
+            offered = pending["incoming"][index]
+            preserved = pending.get("staged", pending["incoming"])[index] != offered
+            if fingerprint == offered or (fingerprint == pending["before"][index] and not preserved):
                 # Unwritten or partially imported. Complete it from the peer,
                 # never promote the untouched sibling to a new local revision.
                 continue
@@ -289,10 +340,13 @@ class Replica:
                 result[index] = current
         return result
 
-    def rejected(self, busy):
-        # Busy means the app refused before making any changes. An invalid
-        # result may instead be a failure after one of the writes succeeded.
-        if busy or digest(encode(self.local())) == self.meta["hash"]:
+    def rejected(self, busy, previous=None):
+        # A refusal before writing must not discard an earlier unfinished
+        # transaction. A failed save may have replaced only one document.
+        if previous is not None and (busy or self.meta["pending"]["before"] ==
+                                     [digest(encode(doc)) for doc in self.local()]):
+            self.checkpoint({**self.meta, "pending": previous})
+        elif busy or digest(encode(self.local())) == self.meta["hash"]:
             self.checkpoint({k: v for k, v in self.meta.items() if k != "pending"})
 
     def completed_copy(self, link, source, data):
@@ -306,7 +360,8 @@ class Replica:
         if link in completed:
             self.checkpoint({**self.meta, "completed": {k: v for k, v in completed.items() if k != link}})
 
-    def finish_import(self, incoming, data, receipt, recovered_edit=False, setup_link=None):
+    def finish_import(self, incoming, data, receipt, recovered_edit=False, setup_link=None,
+                      setup_device=False):
         # A later App save can coalesce with the import. Another edit can
         # also land between the acknowledgment and the worker's file read.
         current = self.local()
@@ -318,8 +373,11 @@ class Replica:
         if setup_link:
             # Commit the original offer and its receipt together. The saved
             # local revision may already be newer than the offered revision.
-            meta["completed"] = {**self.meta.get("completed", {}),
-                                 setup_link: {"hash": digest(encode(data)), "version": incoming}}
+            completed = self.meta.get("completed", {})
+            record = {**completed.get(setup_link, {}), "hash": digest(encode(data)), "version": incoming}
+            if setup_device and setup_link not in completed:
+                record["setup_download"] = True
+            meta["completed"] = {**completed, setup_link: record}
         if ((edited or recovered_edit) and current != data or
                 profile_metadata(current[1]) != profile_metadata(data[1])):
             meta["version"] = [max(incoming[0] + 1, *marks), self.role]
@@ -341,7 +399,14 @@ class Replica:
     def stage(self, data, marks, serial, setup_device=False):
         folder = self.root / "incoming"
         folder.mkdir(mode=0o700, exist_ok=True)
-        write(folder / "config.json", preferences(data[0]))
+        config = preferences(data[0])
+        write(folder / "config.json", config)
+        receipts = {}
+        # A sparse offer can expand to the existing preferences. Request a
+        # receipt only when comparing portable documents is insufficient.
+        local_config, local_bars = self.local()
+        if len(config) < len(local_config) and all(local_config.get(k) == v for k, v in config.items()):
+            receipts["config"] = secrets.token_hex(16)
         bars = profiles(data[1])
         returned = []
         for profile in bars["profiles"]:
@@ -362,7 +427,7 @@ class Replica:
         # can remove a Run button. Missing profiles alone are insufficient.
         removed = set(bars.get("removed_runs", []))
         deleted, local, migrations = [], [], {}
-        for p in self.local()[1]["profiles"]:
+        for p in local_bars["profiles"]:
             # A pre-PC pN on a PC may be an earlier copy from Steam Frame.
             # Only the originating installation can identify its own pN.
             if "migration_id" in p and p.get("created_on", "frame") == self.role:
@@ -381,10 +446,15 @@ class Replica:
                     row["removed"] = True
                     returned.append(p["id"])
                 local.append(row)
+        # Keeping local Run actions and confirmed removals can make a
+        # successful merge identical to the previous portable profile set.
+        if data[1] != local_bars and (local or returned or local_bars.get("removed_runs")):
+            receipts["shortcuts"] = secrets.token_hex(16)
         write(folder / "shortcuts.json", bars)
         write(folder / "request.json", {"id": serial, "marks": marks, "setup_device": setup_device,
                                        "migrations": migrations, "returned": returned,
-                                       "deleted": deleted, "local_runs": local})
+                                       "deleted": deleted, "local_runs": local, "receipts": receipts})
+        return receipts
 
 
 def panel_value(data):
@@ -541,6 +611,21 @@ class Links:
 
     def save(self):
         write(self.path, {"links": self.saved, "revoked": self.revoked})
+
+    def finish_setup(self, key, initial):
+        # Move the original download choice into the queue in the same
+        # write that retires setup, including after a lost acknowledgment.
+        peer = self.saved[key]
+        receipt = self.replica.meta.get("completed", {}).get(key, {})
+        updated = {**peer, "initial": "auto"}
+        if initial == "frame" and receipt.get("setup_download"):
+            updated["setup_download"] = True
+        self.saved[key] = updated
+        try:
+            self.save()
+        except OSError:
+            self.saved[key] = peer
+            raise
 
     def forget(self, key, remote=False):
         peer = self.saved.pop(key, None)
@@ -888,19 +973,24 @@ class Service:
         if ready != "accept " + key or self.r.version() != original:
             self.ui.state("finish")
             return False
+        # Changed portable preferences can require a second import before
+        # setup is acknowledged. Dictation belongs to the first saved copy
+        # only. Leave the current PC mode alone on every subsequent attempt.
         setup_device = (self.r.role == "pc" and initial == "frame" and
+                        self.active not in self.r.meta.get("completed", {}) and
                         packet.get("setup_device") is True)
         data = [preferences(packet["data"][0]), profiles(packet["data"][1])]
         setup_link = self.active if initial != "auto" else None
         retry = self.r.retry_data(data, incoming, setup_link)
-        self.r.stage(retry, self.r.cache[0], key, setup_device)
-        started = self.r.begin_import(incoming, data, setup_link)
+        receipts = self.r.stage(retry, self.r.cache[0], key, setup_device)
+        previous = self.r.meta.get("pending")
+        started = self.r.begin_import(incoming, data, setup_link, self.active, retry, receipts)
         self.ui.state(f"apply {self.generation} {key}")
         reply = await self.ui.wait(lambda msg: msg in ("busy " + key, "invalid " + key,
                                                        "write-failed " + key) or
                                    msg.startswith("saved " + key + " "), 12)
         if started and not reply.startswith("saved"):
-            self.r.rejected(reply.startswith("busy"))
+            self.r.rejected(reply.startswith("busy "), previous)
         if reply.startswith("busy"):
             self.ui.state("finish")
             return False
@@ -911,12 +1001,8 @@ class Service:
                 self.refused_import = signature
             self.ui.state("invalid")
             return False
-        self.r.finish_import(incoming, data, reply.split()[2:], retry != data, setup_link)
-        if setup_device:
-            # Persist consent before retiring the first-copy decision. An
-            # interrupted queue can then resume on this link only.
-            self.links.saved[self.active]["setup_download"] = True
-            self.links.save()
+        self.r.finish_import(incoming, data, reply.split()[2:], retry != data, setup_link,
+                             setup_device)
         return True
 
     def offer_setup_download(self):
@@ -1091,6 +1177,8 @@ class Service:
             # A local configuration error must not take the authenticated
             # panel channel down. Leave the first-copy choice pending.
             try:
+                if self.r.recovering() and initial in ("auto", self.r.role):
+                    self.r.recover_source(self.links.saved, initial == self.r.role)
                 here = self.r.summary()
                 if self.r.recovering():
                     here["recovering"] = True
@@ -1143,8 +1231,7 @@ class Service:
             self.check_route()
             if success:
                 if initial != "auto" and self.r.role == "pc":
-                    self.links.saved[self.active]["initial"] = "auto"
-                    self.links.save()
+                    self.links.finish_setup(self.active, initial)
                 initial = "auto"
                 self.offer_setup_download()
                 self.ui.state("linked " + self.active)

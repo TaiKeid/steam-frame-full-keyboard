@@ -241,6 +241,136 @@ class TestPolicy(unittest.TestCase):
                 self.assertGreater(r.version(), revision)
                 self.assertFalse(r.recovering())
 
+    def test_sending_after_unpair_recovers_only_complete_documents(self):
+        for written in ((), (0,), (1,), (0, 1)):
+            for edited in (None, 0, 1):
+                root = self.replica.config.parent / f"recover-{written}-{edited}"
+                pc = sync.Replica(root, root / "models", "pc")
+                original = pc.version()
+                incoming = [original[0] + 1, "frame"]
+                config, bars = pc.local()
+                docs = [{**config, "vibration": False},
+                        {**bars, "profiles": [{"id": "a", "name": "A", "buttons": []}]}]
+                pc.begin_import(incoming, docs, link="old")
+                for index in written:
+                    sync.write(pc.files[index], docs[index])
+                pc.recover_source({"old": {}}, False)
+                self.assertTrue(pc.recovering(), "original peer should complete its own retry")
+                if edited is not None:
+                    change = [{**docs[0], "hide_numpad": True},
+                              {**docs[1], "profiles": [{"id": "b", "name": "B", "buttons": []}]}]
+                    sync.write(pc.files[edited], change[edited])
+                pc = sync.Replica(root, pc.models, "pc")
+                pc.recover_source({"new": {}}, True)
+                available = set(written)
+                if edited is not None:
+                    available.add(edited)
+                self.assertEqual(pc.recovering(), len(available) == 1)
+                if len(available) < 2:
+                    self.assertEqual(pc.version(), original)
+                elif edited is None:
+                    self.assertEqual(pc.version(), incoming)
+                else:
+                    self.assertGreater(pc.version(), incoming)
+                    self.assertEqual(pc.outgoing("pc")["data"][edited], change[edited])
+                self.assertEqual(sync.Replica(root, pc.models, "pc").recovering(), pc.recovering())
+
+    def test_default_expansion_still_requires_a_matching_config_rewrite(self):
+        for changed in (True, False):
+            root = self.replica.config.parent / f"defaults-{changed}"
+            pc = sync.Replica(root, root / "models", "pc")
+            config, bars = pc.local()
+            saved = {**config, "hide_numpad": True, "vibration": True}
+            sync.write(pc.files[0], saved)
+            offer = [{**config, "vibration": not changed},
+                     {**bars, "profiles": [{"id": "a", "name": "New", "buttons": []}]}]
+            receipts = pc.stage(offer, pc.stamps(), "1")
+            pc.begin_import([pc.version()[0] + 1, "frame"], offer, link="old", receipts=receipts)
+            sync.write(pc.files[1], offer[1])
+            pc.recover_source({"new": {}}, True)
+            self.assertTrue(pc.recovering(), "an untouched config must not count as a rewrite")
+            # A device-only edit rewrites the file but leaves the omitted
+            # nondefault value untouched. An older receipt is not evidence.
+            sync.write(pc.files[0], {**saved, "keep_open": True})
+            (pc.root / "incoming/config.saved").write_text("f" * 32)
+            pc = sync.Replica(root, pc.models, "pc")
+            pc.recover_source({"new": {}}, True)
+            self.assertTrue(pc.recovering(), "a local-only rewrite certified a failed import")
+
+    def test_unwritten_shortcuts_cannot_use_a_previous_merge_receipt(self):
+        pc = self.replica
+        config, bars = pc.local()
+        button = {"label": "Local", "run_id": "b" * 32, "action": {"kind": "run", "script": "local.sh"}}
+        sync.write(pc.files[1], {**bars, "profiles": [{"id": "private", "name": "Local",
+                                                       "buttons": [button]}]})
+        original = pc.version()
+        offer = [{**config, "vibration": False}, bars]
+        old = pc.stage(offer, pc.stamps(), "1")
+        (pc.root / "incoming/shortcuts.saved").write_text(old["shortcuts"])
+        current = pc.stage(offer, pc.stamps(), "2")
+        pc.begin_import([original[0] + 1, "frame"], offer, link="old", receipts=current)
+        sync.write(pc.files[0], offer[0])
+        pc.recover_source({"other": {}}, True)
+        self.assertTrue(pc.recovering(), "used another import's shortcut receipt")
+
+    def test_changed_offer_cannot_export_two_different_revisions(self):
+        for failed in (0, 1):
+            root = self.replica.config.parent / f"retry-{failed}"
+            pc = sync.Replica(root, root / "models", "pc")
+            svc = sync.Service(pc, Events())
+            svc.headset = svc.active = "old"
+            svc.links.saved = {"old": {"name": "First"}}
+            original = pc.version()
+            config, bars = pc.local()
+            first = [{**config, "vibration": False},
+                     {**bars, "profiles": [{"id": "a", "name": "First", "buttons": []}]}]
+            second = [{**config, "vibration": True},
+                      {**bars, "profiles": [{"id": "b", "name": "Second", "buttons": []}]}]
+            pc.begin_import([original[0] + 1, "frame"], first, link="old")
+            for path, doc in zip(pc.files, first):
+                sync.write(path, doc)
+            # The first app reply never arrived. Refusing a subsequent
+            # offer before any write must keep the earlier journal intact.
+            previous = pc.meta["pending"]
+            packet = {"version": [max(pc.stamps()) + 1, "frame"], "data": second}
+            svc.ui.wait = AsyncMock(side_effect=["accept 1", "busy 1"])
+            self.assertFalse(asyncio.run(svc.import_data(packet, original)))
+            self.assertEqual(pc.meta["pending"], previous)
+
+            async def partial(choices, timeout):
+                if isinstance(choices, set):
+                    return "accept 2"
+                sync.write(pc.files[1 - failed], second[1 - failed])
+                return "write-failed 2"
+
+            svc.ui.wait = partial
+            self.assertFalse(asyncio.run(svc.import_data(packet, original)))
+            pc = sync.Replica(root, pc.models, "pc")
+            self.assertEqual(pc.meta["pending"]["revision"], packet["version"])
+            pc.recover_source({"new": {}}, True)
+            self.assertTrue(pc.recovering())
+            self.assertEqual(pc.version(), original)
+            # Another restart with no further writes is still incomplete.
+            pc.begin_import(packet["version"], second, link="old")
+            pc.recover_source({"new": {}}, True)
+            self.assertTrue(pc.recovering())
+            sync.write(pc.files[failed], second[failed])
+            pc.recover_source({"new": {}}, True)
+            self.assertFalse(pc.recovering())
+            self.assertEqual(pc.local(), second)
+
+    def test_retry_keeps_a_preserved_local_document_after_another_interruption(self):
+        pc = self.replica
+        revision = [pc.version()[0] + 1, "frame"]
+        config, bars = pc.local()
+        incoming = [{**config, "vibration": False}, bars]
+        pc.begin_import(revision, incoming, "old")
+        sync.write(pc.files[1], {**bars, "profiles": [{"id": "b", "name": "Mine", "buttons": []}]})
+        retry = pc.retry_data(incoming, revision, "old")
+        pc.begin_import(revision, incoming, "old", "old", retry)
+        restarted = sync.Replica(pc.config, pc.models, "pc")
+        self.assertEqual(restarted.retry_data(incoming, revision, "old")[1], pc.local()[1])
+
     def test_setup_retry_keeps_edits_across_new_first_copy_timestamps(self):
         for source, receiver in (("pc", "frame"), ("frame", "pc")):
             root = self.replica.config.parent / receiver
@@ -329,12 +459,26 @@ class TestPolicy(unittest.TestCase):
     def test_setup_download_requires_acceptance(self):
         svc = self.service
         svc.headset = svc.active = "one"
-        svc.links.saved = {"one": {"name": "First"}, "two": {"name": "Second"}}
+        svc.links.saved = {"one": {"name": "First", "initial": "frame"}, "two": {"name": "Second"}}
+        svc.links.save()
         r = self.replica
         packet = {"version": [r.version()[0] + 1, "frame"], "data": r.local(),
                   "setup_device": True}
         svc.ui.wait = AsyncMock(side_effect=["accept 1", "saved 1 clean 0 0"])
         self.assertTrue(asyncio.run(svc.import_data(packet, r.version(), "frame")))
+        # A failed queue write must leave the direction retryable. Restart
+        # after the receipt is saved and replay without another import.
+        with patch.object(svc.links, "save", side_effect=OSError):
+            with self.assertRaises(OSError):
+                svc.links.finish_setup("one", "frame")
+        self.assertEqual(svc.links.saved["one"]["initial"], "frame")
+        r = sync.Replica(r.config, r.models, "pc")
+        svc = sync.Service(r, self.events)
+        svc.active = "one"
+        self.assertEqual(r.completed_copy("one", "frame", packet["data"]), packet["version"])
+        svc.links.finish_setup("one", "frame")
+        self.assertEqual(sync.Links(r, self.events).saved["one"]["initial"], "auto")
+        r.retire_copy("one")
         svc.offer_setup_download()
         self.assertEqual(self.events.messages[-1], "setup-download 0 one")
         # Simulate a disconnect before the UI can start the job.
@@ -348,6 +492,45 @@ class TestPolicy(unittest.TestCase):
         self.assertEqual(self.events.messages, ["setup-download 0 one"])
         svc.command("download-accepted 0 one")
         self.assertNotIn("setup_download", sync.Links(r, self.events).saved["one"])
+
+    def test_changed_setup_retry_keeps_first_speech_choice_and_current_pc_mode(self):
+        for first in (True, False):
+            root = self.replica.config.parent / f"speech-{first}"
+            pc = sync.Replica(root, root / "models", "pc")
+            original = pc.local()
+            revision = [pc.version()[0] + 1, "frame"]
+            pc.finish_import(revision, original, ["clean", *pc.stamps()], setup_link="pair",
+                             setup_device=first)
+            # Restart before retiring setup. A change to a portable setting
+            # bypasses the same-content acknowledgment path.
+            pc = sync.Replica(root, pc.models, "pc")
+            svc = sync.Service(pc, Events())
+            svc.headset = svc.active = "pair"
+            svc.links.saved = {"pair": {"name": "Test", "initial": "frame"}}
+            changed = [{**original[0], "hide_numpad": True}, original[1]]
+            self.assertIsNone(pc.completed_copy("pair", "frame", changed))
+            packet = {"version": [revision[0] + 1, "frame"], "data": changed,
+                      "setup_device": not first}
+            svc.ui.wait = AsyncMock(side_effect=["accept 1", "saved 1 clean 0 0"])
+            self.assertTrue(asyncio.run(svc.import_data(packet, pc.version(), "frame")))
+            staged = pc.root / "incoming"
+            self.assertTrue(sync.read(staged / "config.json", {})["hide_numpad"])
+            self.assertFalse(sync.read(staged / "request.json", {})["setup_device"])
+            self.assertEqual(pc.completed_copy("pair", "frame", changed), packet["version"])
+            svc.links.finish_setup("pair", "frame")
+            self.assertEqual(svc.links.saved["pair"].get("setup_download", False), first)
+
+    def test_setup_download_only_for_the_original_local_dictation_choice(self):
+        r = self.replica
+        for name, source, on_device in (("off", "frame", False), ("server", "frame", False),
+                                        ("outgoing", "pc", False), ("enabled", "frame", True)):
+            links = self.service.links
+            links.saved[name] = {"name": name, "initial": source}
+            if source == "frame":
+                r.finish_import([r.version()[0] + 1, source], r.local(), ["clean", *r.stamps()],
+                                setup_link=name, setup_device=on_device)
+            links.finish_setup(name, source)
+            self.assertEqual(links.saved[name].get("setup_download", False), on_device)
 
     def test_invalid_import_waits_for_changed_profiles(self):
         svc = self.service

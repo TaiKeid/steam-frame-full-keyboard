@@ -112,6 +112,41 @@ void profiles() {
               merge_profiles(a, shared).apps.empty(),
           "app assignments must belong to this host");
 }
+void recover_native_save(const fs::path& worker, bool keep_local) {
+    Temp temp;
+    Options options;
+    options.mode = Mode::Vr;
+    options.steamvr_desktop = true;
+    options.input = InputBackend::DesktopPortal;
+    options.config_dir = fs::path(temp.name) / (keep_local ? "retained" : "normalized");
+    options.models_dir = options.config_dir / "models";
+    Settings defaults;
+    defaults.hide_numpad = keep_local;
+    defaults.dictation = "off";
+    save_settings(options.config_dir, defaults);
+    ShortcutModel model;
+    model.profiles.push_back({"old", "Old", {}});
+    if (keep_local) {
+        ShortcutAction run;
+        run.kind = ShortcutAction::Kind::Run;
+        ShortcutButton button{"Private", run};
+        button.run_id = std::string(32, 'b');
+        model.profiles[0].buttons.push_back(button);
+    }
+    check(write_private_file(shortcuts_path(options.config_dir), serialize_shortcuts(model)),
+          "seed previous shortcuts");
+    NullSink sink;
+    App app(options, sink);
+    app.flush_settings();
+    SettingsSync worker_link(worker, options.config_dir, options.models_dir, true, app.localization());
+    worker_link.headset(std::string(64, 'b'));
+    const auto end = monotonic_seconds() + 8;
+    while (!fs::exists(options.config_dir / "recovered")) {
+        check(monotonic_seconds() < end, "saved defaults blocked the next first copy");
+        worker_link.poll(app, monotonic_seconds());
+        std::this_thread::sleep_for(20ms);
+    }
+}
 void session(const fs::path& worker, bool from_frame) {
     Temp temp;
     auto root = fs::path(temp.name);
@@ -530,6 +565,8 @@ int main(int argc, char** argv) {
     try {
         check(argc == 2, "missing helper");
         profiles();
+        recover_native_save(argv[1], false);
+        recover_native_save(argv[1], true);
         session(argv[1], true);
         session(argv[1], false);
         std::cout << "Device sync loopback tests passed.\n";

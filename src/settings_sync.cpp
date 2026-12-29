@@ -21,12 +21,27 @@ std::int64_t changed(const fs::path& path) {
     }
     return st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec;
 }
+SettingsWriter::Receipt write_receipt(json_object* receipts, const fs::path& folder, const char* name) {
+    auto* value = json_object_object_get(receipts, name);
+    if (!json_object_is_type(value, json_type_string) || json_object_get_string_len(value) != 32) {
+        return {};
+    }
+    return {folder / (std::string(name) + ".saved"), json_object_get_string(value)};
+}
+struct ImportReceipts {
+    SettingsWriter::Receipt config, shortcuts;
+};
 bool same_files(const fs::path& config, const std::string& id, bool& setup_device,
-                ProfileChanges& changes) {
+                ProfileChanges& changes, ImportReceipts& writes) {
     const auto request = config / ".sync/incoming/request.json";
     const auto msg = json_ptr(json_object_from_file(request.c_str()));
     if (!msg) {
         return false;
+    }
+    auto* receipts = json_object_object_get(msg.get(), "receipts");
+    if (json_object_is_type(receipts, json_type_object)) {
+        writes.config = write_receipt(receipts, request.parent_path(), "config");
+        writes.shortcuts = write_receipt(receipts, request.parent_path(), "shortcuts");
     }
     auto* serial = json_object_object_get(msg.get(), "id");
     auto* marks = json_object_object_get(msg.get(), "marks");
@@ -441,8 +456,9 @@ void SettingsSync::apply(App& app, const std::string& id) {
     const bool editing = app.settings_open_ || app.desktop_settings_;
     bool setup_device = false;
     ProfileChanges changes;
+    ImportReceipts writes;
     // A gesture or edit can start between the readiness check and staging.
-    if (!can_apply(app) || !same_files(config_, id, setup_device, changes)) {
+    if (!can_apply(app) || !same_files(config_, id, setup_device, changes, writes)) {
         send("busy " + id);
         return;
     }
@@ -517,8 +533,8 @@ void SettingsSync::apply(App& app, const std::string& id) {
         }
         writing_ = id;
         failed_ = false;
-        app.save();
-        app.save_shortcuts();
+        app.save(std::move(writes.config));
+        app.save_shortcuts(std::move(writes.shortcuts));
         import_submissions_ = app.settings_writer_.submissions();
         app.dirty = true;
         state_ = "saving";

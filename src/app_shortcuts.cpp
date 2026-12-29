@@ -124,8 +124,8 @@ void App::configure_bar() {
     }
     dirty = true;
 }
-void App::save_shortcuts() {
-    settings_writer_.save_shortcuts(shortcuts_);
+void App::save_shortcuts(SettingsWriter::Receipt receipt) {
+    settings_writer_.save_shortcuts(shortcuts_, std::move(receipt));
 }
 void App::apply_bar_changes(const ShortcutProfileChoice::Changes& changes) {
     if (changes.shortcuts_switch) {
