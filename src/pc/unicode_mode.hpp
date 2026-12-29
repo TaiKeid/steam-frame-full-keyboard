@@ -1,19 +1,22 @@
 #pragma once
-#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
-#include <optional>
 #include <string>
-struct sd_bus;
-struct sd_bus_slot;
 
 namespace framekeyboard::pc {
+// Only Linux defaults to the Ctrl+Shift+U input-method convention.
+// Other platforms, including Windows, use native text delivery.
+#if defined(__linux__) && !defined(_WIN32)
+inline constexpr bool default_ctrl_shift_u = true;
+#else
+inline constexpr bool default_ctrl_shift_u = false;
+#endif
 enum class UnicodeMode { Automatic, Direct, Compatibility };
 struct ModeTarget {
     std::string app;
     UnicodeMode mode{};
-    bool compatibility{};
+    bool compatibility{default_ctrl_shift_u};
     bool operator==(const ModeTarget&) const = default;
 };
 using ModeOverrides = std::map<std::string, UnicodeMode>;
@@ -23,33 +26,24 @@ struct ModeControls {
     ModeTarget target;
     const ModeOverrides* saved{};
     std::function<bool(const std::string&, UnicodeMode)> set;
+    bool ctrl_shift_u{default_ctrl_shift_u};
+    std::function<bool(bool)> set_ctrl_shift_u{};
 };
 class UnicodeModes {
   public:
     explicit UnicodeModes(std::filesystem::path directory = {});
     const ModeOverrides& overrides() const { return overrides_; }
-    ModeTarget target(const std::string& id, std::optional<bool> supports) const;
+    ModeTarget target(const std::string& id) const;
+    bool ctrl_shift_u() const { return ctrl_shift_u_; }
+    bool set_ctrl_shift_u(bool enabled);
     bool set(const std::string& app, UnicodeMode mode);
 
   private:
+    bool save(const ModeOverrides& overrides, bool ctrl_shift_u) const;
     std::filesystem::path file_;
     ModeOverrides overrides_;
     bool invalid_{};
+    bool ctrl_shift_u_{default_ctrl_shift_u};
 };
 
-// A missing property or a focus change invalidates the last answer. No
-// synchronous D-Bus round trips in the VR input path.
-class TextSupport {
-  public:
-    ~TextSupport();
-    void connect();
-    std::optional<bool> poll(std::uint64_t focus);
-
-  private:
-    void refresh();
-    sd_bus* bus_{};
-    sd_bus_slot* query_{};
-    std::uint64_t focus_{};
-    std::optional<bool> supported_;
-};
 } // namespace framekeyboard::pc

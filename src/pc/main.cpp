@@ -180,9 +180,12 @@ int run(const fs::path& root, bool check) {
     // the actual sink returns delivery failures directly to the output queue.
     fk::NativeReplacement replacement(sink, -1, [&] { return guard.connect(); });
     fk::App app(options, sink);
-    window.bind(app, {{}, &sink.overrides(), [&](const std::string& id, fk::pc::UnicodeMode mode) {
-                          return sink.set_mode(id, mode);
-                      }});
+    window.bind(
+        app, {{},
+              &sink.overrides(),
+              [&](const std::string& id, fk::pc::UnicodeMode mode) { return sink.set_mode(id, mode); },
+              sink.ctrl_shift_u(),
+              [&](bool enabled) { return sink.set_ctrl_shift_u(enabled); }});
     app.set_interaction_active(false);
     app.start_device_sync();
     int result = 0;

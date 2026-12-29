@@ -13,6 +13,48 @@ namespace framekeyboard::pc {
 namespace {
 using Clock = std::chrono::steady_clock;
 constexpr auto negotiation_limit = std::chrono::seconds(5);
+
+// Physical Ctrl and Shift can be locks or layout switches. Try the chord on
+// a private XKB state, never on the compositor. XKB keycodes add 8 to evdev.
+std::optional<std::pair<int, int>> unicode_chord(xkb_keymap* map, xkb_state* active, int u) {
+    const auto group = xkb_state_serialize_layout(active, XKB_STATE_LAYOUT_EFFECTIVE);
+    const auto locks = xkb_state_serialize_mods(active, XKB_STATE_MODS_LOCKED);
+    for (const int ctrl : {KEY_LEFTCTRL, KEY_RIGHTCTRL}) {
+        for (const int shift : {KEY_LEFTSHIFT, KEY_RIGHTSHIFT}) {
+            std::unique_ptr<xkb_state, decltype(&xkb_state_unref)> trial(xkb_state_new(map),
+                                                                         xkb_state_unref);
+            if (!trial) {
+                return {};
+            }
+            auto* state = trial.get();
+            xkb_state_update_mask(state, 0, 0, locks, 0, 0, group);
+            auto stable = [&] {
+                return xkb_state_serialize_layout(state, XKB_STATE_LAYOUT_EFFECTIVE) == group &&
+                       xkb_state_serialize_mods(state, XKB_STATE_MODS_LOCKED) == locks &&
+                       !xkb_state_serialize_mods(state, XKB_STATE_MODS_LATCHED);
+            };
+            xkb_state_update_key(state, ctrl + 8, XKB_KEY_DOWN);
+            if (!stable()) {
+                continue;
+            }
+            xkb_state_update_key(state, shift + 8, XKB_KEY_DOWN);
+            if (!stable() ||
+                !xkb_state_mod_names_are_active(state, XKB_STATE_MODS_DEPRESSED, XKB_STATE_MATCH_ALL,
+                                                XKB_MOD_NAME_CTRL, XKB_MOD_NAME_SHIFT, nullptr) ||
+                xkb_keysym_to_lower(xkb_state_key_get_one_sym(state, u + 8)) != XKB_KEY_u) {
+                continue;
+            }
+            xkb_state_update_key(state, u + 8, XKB_KEY_DOWN);
+            xkb_state_update_key(state, u + 8, XKB_KEY_UP);
+            xkb_state_update_key(state, shift + 8, XKB_KEY_UP);
+            xkb_state_update_key(state, ctrl + 8, XKB_KEY_UP);
+            if (stable() && !xkb_state_serialize_mods(state, XKB_STATE_MODS_DEPRESSED)) {
+                return std::pair{ctrl, shift};
+            }
+        }
+    }
+    return {};
+}
 } // namespace
 DesktopInput::DesktopInput(std::filesystem::path directory) : modes_(std::move(directory)) {
 }
@@ -80,7 +122,6 @@ void DesktopInput::portal_events() {
         // The temporary KWin listener reports activation changes without
         // inspecting window titles, fields or typed text. Even a second
         // window of the same application gets a new activation serial.
-        support_.connect();
         read_focus_ = [this] {
             terminal_->process();
             return Focus{terminal_->activations(), terminal_->reported() && !terminal_->app().empty(),
@@ -269,9 +310,8 @@ bool DesktopInput::pump() {
     }
     focus_ = next;
     if (terminal_) {
-        const auto supports = support_.poll(focus_.serial);
         if (focus_.active) {
-            target_ = modes_.target(terminal_->app(), supports);
+            target_ = modes_.target(terminal_->app());
         }
         // An in-progress request owns its route until completed or cancelled.
         if (!entry_) {
@@ -364,14 +404,38 @@ bool DesktopInput::enter_unicode(char32_t scalar) {
     if (!u || !space || result.ec != std::errc{}) {
         return false;
     }
-    int digits[6];
+    const auto chord = unicode_chord(keymap_.get(), state_.get(), u);
+    if (!chord) {
+        return false;
+    }
+    const auto [ctrl, shift] = *chord;
+    struct Digit {
+        int code;
+        bool shifted;
+    };
+    Digit digits[6];
     int count = 0;
     for (auto* c = hex; c != result.ptr; ++c) {
-        const int code = code_for(static_cast<xkb_keysym_t>(*c));
-        if (!code) {
+        const auto symbol = static_cast<xkb_keysym_t>(*c);
+        if (const int code = code_for(symbol)) {
+            digits[count++] = {code, false};
+            continue;
+        }
+        // On AZERTY, the number row needs Shift. Search the current group
+        // with its actual locks, without changing the compositor layout.
+        int shifted = 0;
+        if (*c >= '0' && *c <= '9') {
+            for (int code = 1; code <= KEY_MAX; ++code) {
+                if (matches_plain_key(code, symbol, true)) {
+                    shifted = code;
+                    break;
+                }
+            }
+        }
+        if (!shifted) {
             return false;
         }
-        digits[count++] = code;
+        digits[count++] = {shifted, true};
     }
     // One balanced sequence per scalar. No modifier or half-written code
     // is left for another frame, a focus change or a later cancellation.
@@ -379,13 +443,20 @@ bool DesktopInput::enter_unicode(char32_t scalar) {
         key(code, true);
         key(code, false);
     };
-    key(KEY_LEFTCTRL, true);
-    key(KEY_LEFTSHIFT, true);
+    key(ctrl, true);
+    key(shift, true);
     tap(u);
-    key(KEY_LEFTSHIFT, false);
-    key(KEY_LEFTCTRL, false);
+    key(shift, false);
+    key(ctrl, false);
     for (int i = 0; i < count; ++i) {
-        tap(digits[i]);
+        const auto digit = digits[i];
+        if (digit.shifted) {
+            key(shift, true);
+        }
+        tap(digit.code);
+        if (digit.shifted) {
+            key(shift, false);
+        }
     }
     tap(space);
     ei_dispatch(connection_);

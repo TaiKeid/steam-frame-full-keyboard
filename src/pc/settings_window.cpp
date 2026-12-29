@@ -401,12 +401,23 @@ void SettingsWindow::activate(const Hit& item) {
         center_choice_ = true;
         highlighted_ = -1;
         choices_.offset = 0;
+    } else if (id == "ctrl-shift-u" && modes_ && modes_->set_ctrl_shift_u) {
+        const bool enabled = !modes_->ctrl_shift_u;
+        save_error_ = !modes_->set_ctrl_shift_u(enabled);
+        if (!save_error_) {
+            modes_->ctrl_shift_u = enabled;
+            if (modes_->target.mode == UnicodeMode::Automatic) {
+                modes_->target.compatibility = enabled;
+            }
+        }
     } else if (id.starts_with("mode/") && modes_ && modes_->set) {
         const auto& app = item.action.value;
         auto mode = static_cast<UnicodeMode>(item.action.index);
         save_error_ = !modes_->set(app, mode);
         if (!save_error_ && modes_->target.app == app) {
             modes_->target.mode = mode;
+            modes_->target.compatibility = mode == UnicodeMode::Compatibility ||
+                                           (mode == UnicodeMode::Automatic && modes_->ctrl_shift_u);
         }
     } else if (id.starts_with("cycle/")) {
         auto edit = id.starts_with("cycle/main/")   ? App::CycleEdit::MakeMain

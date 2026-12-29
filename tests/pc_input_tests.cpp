@@ -2,6 +2,7 @@
 #include "pc/desktop_input.hpp"
 #include <chrono>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <libeis.h>
 #include <linux/input-event-codes.h>
@@ -24,6 +25,8 @@ void check(bool ok, const char* message) {
 // Only a private EIS socket pair; never connect to a desktop bus or open
 // an OS input device in this test. No key or text payloads in diagnostics.
 struct Receiver {
+    const char* layout{"de"};
+    const char* options{""};
     eis* server{eis_new(nullptr)};
     eis_client* client{};
     eis_seat* seat{};
@@ -48,7 +51,8 @@ struct Receiver {
         eis_device_configure_name(keyboard, "Private keyboard");
         auto* context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
         xkb_rule_names names{};
-        names.layout = "de";
+        names.layout = layout;
+        names.options = options;
         auto* map = xkb_keymap_new_from_names(context, &names, XKB_KEYMAP_COMPILE_NO_FLAGS);
         check(map, "test keymap");
         char* data = xkb_keymap_get_as_string(map, XKB_KEYMAP_FORMAT_TEXT_V1);
@@ -145,6 +149,7 @@ struct Receiver {
 void transport() {
     Receiver r;
     Input input(r.connect(), [&] { return r.focus; });
+    input.set_unicode_entry(false); // Exercise the explicit Direct override.
     check(!input.commit_text("x"), "input before connection");
     r.ready(input);
     check(input.shortcut_code(XKB_KEY_z, KEY_Z) == KEY_Y, "map shortcut to target layout");
@@ -199,8 +204,7 @@ void unicode_entry() {
     Input input(r.connect(), [&] { return r.focus; });
     r.ready(input);
     const std::string single = "🙂", joined = "👩‍💻";
-    check(input.commit_text(joined), "default UTF-8 route");
-    input.set_unicode_entry(true);
+    check(input.ctrl_shift_u(), "Linux defaults to Unicode entry");
     input.set_private_text(true);
     check(input.commit_text(joined), "private commits must stay direct");
     input.set_private_text(false);
@@ -219,7 +223,7 @@ void unicode_entry() {
     };
     auto want = sequence({KEY_1, KEY_F, KEY_6, KEY_4, KEY_2});
     r.until([&] { return r.keys.size() >= want.size(); });
-    check(r.keys == want && r.commits == std::vector<std::string>{joined, joined, "abc"},
+    check(r.keys == want && r.commits == std::vector<std::string>{joined, "abc"},
           "direct and compatibility routes must be exclusive");
     check(!input.commit_text(joined) && input.text_pending() && input.delivered_characters() == 1,
           "first joined scalar");
@@ -233,7 +237,7 @@ void unicode_entry() {
         want.insert(want.end(), part.begin(), part.end());
     }
     r.until([&] { return r.keys.size() >= want.size(); });
-    check(r.keys == want && r.commits.size() == 3, "balanced joined sequence");
+    check(r.keys == want && r.commits.size() == 2, "balanced joined sequence");
     const std::string mixed = "a" + single;
     check(!input.commit_text(mixed) && input.text_pending(), "ASCII prefix");
     ++r.focus.serial;
@@ -249,7 +253,7 @@ void unicode_entry() {
     input.set_text_guard({});
     input.set_unicode_entry(false);
     check(input.commit_text(single), "direct delivery restored");
-    r.until([&] { return r.commits.size() >= 7; });
+    r.until([&] { return r.commits.size() >= 6; });
     check(r.keys == want && r.commits.back() == single, "entry sent after cancellation");
 
     // Exercise the real poll/guard path too, including retiring a partial
@@ -273,9 +277,46 @@ void unicode_entry() {
     output.tick(3);
     check(output.commit_text("x"), "receiver fence after hide");
     output.tick(3.2);
-    r.until([&] { return r.commits.size() >= 9; });
+    r.until([&] { return r.commits.size() >= 8; });
     check(r.keys.size() == want.size() + queued && r.commits.back() == "x",
           "hidden suffix replayed after resume");
+}
+void shifted_digits() {
+    for (const char* layout : {"fr", "be"}) {
+        Receiver r;
+        r.layout = layout;
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        check(input.commit_text("é"), "AZERTY accent");
+        r.until([&] { return r.keys.size() >= 14; });
+        const Keys suffix{{KEY_LEFTSHIFT, true},  {KEY_9, true},     {KEY_9, false},
+                          {KEY_LEFTSHIFT, false}, {KEY_SPACE, true}, {KEY_SPACE, false}};
+        check(std::equal(suffix.begin(), suffix.end(), r.keys.begin() + 8), "shifted digit balance");
+        check(input.commit_text("🙂"), "AZERTY emoji");
+        input.set_private_text(true);
+        check(input.commit_text("é"), "AZERTY private text");
+        r.until([&] { return !r.commits.empty(); });
+        check(r.keys.size() == 40 && r.commits.size() == 1, "unexpected AZERTY delivery path");
+    }
+}
+void remapped_modifiers() {
+    for (bool swap : {false, true}) {
+        Receiver r;
+        r.layout = "us,ru";
+        r.options = swap ? "ctrl:swapcaps" : "grp:ctrl_shift_toggle";
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        check(input.commit_text("é") == swap, "unsafe Ctrl+Shift sequence");
+        check(input.commit_text("x"), "direct fence");
+        r.until([&] { return !r.commits.empty(); });
+        if (swap) {
+            check(r.keys.size() == 12 && r.keys[0] == Keys::value_type(KEY_RIGHTCTRL, true) &&
+                      r.keys[5] == Keys::value_type(KEY_RIGHTCTRL, false),
+                  "must use a balanced alternate Ctrl");
+        } else {
+            check(r.keys.empty(), "layout switch should refuse before the first key");
+        }
+    }
 }
 void unicode_modifiers() {
     Receiver r;
@@ -380,17 +421,31 @@ void app_input() {
               waiting.status() == InputStatus::WaitingForVR,
           "offline edit not persisted");
     UnicodeModes modes(temp.path);
-    check(modes.target("codex", false).compatibility && !modes.target("codex", true).compatibility &&
-              !modes.target("codex", {}).compatibility && !modes.target("unknown", false).compatibility,
-          "automatic mode selection");
-    check(modes.set("unknown", UnicodeMode::Compatibility) && modes.set("codex", UnicodeMode::Direct),
-          "save overrides");
+    check(modes.ctrl_shift_u() && modes.target("codex").compatibility &&
+              modes.target("unrecognized").compatibility && modes.target("unlisted/app").compatibility,
+          "Automatic must use the Linux default regardless of app ID");
+    const auto file = std::filesystem::path(temp.path) / "input-modes.json";
+    std::ofstream(file) << R"({"codex":"direct","other":"compatibility"})";
+    UnicodeModes existing(temp.path);
+    check(!existing.target("codex").compatibility && existing.target("other").compatibility &&
+              existing.target("new").compatibility,
+          "old app overrides");
+    check(existing.set_ctrl_shift_u(false), "disable Unicode shortcut");
     UnicodeModes restored(temp.path);
-    check(restored.target("unknown", true).compatibility &&
-              !restored.target("codex", false).compatibility &&
-              restored.set("codex", UnicodeMode::Automatic) &&
-              UnicodeModes(temp.path).target("codex", false).compatibility,
-          "restore and clear overrides");
+    check(!restored.ctrl_shift_u() && !restored.target("new").compatibility &&
+              restored.target("other").compatibility && !restored.target("codex").compatibility,
+          "saved global choice and forced modes");
+    check(restored.set("codex", UnicodeMode::Automatic) &&
+              !UnicodeModes(temp.path).target("codex").compatibility &&
+              restored.set_ctrl_shift_u(true) && UnicodeModes(temp.path).target("codex").compatibility,
+          "clear override and restore Linux default");
+    check(restored.set("vrchat.exe", UnicodeMode::Direct) &&
+              !UnicodeModes(temp.path).target("vrchat.exe").compatibility,
+          "an explicit Direct override wins");
+    std::ofstream(file) << R"({"apps":{},"ctrl_shift_u":"invalid"})";
+    UnicodeModes broken(temp.path);
+    check(!broken.set_ctrl_shift_u(false) && !broken.set("codex", UnicodeMode::Direct),
+          "malformed preferences must not be overwritten");
     Receiver r;
     Input input(r.connect(), [&] { return r.focus; });
     r.ready(input);
@@ -459,6 +514,7 @@ void app_input() {
     check(r.keys[10] == Keys::value_type(KEY_W, false) &&
               r.keys[11] == Keys::value_type(KEY_LEFTSHIFT, false) && !app.pointer_pressed(5),
           "new window cancels shifted hold");
+    input.set_unicode_entry(false); // Test physical chords alongside Direct text.
     // A Cyrillic legend commits its own character even on the receiver's
     // German layout. Ctrl+Z instead uses the target layout's Z position.
     app.apply({"en-us-full", "ru-ru", "graphite"});
@@ -495,6 +551,8 @@ int main() {
         transport();
         unicode_entry();
         unicode_modifiers();
+        remapped_modifiers();
+        shifted_digits();
         app_input();
         std::cout << "Isolated desktop EIS and App checks passed.\n";
     } catch (const std::exception& e) {

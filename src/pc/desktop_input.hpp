@@ -30,6 +30,8 @@ class DesktopInput final : public KeySink {
     // Open the keyboard-only portal only after OpenVR attached.
     void request_access();
     const ModeTarget& target() const { return target_; }
+    bool ctrl_shift_u() const { return modes_.ctrl_shift_u(); }
+    bool set_ctrl_shift_u(bool enabled) { return modes_.set_ctrl_shift_u(enabled); }
     const ModeOverrides& overrides() const { return modes_.overrides(); }
     bool set_mode(const std::string& app, UnicodeMode mode) { return modes_.set(app, mode); }
     Status status() const { return status_; }
@@ -38,7 +40,7 @@ class DesktopInput final : public KeySink {
     bool can_resume() const override { return true; }
     bool text_available() override { return ready(); }
     bool commit_text(const std::string& text) override;
-    // Opt-in for applications whose input method recognizes Ctrl+Shift+U.
+    // Direct route selection for isolated receivers without desktop focus metadata.
     void set_unicode_entry(bool enabled) { unicode_entry_ = enabled; }
     void set_private_text(bool value) override { private_text_ = value; }
     void set_text_guard(std::function<bool()> guard) override { text_guard_ = std::move(guard); }
@@ -78,7 +80,6 @@ class DesktopInput final : public KeySink {
     std::unique_ptr<oeffis, decltype(&oeffis_unref)> portal_{nullptr, oeffis_unref};
     std::unique_ptr<DesktopTerminal> terminal_;
     UnicodeModes modes_;
-    TextSupport support_;
     ModeTarget target_;
     FocusReader read_focus_;
     Focus focus_;
@@ -101,7 +102,7 @@ class DesktopInput final : public KeySink {
     std::optional<Entry> entry_;
     std::size_t delivered_{};
     std::function<bool()> text_guard_;
-    bool unicode_entry_{}, private_text_{};
+    bool unicode_entry_{default_ctrl_shift_u}, private_text_{};
     std::uint32_t sequence_{};
     std::set<int> held_;
     EiXkbContext context_{nullptr, xkb_context_unref};

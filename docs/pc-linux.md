@@ -41,11 +41,11 @@ With **Grab to move** enabled, point at the panel before squeezing the grip. The
 
 PC input needs the RemoteDesktop portal, a KWin session with libei keyboard and UTF-8 text support, and permission to follow window activations. The keyboard requests keyboard access alone. A temporary KWin script reports activation changes and application IDs for cancellation and terminal shortcuts. It does not read titles or field values. Declining or losing access leaves Steam's keyboard available. Close the window and relaunch to request access again.
 
-The keyboard sends shortcuts and controls as physical presses and releases. A matching plain or shifted ASCII key can also stay physically held. By default, Unicode, composed text, emoji, and characters absent from the active PC keymap use direct text delivery. Applications that only handle physical keys can ignore those text events. For held letter controls, turn off **Swipe typing** and **Pull for Shift**, which can defer typing until release.
+The keyboard sends shortcuts and controls as physical presses and releases. A matching plain or shifted ASCII key can also stay physically held. On Linux, non-ASCII text and emoji use Ctrl+Shift+U by default. ASCII text stays direct. Applications that only handle physical keys can ignore those text events. For held letter controls, turn off **Swipe typing** and **Pull for Shift**, which can defer typing until release.
 
-Open **Settings → Application modes** to change how the last focused application receives Unicode, then return focus to the destination. You can also edit saved overrides here before starting SteamVR. Changes take effect immediately and stay on this PC in `input-modes.json`, outside the shared settings draft and device sync.
+Open **Settings → Application modes** and toggle **Use Ctrl+Shift+U for Unicode** to change the default for all applications. To set an exception, choose a mode for the last focused application and return focus to it. You can also edit saved overrides here before starting SteamVR. Changes take effect immediately and stay on this PC in `input-modes.json`, outside the shared settings draft and device sync.
 
-- **Automatic** is the default and removes a saved override. It uses direct text when KWin reports native text input or its answer is unknown. Without native text support it uses Ctrl+Shift+U for recognized compatible apps, and direct text elsewhere.
+- **Automatic** is the default and removes a saved override. It follows the switch above. Turn it off to send UTF-8 directly.
 - **Direct** always sends UTF-8. Use this for native Qt fields on Wayland.
 - **Compatibility** enters non-ASCII characters with Ctrl+Shift+U. It needs an active layout with U, hexadecimal digits and Space available. Unsupported apps can run shortcuts or insert literal codes. Neither method worked in the tested Qt field on XWayland.
 

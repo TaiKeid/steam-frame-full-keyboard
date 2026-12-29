@@ -333,15 +333,25 @@ void SettingsWindow::modes(cairo_t* cr) {
     const auto& app = last_target_.app;
     const auto* overrides = modes_ ? modes_->saved : nullptr;
     const auto other = overrides ? overrides->size() - overrides->count(app) : 0;
-    begin_list(cr, body_, {232, top, 724, bottom - top}, 318 + double(other) * 74.);
+    begin_list(cr, body_, {232, top, 724, bottom - top}, 386 + double(other) * 74.);
     const auto y = top + 12 - body_.offset;
     label(cr, "Unicode input", {257, y, 415, 26}, 16);
     label(cr, "Saved immediately on this PC", {625, y, 305, 26}, 13, accent, PANGO_ALIGN_RIGHT);
+    const bool enabled = modes_ ? modes_->ctrl_shift_u : default_ctrl_shift_u;
+    Rect toggle{256, y + 36, 675, 72};
+    const bool over_toggle = hit(toggle, "ctrl-shift-u", {}, modes_ && modes_->set_ctrl_shift_u);
+    fill(cr, toggle, over_toggle ? hover : box, 9);
+    label(cr, "Use Ctrl+Shift+U for Unicode", {274, y + 44, 550, 26}, 16);
     label(cr,
-          "Automatic uses direct text where supported and Ctrl+Shift+U in known compatible apps. Choose "
-          "Direct for native text input or Compatibility for apps that drop Unicode. Other apps may "
-          "interpret Ctrl+Shift+U as a shortcut.",
-          {257, y + 33, 659, 72}, 14, dim);
+          enabled ? "Automatic uses this shortcut for non-ASCII text and emoji."
+                  : "Automatic sends text and emoji directly.",
+          {274, y + 71, 557, 24}, 13, dim);
+    fill(cr, {861, y + 60, 46, 24}, enabled ? accent : line, 12);
+    fill(cr, {enabled ? 886. : 864., y + 63, 18, 18}, enabled ? background : ink, 9);
+    label(cr,
+          "Direct sends text without shortcuts. Compatibility always uses Ctrl+Shift+U. "
+          "Choose Direct for games or apps that treat the shortcut as a command.",
+          {257, y + 116, 659, 56}, 14, dim);
     auto row = [&](double top_y, const std::string& target, UnicodeMode mode) {
         fill(cr, {256, top_y, 675, 64}, box, 9);
         label(cr, target, {270, top_y, 230, 64}, 15);
@@ -357,18 +367,18 @@ void SettingsWindow::modes(cairo_t* cr) {
             label(cr, names[i], r, 14, int(mode) == i ? accent : ink, PANGO_ALIGN_CENTER);
         }
     };
-    label(cr, "Last focused application", {257, y + 116, 657, 26}, 14, dim);
+    label(cr, "Last focused application", {257, y + 184, 657, 26}, 14, dim);
     if (!app.empty()) {
-        row(y + 150, app, last_target_.mode);
+        row(y + 218, app, last_target_.mode);
     } else {
-        fill(cr, {256, y + 150, 675, 64}, box, 9);
+        fill(cr, {256, y + 218, 675, 64}, box, 9);
         label(cr, "With PC typing ready, focus an application and return here to set its mode.",
-              {271, y + 155, 644, 54}, 14, dim);
+              {271, y + 223, 644, 54}, 14, dim);
     }
-    label(cr, "Other overrides", {257, y + 237, 350, 26}, 14, dim);
-    label(cr, "Select Automatic to remove an override.", {530, y + 237, 399, 26}, 13, dim,
+    label(cr, "Other overrides", {257, y + 305, 350, 26}, 14, dim);
+    label(cr, "Select Automatic to remove an override.", {530, y + 305, 399, 26}, 13, dim,
           PANGO_ALIGN_RIGHT);
-    double pos = y + 273;
+    double pos = y + 341;
     if (overrides) {
         for (const auto& [id, mode] : *overrides) {
             if (id == app) {

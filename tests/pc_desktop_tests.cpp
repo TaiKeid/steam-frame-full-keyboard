@@ -512,7 +512,8 @@ while data:=peer.recv(65536):
     app.set_interaction_active(false);
     pc::StatusWindow window(pc::InputStatus::WaitingForVR);
     pc::ModeOverrides stored{{"Other", pc::UnicodeMode::Direct}};
-    pc::ModeControls prefs{{"Example", pc::UnicodeMode::Automatic, false},
+    bool global_mode = true;
+    pc::ModeControls prefs{{"Example", pc::UnicodeMode::Automatic, true},
                            &stored,
                            [&](const std::string& app, pc::UnicodeMode m) {
                                if (m == pc::UnicodeMode::Automatic) {
@@ -520,6 +521,11 @@ while data:=peer.recv(65536):
                                } else {
                                    stored[app] = m;
                                }
+                               return true;
+                           },
+                           true,
+                           [&](bool enabled) {
+                               global_mode = enabled;
                                return true;
                            }};
     pc::SettingsWindow editor(app, &prefs);
@@ -688,12 +694,18 @@ while data:=peer.recv(65536):
                        [](const auto& c) { return c.id == "applications"; }),
           "PC modes appeared in shared settings");
     click(76, 374);
-    click(876, 288);
+    click(882, 175);
+    check(!global_mode && !prefs.ctrl_shift_u && !prefs.target.compatibility && stored.size() == 1,
+          "global Unicode switch only changes Automatic");
+    click(876, 356);
     check(stored.at("Example") == pc::UnicodeMode::Compatibility, "app override");
-    click(690, 288);
+    click(690, 356);
     check(stored.at("Example") == pc::UnicodeMode::Direct, "direct mode");
-    click(598, 288);
-    click(598, 408);
+    click(882, 175);
+    check(global_mode && !prefs.target.compatibility, "keep Direct when enabling the default");
+    click(598, 356);
+    check(prefs.target.compatibility, "Automatic follows the switch immediately");
+    click(598, 476);
     check(stored.empty(), "reset current and saved overrides");
     click(745, 610);
     check(!app.desktop_settings_open(), "cancel settings");
