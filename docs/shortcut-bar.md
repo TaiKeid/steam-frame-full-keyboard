@@ -102,7 +102,7 @@ Labels, profile names and commands are typed, and keys recorded, on a small US k
 
 ## Scripts and commands
 
-Run starts a program on the headset, never on a PC you stream from.
+A Run button starts a program on the device that owns the button. In a flatscreen stream, the Steam Frame keyboard runs its own programs locally. In SteamVR, the [PC keyboard](pc-linux.md#sync-with-steam-frame) runs the programs configured on that PC.
 
 - **Script**: a file in `~/.config/framekeyboard/scripts/`. The keyboard makes the folder when its list first opens. The list shows the folder's regular files by name, up to 64: no folders, links or hidden files. An executable file is run directly; one the system can't run by itself, such as a script without an interpreter line, and a file that isn't executable run with `/bin/sh`. The name is checked again at each press.
 - **Command**: one line, at most 512 bytes, run with `/bin/sh -c`.
@@ -112,6 +112,8 @@ The program starts in your home folder, with nothing for input or output, in a s
 ## Streams from your PC
 
 With [Streaming support](streamed-games.md#through-steams-own-streaming-streaming-support), shortcut and macro keys go to the PC as key presses, with their modifiers, and through Moonlight as keys; the PC reads them with its own keyboard layout. A game streamed from your PC can have its own profile, as above. Run buttons start their programs on the headset. See [streamed games](streamed-games.md#shortcuts-and-macros-in-a-stream).
+
+In **Manage**, a headset or monitor marks a Run button from another device. Select it to see its owner. Only the owning device can edit the button. You can delete a remote button after confirming a warning. Saving removes it from its original device on the next sync. Script files stay on disk. **Hide empty profiles** affects the keyboard picker and leaves all profiles in **Manage**.
 
 ## Privacy
 

@@ -62,6 +62,64 @@ class TestPolicy(unittest.TestCase):
         sync.write(r.files[0], {**doc, "vibration": False, "dictation_server": "private"})
         self.assertEqual(r.version(), revision)
 
+    def test_run_labels_cross_devices_without_launch_data(self):
+        root = self.replica.config.parent
+        frame, first, second = [sync.Replica(root / name, root / "models", role)
+                                for name, role in (("hmd", "frame"), ("a", "pc"), ("b", "pc"))]
+        action = {"kind": "run", "script": "not-shared.sh"}
+        profile = {"id": "one", "name": "Tools", "buttons": [{"label": "Private", "action": action}]}
+        sync.write(frame.files[1], {"schema_version": 1, "profiles": [profile]})
+        portable = frame.local()
+        public = portable[1]["profiles"][0]
+        self.assertEqual(public["buttons"], [])
+        self.assertEqual(public["remote_buttons"][0]["label"], "Private")
+        self.assertEqual(public["remote_buttons"][0]["device"], "Steam Frame")
+        self.assertNotIn("action", public["remote_buttons"][0])
+        self.assertNotIn(b"not-shared", sync.encode(portable))
+        self.assertEqual(public["remote_runs"], [frame.run_tag("one")])
+        self.assertNotEqual(first.run_tag("one"), second.run_tag("one"))
+        first.stage(portable, first.stamps(), "1")
+        staged = sync.read(first.root / "incoming/shortcuts.json", {})
+        self.assertEqual(staged["profiles"][0], public)
+        sync.write(first.files[1], staged)
+        # Receiving our own marker back does not give us a remote warning.
+        frame.stage(first.local(), frame.stamps(), "2")
+        arrival = frame.root / "incoming"
+        self.assertEqual(sync.read(arrival / "shortcuts.json", {})["profiles"][0]["remote_runs"], [])
+        self.assertEqual(sync.read(arrival / "request.json", {})["returned"], ["one"])
+        removed = {"schema_version": 1, "profiles": [], "removed_runs": public["remote_runs"]}
+        for replica in (frame, second):
+            sync.write(replica.files[1], {"schema_version": 1, "profiles": [profile]})
+            replica.stage([portable[0], removed], replica.stamps(), "3")
+            deleted = sync.read(replica.root / "incoming/request.json", {})["deleted"]
+            self.assertEqual(deleted, ["one"] if replica is frame else [])
+
+    def test_owner_corrects_stale_run_description_once(self):
+        owner = self.replica
+        peer = sync.Replica(owner.config.parent / "other", owner.models, "frame")
+        button = {"label": "Old", "run_id": "a" * 32,
+                  "action": {"kind": "run", "script": "private.sh"}}
+        bars = {"schema_version": 1, "profiles": [{"id": "tools", "name": "Tools", "buttons": [button]}]}
+        sync.write(owner.files[1], bars)
+        sync.write(peer.files[1], owner.local()[1])
+        peer.version(owner.version())
+        for change in ("label", "device"):
+            if change == "label":
+                button["label"] = "New"
+            else:
+                owner.device = "PC · renamed"
+            sync.write(owner.files[1], bars)
+            stale = peer.local()
+            revision = [owner.version()[0] + 10, "frame"]
+            owner.finish_import(revision, stale, ["clean", *owner.stamps()])
+            self.assertGreater(owner.version(), revision)
+            corrected = owner.local()
+            self.assertNotIn(b"private.sh", sync.encode(corrected))
+            sync.write(peer.files[1], corrected[1])
+            peer.finish_import(owner.version(), corrected, ["clean", *peer.stamps()])
+            self.assertEqual(peer.local(), corrected)
+            self.assertEqual(peer.version(), owner.version())
+
     def test_interrupted_import_is_never_a_local_edit(self):
         for failed in (0, 1):
             r = self.replica

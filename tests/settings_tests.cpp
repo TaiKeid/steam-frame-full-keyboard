@@ -8174,6 +8174,98 @@ void carry_buttons() {
     require(!popover() && labels(1).size() == 3,
             "another laser's press elsewhere closes it, nothing carried");
 }
+void hide_empty_profiles() {
+    TemporaryDirectory directory;
+    Settings settings;
+    settings.shortcuts = true;
+    save_settings(directory.path, settings);
+    ShortcutModel model;
+    model.profiles = {{"shared", "Remote", {}, {std::string(32, 'a')}},
+                      {"local", "Local", {shortcut_button("One", {{{}, "KeyA"}})}},
+                      {"blank", "Blank", {shortcut_button("", {})}},
+                      {"more", "More", {shortcut_button("Two", {{{}, "KeyB"}})}}};
+    model.free_profile = "shared";
+    model.earlier_picks = {"local"};
+    write_shortcuts(directory.path, model);
+    Options options;
+    options.mode = Mode::Render;
+    options.config_dir = directory.path;
+    CaptureSink sink;
+    App app(options, sink);
+    app.show_settings();
+    require(!shown_control(app, "hide-empty-profiles").selected, "empty profiles visible by default");
+    click(app, "hide-empty-profiles");
+    click(app, "apply");
+    require(saved(app).hide_empty_profiles && app.view().shortcut_bar &&
+                app.view().shortcut_bar.value().buttons.at(0).label == "One",
+            "hidden last pick must fall back to a usable profile");
+    tap_rect(app, app.view().shortcut_bar->picker);
+    const auto menu = app.view().shortcut_bar.value().menu.value();
+    require(menu.rows.size() == 2 && menu.rows[0].name == "Local" && menu.rows[1].name == "More",
+            "picker must omit empty and unconfigured profiles");
+    const auto row = menu.rows[1].bounds;
+    tap_at(app, row.x + 24, row.y + row.height / 2);
+    require(app.view().shortcut_bar.value().buttons.at(0).label == "Two",
+            "filtered picker row mismatch");
+    open_editor(app);
+    require(row_names(app.view()) == std::vector<std::string>{"Remote", "Local", "Blank", "More"},
+            "picker filtering must not hide profiles in the editor");
+    tap_control(app, "shortcuts-row-0");
+    tap_control(app, "shortcuts-save");
+    require(app.view().shortcut_bar.value().buttons.at(0).label == "Two",
+            "editor selected a hidden bar");
+}
+void remote_only_profile() {
+    TemporaryDirectory directory;
+    Settings settings;
+    settings.shortcuts = true;
+    save_settings(directory.path, settings);
+    ShortcutModel model;
+    const std::string marker(32, 'b');
+    model.profiles.push_back(
+        {"shared", "Tools", {}, {marker}, {{std::string(32, 'c'), marker, "Steam Frame", "Launch"}}});
+    model.free_profile = "shared";
+    write_shortcuts(directory.path, model);
+    Options options;
+    options.mode = Mode::Render;
+    options.config_dir = directory.path;
+    CaptureSink sink;
+    App app(options, sink);
+    require(app.view().shortcut_bar && app.view().shortcut_bar->buttons.empty(),
+            "remote-only profile should show an empty keyboard bar");
+    open_editor(app);
+    const auto warning = app.localization().text("shortcuts.editor.remote-runs");
+    require(app.view().shortcut_editor->notice == warning, "editor must explain remote-only actions");
+    const auto remote = control(app.view(), "shortcuts-button-0");
+    require(remote.icon == Icon::Headset && remote.label == "Launch" &&
+                !control(app.view(), "shortcuts-label").enabled && !has(app.view(), "shortcuts-run-0") &&
+                !has(app.view(), "shortcuts-kind-0") &&
+                app.view().shortcut_editor->explanation.at(0).find("Steam Frame") != std::string::npos,
+            "only the editor shows the remote button and its device, without executable details");
+    tap_control(app, "shortcuts-remove-remote");
+    require(app.view().confirm && app.view().confirm->body.find("Launch") != std::string::npos &&
+                app.view().confirm->body.find("Steam Frame") != std::string::npos,
+            "individual removal warning must identify the remote button and device");
+    tap_control(app, "confirm-cancel");
+    require(has(app.view(), "shortcuts-button-0"), "cancelling must retain the remote button");
+    tap_control(app, "shortcuts-remove-remote");
+    tap_control(app, "confirm-accept");
+    require(!has(app.view(), "shortcuts-button-0"), "confirmed removal must update the draft");
+    tap_control(app, "shortcuts-back");
+    tap_control(app, "confirm-cancel"); // Discard, leaving the original profile on disk.
+    open_editor(app);
+    tap_control(app, "shortcuts-delete");
+    require(app.view().confirm && app.view().confirm->body == warning,
+            "missing remote deletion warning");
+    tap_control(app, "confirm-cancel");
+    require(row_names(app.view()).size() == 1, "cancelling must retain the profile");
+    tap_control(app, "shortcuts-delete");
+    tap_control(app, "confirm-accept");
+    tap_control(app, "shortcuts-save");
+    const auto saved = saved_shortcuts(app);
+    require(saved.profiles.empty() && saved.removed_runs == std::vector<std::string>{marker},
+            "deletion must identify the affected run profile");
+}
 void shortcut_editor_settings() {
     for (const bool narrow : {false, true}) {
         TemporaryDirectory directory;
@@ -8592,6 +8684,8 @@ int main() {
         shortcut_press_bar_change();
         shortcut_invalid_note();
         shortcut_editor_settings();
+        remote_only_profile();
+        hide_empty_profiles();
         shortcut_popup_flick();
         long_combinations();
         shortcut_macro_view();

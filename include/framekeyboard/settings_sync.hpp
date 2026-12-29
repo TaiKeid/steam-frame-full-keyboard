@@ -13,7 +13,16 @@ namespace framekeyboard {
 class App;
 // Only safe key and macro buttons cross the link. Existing Run buttons and
 // application associations stay on their original machine.
-ShortcutModel merge_profiles(ShortcutModel incoming, const ShortcutModel& local);
+struct ProfileChanges {
+    std::set<std::string> returned, deleted;
+    struct LocalRun {
+        std::string id;
+        bool removed{};
+    };
+    std::map<std::string, std::vector<LocalRun>> local_runs;
+};
+ShortcutModel merge_profiles(ShortcutModel incoming, const ShortcutModel& local,
+                             const ProfileChanges& changes = {});
 class SettingsSync {
   public:
     SettingsSync(std::filesystem::path worker, std::filesystem::path config,

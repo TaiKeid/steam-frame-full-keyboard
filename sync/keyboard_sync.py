@@ -76,15 +76,50 @@ def preferences(obj):
     return result
 
 
-def profiles(obj):
+def markers(values, limit):
+    if (type(values) is not list or len(values) > limit or
+            any(type(v) is not str or len(v) != 32 or
+                any(c not in "0123456789abcdef" for c in v) for v in values)):
+        raise ValueError
+    return list(dict.fromkeys(values))
+
+
+def profiles(obj, run_tag=None, device=None):
     if obj.get("schema_version") != 1:
         raise ValueError
     result = []
     for p in obj["profiles"]:
         buttons = []
+        tags = set(markers(p.get("remote_runs", []), 64))
+        references = []
+        own = None
+        if run_tag and tags:
+            own = run_tag(p["id"])
+            tags.discard(own)
+        for ref in p.get("remote_buttons", []):
+            # Allowlist metadata only. No action, path or command is ever
+            # interpreted or forwarded from a remote button reference.
+            owner, identity = ref["owner"], ref["id"]
+            markers([owner, identity], 2)
+            if owner == own:
+                continue
+            if owner not in tags or not all(isinstance(ref[k], str) for k in ("label", "device")):
+                raise ValueError
+            references.append({k: ref[k] for k in ("id", "owner", "device", "label")})
+        ordinal = 0
         for b in p["buttons"]:
             a = b["action"]
             if a["kind"] == "run":
+                if run_tag:
+                    own = own or run_tag(p["id"])
+                    tags.add(own)
+                    # Older files acquire a persistent ID on the first round
+                    # trip. Never derive it from the label or executable.
+                    identity = b.get("run_id") or digest(encode([own, ordinal]))[:32]
+                    markers([identity], 1)
+                    references.append({"id": identity, "owner": own, "device": device,
+                                       "label": b["label"]})
+                    ordinal += 1
                 continue
             if a["kind"] not in ("keys", "macro"):
                 raise ValueError
@@ -100,9 +135,24 @@ def profiles(obj):
                 action = {"kind": "macro", "steps": steps,
                           "repeat": {k: repeat[k] for k in ("mode", "count") if k in repeat}}
             buttons.append({"label": b["label"], "action": action})
-        if buttons or not p["buttons"]:
-            result.append({"id": p["id"], "name": p["name"], "buttons": buttons})
-    return {"schema_version": 1, "profiles": result, "apps": []}
+        profile = {"id": p["id"], "name": p["name"], "buttons": buttons}
+        if tags:
+            profile["remote_runs"] = sorted(tags)
+        if references:
+            profile["remote_buttons"] = sorted(references, key=lambda ref: ref["owner"])
+        result.append(profile)
+    doc = {"schema_version": 1, "profiles": result, "apps": []}
+    removed = markers(obj.get("removed_runs", []), 256)
+    if removed:
+        doc["removed_runs"] = removed
+    return doc
+
+
+def run_metadata(doc):
+    return ({p["id"]: p["remote_runs"] for p in doc["profiles"] if p.get("remote_runs")},
+            {(p["id"], ref["id"], ref["owner"], ref["device"], ref["label"])
+             for p in doc["profiles"] for ref in p.get("remote_buttons", [])},
+            set(doc.get("removed_runs", [])))
 
 
 class Replica:
@@ -113,7 +163,22 @@ class Replica:
         self.record = self.root / "revision.json"
         self.meta = read(self.record, {})
         self.cache = None
+        self.origin = None
+        self.device = "Steam Frame" if role == "frame" else "PC · " + label(socket.gethostname())
         self.files = (config / "config.json", config / "shortcuts.json")
+
+    def run_tag(self, profile):
+        # Neither an app ID nor a machine identifier travels with a profile.
+        # Use a separate opaque marker per installation and profile so that
+        # a round trip never mistakes this device's Run buttons for remote ones.
+        if self.origin is None:
+            path = self.root / "profile-origin.json"
+            self.origin = read(path, None)
+            if not self.origin:
+                origin = secrets.token_hex(16)
+                write(path, origin)
+                self.origin = origin
+        return digest(encode([self.origin, profile]))[:32]
 
     def stamps(self):
         return [stamp(p) for p in self.files]
@@ -125,7 +190,7 @@ class Replica:
         config = read(self.files[0], {"schema_version": 1, "active":
                       {"layout": "en-us-full", "language": "en-us", "theme": "graphite"}})
         shortcuts = read(self.files[1], {"schema_version": 1, "profiles": []})
-        data = [preferences(config), profiles(shortcuts)]
+        data = [preferences(config), profiles(shortcuts, self.run_tag, self.device)]
         if marks != self.stamps():
             raise ValueError
         self.cache = marks, data
@@ -197,7 +262,10 @@ class Replica:
         current = self.local()
         marks = self.cache[0]
         edited = receipt[0] == "edited" or marks != list(map(int, receipt[1:]))
-        if (edited or recovered_edit) and current != data:
+        # The owner remains authoritative for Run references even when a
+        # newer unrelated preference arrives with an old label/device name.
+        if ((edited or recovered_edit) and current != data or
+                run_metadata(current[1]) != run_metadata(data[1])):
             incoming = [max(incoming[0] + 1, *marks), self.role]
         self.checkpoint({"hash": digest(encode(current)), "version": incoming})
 
@@ -218,8 +286,38 @@ class Replica:
         folder = self.root / "incoming"
         folder.mkdir(mode=0o700, exist_ok=True)
         write(folder / "config.json", preferences(data[0]))
-        write(folder / "shortcuts.json", profiles(data[1]))
-        write(folder / "request.json", {"id": serial, "marks": marks, "setup_device": setup_device})
+        bars = profiles(data[1])
+        returned = []
+        for profile in bars["profiles"]:
+            if profile.get("remote_runs"):
+                tag = self.run_tag(profile["id"])
+                if tag in profile["remote_runs"]:
+                    returned.append(profile["id"])
+                    profile["remote_runs"].remove(tag)
+                    profile["remote_buttons"] = [ref for ref in profile.get("remote_buttons", [])
+                                                 if ref["owner"] != tag]
+        # Only a confirmed deletion containing this profile's own marker
+        # can remove a Run button. Missing profiles alone are insufficient.
+        removed = set(bars.get("removed_runs", []))
+        deleted, local = [], []
+        for p in self.local()[1]["profiles"]:
+            if not p.get("remote_runs"):
+                continue
+            tag = self.run_tag(p["id"])
+            if tag in removed:
+                deleted.append(p["id"])
+            for ref in p.get("remote_buttons", []):
+                if ref["owner"] != tag:
+                    continue
+                identity = ref["id"]
+                row = {"profile": p["id"], "id": identity}
+                if identity in removed:
+                    row["removed"] = True
+                    returned.append(p["id"])
+                local.append(row)
+        write(folder / "shortcuts.json", bars)
+        write(folder / "request.json", {"id": serial, "marks": marks, "setup_device": setup_device,
+                                       "returned": returned, "deleted": deleted, "local_runs": local})
 
 
 def panel_value(data):

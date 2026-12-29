@@ -21,7 +21,8 @@ std::int64_t changed(const fs::path& path) {
     }
     return st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec;
 }
-bool same_files(const fs::path& config, const std::string& id, bool& setup_device) {
+bool same_files(const fs::path& config, const std::string& id, bool& setup_device,
+                ProfileChanges& changes) {
     const auto request = config / ".sync/incoming/request.json";
     const auto msg = json_ptr(json_object_from_file(request.c_str()));
     if (!msg) {
@@ -31,6 +32,37 @@ bool same_files(const fs::path& config, const std::string& id, bool& setup_devic
     auto* marks = json_object_object_get(msg.get(), "marks");
     auto* setup = json_object_object_get(msg.get(), "setup_device");
     setup_device = json_object_is_type(setup, json_type_boolean) && json_object_get_boolean(setup);
+    const auto read_ids = [&](const char* key, std::set<std::string>& ids) {
+        const auto list = json_object_object_get(msg.get(), key);
+        if (json_object_is_type(list, json_type_array)) {
+            for (std::size_t i = 0; i < json_object_array_length(list); ++i) {
+                auto* item = json_object_array_get_idx(list, i);
+                if (json_object_is_type(item, json_type_string)) {
+                    ids.insert(json_object_get_string(item));
+                }
+            }
+        }
+    };
+    read_ids("returned", changes.returned);
+    read_ids("deleted", changes.deleted);
+    // The worker derived these IDs in the original local Run order. Both
+    // file stamps are checked below before this correspondence can be used.
+    auto* runs = json_object_object_get(msg.get(), "local_runs");
+    if (json_object_is_type(runs, json_type_array)) {
+        for (std::size_t i = 0; i < json_object_array_length(runs); ++i) {
+            auto* row = json_object_array_get_idx(runs, i);
+            auto* profile = json_object_object_get(row, "profile");
+            auto* identity = json_object_object_get(row, "id");
+            if (!json_object_is_type(profile, json_type_string) ||
+                !json_object_is_type(identity, json_type_string)) {
+                return false;
+            }
+            ProfileChanges::LocalRun edit{
+                json_object_get_string(identity),
+                bool(json_object_get_boolean(json_object_object_get(row, "removed")))};
+            changes.local_runs[json_object_get_string(profile)].push_back(std::move(edit));
+        }
+    }
     return json_object_is_type(serial, json_type_string) && id == json_object_get_string(serial) &&
            json_object_is_type(marks, json_type_array) && json_object_array_length(marks) == 2 &&
            changed(config / "config.json") ==
@@ -39,7 +71,8 @@ bool same_files(const fs::path& config, const std::string& id, bool& setup_devic
                json_object_get_int64(json_object_array_get_idx(marks, 1));
 }
 } // namespace
-ShortcutModel merge_profiles(ShortcutModel incoming, const ShortcutModel& local) {
+ShortcutModel merge_profiles(ShortcutModel incoming, const ShortcutModel& local,
+                             const ProfileChanges& changes) {
     using Kind = ShortcutAction::Kind;
     for (const auto& profile : incoming.profiles) {
         for (const auto& b : profile.buttons) {
@@ -51,13 +84,21 @@ ShortcutModel merge_profiles(ShortcutModel incoming, const ShortcutModel& local)
     incoming.apps = local.apps;
     incoming.free_profile = local.free_profile;
     incoming.earlier_picks = local.earlier_picks;
+    // Carry confirmed removals to other paired hosts, even if the current
+    // sender hasn't seen those removals yet.
+    auto removals = std::move(incoming.removed_runs);
+    incoming.removed_runs = local.removed_runs;
+    for (const auto& tag : removals) {
+        incoming.remember_removal(tag);
+    }
     for (const auto& p : local.profiles) {
         auto it = std::find_if(incoming.profiles.begin(), incoming.profiles.end(),
                                [&](const auto& other) { return p.id == other.id; });
-        // Older editors independently assigned p1, p2, ... . A private
-        // Run-only bar was never exported, so an incoming namesake cannot
-        // identify it. Also split conflicting named legacy bars that have
-        // local buttons or associations, keeping those references together.
+        if (it == incoming.profiles.end() && changes.deleted.contains(p.id)) {
+            continue;
+        }
+        // Older editors independently assigned p1, p2, ... . A returning
+        // local marker disambiguates a shared profile from a namesake.
         const bool legacy = p.id.size() > 1 && p.id[0] == 'p' &&
                             p.id.find_first_not_of("0123456789", 1) == std::string::npos;
         const auto run = [](const auto& b) { return b.action.kind == Kind::Run; };
@@ -67,7 +108,8 @@ ShortcutModel merge_profiles(ShortcutModel incoming, const ShortcutModel& local)
                            std::find(local.earlier_picks.begin(), local.earlier_picks.end(), p.id) !=
                                local.earlier_picks.end() ||
                            std::any_of(p.buttons.begin(), p.buttons.end(), run);
-        if (it != incoming.profiles.end() && legacy && (private_bar || (bound && p.name != it->name))) {
+        if (it != incoming.profiles.end() && legacy && !changes.returned.contains(p.id) &&
+            (private_bar || (bound && p.name != it->name))) {
             auto kept = p;
             kept.id = new_shortcut_profile_id();
             for (auto& tie : incoming.apps) {
@@ -82,17 +124,31 @@ ShortcutModel merge_profiles(ShortcutModel incoming, const ShortcutModel& local)
             incoming.profiles.push_back(std::move(kept));
             continue;
         }
+        auto edits = changes.local_runs.find(p.id);
+        std::size_t ordinal = 0;
         for (std::size_t i = 0; i < p.buttons.size(); ++i) {
             const auto& b = p.buttons[i];
             if (b.action.kind != Kind::Run) {
                 continue;
             }
+            auto kept = b; // Only a locally loaded action can ever be run.
+            if (edits != changes.local_runs.end() && ordinal < edits->second.size()) {
+                const auto& edit = edits->second[ordinal++];
+                if (!kept.run_id.empty() && kept.run_id != edit.id) {
+                    throw std::runtime_error("Local Run button changed during sync");
+                }
+                if (edit.removed) {
+                    continue;
+                }
+                kept.run_id = edit.id;
+            }
             if (it == incoming.profiles.end()) {
-                incoming.profiles.push_back({p.id, p.name, {}});
+                incoming.profiles.push_back({p.id, p.name, {}, p.remote_runs, p.remote_buttons});
                 it = std::prev(incoming.profiles.end());
             }
-            it->buttons.insert(
-                it->buttons.begin() + static_cast<std::ptrdiff_t>(std::min(i, it->buttons.size())), b);
+            it->buttons.insert(it->buttons.begin() +
+                                   static_cast<std::ptrdiff_t>(std::min(i, it->buttons.size())),
+                               std::move(kept));
         }
     }
     std::erase_if(incoming.apps, [&](const auto& tie) { return !incoming.profile(tie.profile); });
@@ -339,8 +395,9 @@ bool SettingsSync::can_apply(App& app) const {
 void SettingsSync::apply(App& app, const std::string& id) {
     const bool editing = app.settings_open_ || app.desktop_settings_;
     bool setup_device = false;
+    ProfileChanges changes;
     // A gesture or edit can start between the readiness check and staging.
-    if (!can_apply(app) || !same_files(config_, id, setup_device)) {
+    if (!can_apply(app) || !same_files(config_, id, setup_device, changes)) {
         send("busy " + id);
         return;
     }
@@ -357,7 +414,7 @@ void SettingsSync::apply(App& app, const std::string& id) {
         }
         std::ifstream input(folder / "shortcuts.json");
         std::string serialized{std::istreambuf_iterator<char>(input), {}};
-        auto shortcuts = merge_profiles(parse_shortcuts(serialized), app.shortcuts_);
+        auto shortcuts = merge_profiles(parse_shortcuts(serialized), app.shortcuts_, changes);
         // Never import commands, shell or system settings, server destinations,
         // routing choices, or device-local panel placement and activation.
         const auto current = app.settings_;
@@ -366,6 +423,7 @@ void SettingsSync::apply(App& app, const std::string& id) {
         incoming.streaming_support = current.streaming_support;
         incoming.passthrough = current.passthrough;
         incoming.keep_open = current.keep_open;
+        incoming.hide_empty_profiles = current.hide_empty_profiles;
         incoming.pinned = current.pinned;
         incoming.num_lock = current.num_lock;
         incoming.focus_tooltip = current.focus_tooltip;
@@ -396,6 +454,9 @@ void SettingsSync::apply(App& app, const std::string& id) {
             app.activate(incoming.active);
         }
         app.settings_ = incoming;
+        // As with local Apply and Reload, hiding the script switch must
+        // leave the next flick in Hiragana even if the layout didn't change.
+        app.katakana_ = app.katakana_ && incoming.flick_katakana;
         app.default_ = app.persisted_active_ = main;
         app.main_unavailable_ = false;
         app.rebuild_cycle_entries();

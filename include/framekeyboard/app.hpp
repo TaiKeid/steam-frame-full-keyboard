@@ -2240,7 +2240,7 @@ class App {
     // quoting its content), and the next save keeps it as shortcuts.json.bad.
     std::string shortcuts_invalid_;
     ShortcutProfileChoice profile_choice_;
-    bool pending_shortcuts_{};
+    bool pending_shortcuts_{}, pending_hide_empty_profiles_{};
     // Letters go through the target's keymap only in Unicode mode, as Cut,
     // Copy and Paste do (chord_code). Declared after output_, which it uses.
     QueuedShortcutOutput shortcut_output_{output_, [this] { return unicode_mode(); }};
@@ -2412,7 +2412,7 @@ class App {
     // case, working on its own copy until ✓, with a popup over it for
     // typing labels and bar names and recording keys on a mini keyboard.
     std::optional<ShortcutEditor> shortcut_editor_;
-    enum class EditorQuestion { None, Leave, DeleteProfile };
+    enum class EditorQuestion { None, Leave, DeleteProfile, DeleteRemoteRun };
     EditorQuestion editor_question_{EditorQuestion::None};
     BarScroll editor_rows_scroll_, editor_strip_scroll_;
     // Used for's chips, scrolled up and down past two rows (R401).

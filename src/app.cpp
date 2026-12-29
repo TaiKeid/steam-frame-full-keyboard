@@ -323,6 +323,7 @@ App::App(const Options& options, KeySink& sink, SettingsWriter::Write write_pref
     pending_flick_katakana_ = settings_.flick_katakana;
     pending_extended_key_collision_ = settings_.extended_key_collision;
     pending_shortcuts_ = settings_.shortcuts;
+    pending_hide_empty_profiles_ = settings_.hide_empty_profiles;
     pending_debug_mark_anthy_ = debug_mark_anthy_;
     pending_debug_key_outlines_ = debug_key_outlines_;
     pending_debug_interface_language_ = debug_interface_language_;
@@ -1100,6 +1101,12 @@ void App::update_settings_ui() {
                 "invalid-shortcuts", tr("setting.shortcuts.invalid", {{"reason", shortcuts_invalid_}}),
                 "", ControlStyle::Note});
         }
+        if (pending_shortcuts_) {
+            rows.push_back(field(ControlKind::HideEmptyProfiles,
+                                 checkbox("hide-empty-profiles", tr("setting.hide-empty-profiles"),
+                                          pending_hide_empty_profiles_, true,
+                                          tr("setting.hide-empty-profiles.note"))));
+        }
         general_fields.insert(at == general_fields.end() ? at : at + 1, rows.begin(), rows.end());
     }
     std::vector<SettingField> typing_fields{haptic_sounds};
@@ -1275,7 +1282,7 @@ void App::update_settings_ui() {
         static const std::set<std::string> children{
             "swipe-auto-space", "swipe-backspace-word", "key-flick-distance", "haptic-effect",
             "haptic-volume",    "start-with-steamos",   "streaming-support",  "streaming-support-note",
-            "focus-tooltip",    "focus-tooltip-note"};
+            "focus-tooltip",    "focus-tooltip-note",   "hide-empty-profiles"};
         for (auto& card : cards) {
             for (std::size_t i = 0; i < card.fields.size(); ++i) {
                 card.fields[i].child =
@@ -3681,6 +3688,7 @@ void App::begin_settings_draft() {
     pending_flick_katakana_ = settings_.flick_katakana;
     pending_extended_key_collision_ = settings_.extended_key_collision;
     pending_shortcuts_ = settings_.shortcuts;
+    pending_hide_empty_profiles_ = settings_.hide_empty_profiles;
     pending_debug_mark_anthy_ = debug_mark_anthy_;
     pending_debug_key_outlines_ = debug_key_outlines_;
     pending_debug_interface_language_ = debug_interface_language_;
@@ -4217,6 +4225,7 @@ void App::reload() {
         settings_.extended_key_collision = updated_settings.extended_key_collision;
         settings_.shortcuts = updated_settings.shortcuts;
         settings_.shortcuts_switch = updated_settings.shortcuts_switch;
+        settings_.hide_empty_profiles = updated_settings.hide_empty_profiles;
         katakana_ = katakana_ && settings_.flick_katakana;
         apply_learning();
         sync_mozc();
@@ -4273,6 +4282,7 @@ void App::reload() {
     pending_flick_katakana_ = settings_.flick_katakana;
     pending_extended_key_collision_ = settings_.extended_key_collision;
     pending_shortcuts_ = settings_.shortcuts;
+    pending_hide_empty_profiles_ = settings_.hide_empty_profiles;
     pending_debug_mark_anthy_ = debug_mark_anthy_;
     pending_debug_key_outlines_ = debug_key_outlines_;
     pending_debug_interface_language_ = debug_interface_language_;
@@ -6830,6 +6840,7 @@ void App::apply_settings() {
     settings_.flick_katakana = pending_flick_katakana_;
     settings_.extended_key_collision = pending_extended_key_collision_;
     settings_.shortcuts = pending_shortcuts_;
+    settings_.hide_empty_profiles = pending_hide_empty_profiles_;
     debug_mark_anthy_ = pending_debug_mark_anthy_;
     debug_key_outlines_ = pending_debug_key_outlines_;
     debug_interface_language_ = pending_debug_interface_language_;
@@ -6877,6 +6888,7 @@ void App::apply_settings() {
     // so only when one of its switches changed (R322); Settings closed
     // redraws all the same.
     if (settings_.shortcuts != before.shortcuts ||
+        settings_.hide_empty_profiles != before.hide_empty_profiles ||
         settings_.shortcuts_switch != before.shortcuts_switch) {
         configure_bar();
     }
@@ -7272,6 +7284,9 @@ void App::action(const ControlAction& command) {
         apply_bar_changes(profile_choice_.toolbar(shortcuts_));
     } else if (kind == ControlKind::Shortcuts) {
         pending_shortcuts_ = !pending_shortcuts_;
+        update_settings_ui();
+    } else if (kind == ControlKind::HideEmptyProfiles) {
+        pending_hide_empty_profiles_ = !pending_hide_empty_profiles_;
         update_settings_ui();
     } else if (kind == ControlKind::ShortcutEditor) {
         editor_action(command);

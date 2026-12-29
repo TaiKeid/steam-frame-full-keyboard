@@ -137,6 +137,7 @@ enum class ControlKind {
     // card's sample bars.
     ShortcutsToggle,
     Shortcuts,
+    HideEmptyProfiles,
     DebugSampleShortcuts,
     // The shortcut editor's controls (shortcuts-…; value says which), its
     // popup's included, and the keyboard's strip while a label is renamed
@@ -289,6 +290,7 @@ struct ShortcutBarView {
         // bar repaints only when the stroke's end moves by one.
         int progress_px{-1};
         bool run{};     // a Run button: the >_ mark in its top right corner
+        Icon owner{Icon::None}; // remote Run button in the shortcut editor
     };
     bool operator==(const ShortcutBarView&) const = default;
     Rect plate, strip; // the bar's plate, and where its buttons show
@@ -407,7 +409,7 @@ struct ShortcutEditorView {
     double width{}; // the case's: the keyboard's, or without its numpad
     bool wide{};    // full width: the strip shows its hint
     std::string title;
-    std::string notice; // shortcuts.json can't be read: why, and what saving does
+    std::string notice; // File errors or a warning about buttons on other devices.
     std::string profiles_caption, used_caption, used_hint, strip_hint, empty_hint;
     Rect column, profiles_list, strip_well, strip;
     Rect used;        // Used for: its caption at the top, its hint at the foot

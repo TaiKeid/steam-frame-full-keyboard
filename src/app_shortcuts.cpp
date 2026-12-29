@@ -90,9 +90,19 @@ void App::load_shortcuts(bool reloading) {
     bar_menu_ = false;
 }
 void App::configure_bar() {
-    profile_choice_.configure(shortcuts_, shortcuts_enabled(), settings_.shortcuts_switch);
+    profile_choice_.configure(shortcuts_, shortcuts_enabled(), settings_.shortcuts_switch,
+                              settings_.hide_empty_profiles);
     if (!bar_shown()) {
         bar_menu_ = false;
+    } else if (bar_menu_) {
+        // Sync can remove rows or make them empty while the picker is open.
+        // Both hit testing and rendering use the same bounded scroll state.
+        const auto* bar = shown_profile();
+        const auto menu = shortcut_menu_geometry(bar_geometry(bar ? bar->buttons.size() : 0),
+                                                 profile_choice_.rows().size());
+        menu_scroll_.target = std::clamp(menu_scroll_.target, 0., menu.scroll_limit);
+        menu_scroll_.shown = std::clamp(menu_scroll_.shown, 0., menu.scroll_limit);
+        menu_scroll_.remainder = 0;
     }
     dirty = true;
 }
@@ -198,7 +208,7 @@ void App::append_shortcut_bar(PanelView& v) const {
     view.picker_hovered = hovered("picker");
     view.picker_pressed = pressed("picker");
     if (bar_menu_) {
-        const auto m = shortcut_menu_geometry(g, shortcuts_.profiles.size());
+        const auto m = shortcut_menu_geometry(g, profile_choice_.rows().size());
         ShortcutBarView::Menu menu;
         menu.bounds = m.bounds;
         menu.header = m.header;
@@ -211,8 +221,9 @@ void App::append_shortcut_bar(PanelView& v) const {
         const auto* tie = bar_focus_.app ? shortcuts_.tie(*bar_focus_.app) : nullptr;
         const bool assignable = assign_unavailable().empty();
         const auto* showing = profile_choice_.shown();
-        for (std::size_t i = 0; i < shortcuts_.profiles.size(); ++i) {
-            const auto r = m.row(i, menu_scroll_.shown);
+        for (std::size_t row_index = 0; row_index < profile_choice_.rows().size(); ++row_index) {
+            const auto i = profile_choice_.rows()[row_index];
+            const auto r = m.row(row_index, menu_scroll_.shown);
             if (r.y + r.height <= m.list.y || r.y >= m.list.y + m.list.height) {
                 continue;
             }
@@ -270,9 +281,10 @@ std::optional<std::string> App::bar_hit(const PanelView& view, double x, double 
         const auto& menu = *bar.menu;
         if (menu.list.contains(x, y)) {
             const auto g = bar_geometry(shown_profile() ? shown_profile()->buttons.size() : 0);
-            const auto m = shortcut_menu_geometry(g, shortcuts_.profiles.size());
-            for (std::size_t i = 0; i < shortcuts_.profiles.size(); ++i) {
-                const auto row = m.row(i, menu_scroll_.shown);
+            const auto m = shortcut_menu_geometry(g, profile_choice_.rows().size());
+            for (std::size_t row_index = 0; row_index < profile_choice_.rows().size(); ++row_index) {
+                const auto i = profile_choice_.rows()[row_index];
+                const auto row = m.row(row_index, menu_scroll_.shown);
                 if (row.contains(x, y)) {
                     return (m.assign(row).contains(x, y) ? "assign-" : "row-") + std::to_string(i);
                 }
@@ -466,10 +478,12 @@ void App::bar_action(const std::string& target) {
         if (const auto* id = profile_choice_.shown(); bar_menu_ && id) {
             const auto* bar = shown_profile();
             const auto m = shortcut_menu_geometry(bar_geometry(bar ? bar->buttons.size() : 0),
-                                                  shortcuts_.profiles.size());
-            for (std::size_t i = 0; i < shortcuts_.profiles.size(); ++i) {
+                                                  profile_choice_.rows().size());
+            for (std::size_t row_index = 0; row_index < profile_choice_.rows().size(); ++row_index) {
+                const auto i = profile_choice_.rows()[row_index];
                 if (shortcuts_.profiles[i].id == *id) {
-                    const double below = static_cast<double>(i + 1) * m.row_height - m.list.height;
+                    const double below =
+                        static_cast<double>(row_index + 1) * m.row_height - m.list.height;
                     menu_scroll_.shown = menu_scroll_.target = std::clamp(below, 0.0, m.scroll_limit);
                 }
             }
@@ -502,7 +516,7 @@ std::optional<bool> App::bar_scroll(unsigned pointer, double dx, double dy) {
     // dashboard, and the passthrough pointer's stick in fractions that add up.
     const double delta = std::isfinite(dx) && std::abs(dx) > std::abs(dy) ? dx : dy;
     const bool on_menu =
-        bar_menu_ && shortcut_menu_geometry(g, shortcuts_.profiles.size()).bounds.contains(x, y);
+        bar_menu_ && shortcut_menu_geometry(g, profile_choice_.rows().size()).bounds.contains(x, y);
     // The menu and the plates take every scroll over them, at an end too:
     // the candidates, the dictation editor or the emoji grid under the menu
     // never move (R325).
@@ -531,7 +545,7 @@ std::optional<bool> App::bar_scroll(unsigned pointer, double dx, double dy) {
         return scroll.target != old;
     };
     if (on_menu) {
-        const auto m = shortcut_menu_geometry(g, shortcuts_.profiles.size());
+        const auto m = shortcut_menu_geometry(g, profile_choice_.rows().size());
         return step(menu_scroll_, m.row_height, m.scroll_limit);
     }
     if (bar && g.plate.contains(x, y)) {
@@ -547,7 +561,7 @@ std::optional<ScrollRoom> App::bar_scroll_room(double x, double y) const {
     const auto* bar = shown_profile();
     const auto g = bar_geometry(bar ? bar->buttons.size() : 0);
     if (bar_menu_) {
-        const auto m = shortcut_menu_geometry(g, shortcuts_.profiles.size());
+        const auto m = shortcut_menu_geometry(g, profile_choice_.rows().size());
         if (m.bounds.contains(x, y)) {
             return m.scroll_limit > 0 ? std::optional{ScrollRoom{menu_scroll_.target > 0,
                                                                  menu_scroll_.target < m.scroll_limit}}

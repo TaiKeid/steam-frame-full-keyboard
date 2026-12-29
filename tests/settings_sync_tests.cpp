@@ -72,6 +72,8 @@ void profiles() {
 void session(const fs::path& worker, bool from_frame) {
     Temp temp;
     auto root = fs::path(temp.name);
+    const auto favorite =
+        from_frame ? LanguagePair{"ja-flick-12", "ja-flick"} : LanguagePair{"en-us-full", "ru-ru"};
     auto make = [&](bool pc) {
         Options o;
         o.mode = Mode::Vr;
@@ -81,11 +83,15 @@ void session(const fs::path& worker, bool from_frame) {
         o.models_dir = o.config_dir / "models";
         o.theme_previews_dir = o.config_dir / "themes";
         Settings s;
-        s.favorites = {{"ru", "Russian", {"en-us-full", "ru-ru", "graphite"}}};
+        s.favorites = {{"extra", "Extra", {favorite.layout, favorite.language, "graphite"}}};
         s.remember_last_language = true;
-        s.remembered_language = LanguagePair{"en-us-full", "ru-ru"};
+        s.remembered_language = favorite;
+        s.flick_katakana = pc;
+        o.wait_for_japanese = true;
         s.use_drag_to_move = pc;
         s.pinned = pc;
+        s.hide_empty_profiles = pc;
+        s.shortcuts = true;
         s.dictation = pc ? "server" : "off";
         s.dictation_direct = pc;
         s.dictation_send_gap = pc ? 10 : 40;
@@ -98,10 +104,34 @@ void session(const fs::path& worker, bool from_frame) {
         R"({"schema_version":1,"profiles":[{"id":"test","name":"Example","buttons":[{"label":"Copy","action":{"kind":"keys","chords":[{"modifiers":["ControlLeft"],"key":"KeyC"}]}},{"label":"Local","action":{"kind":"run","script":"private.sh"}}]}],"apps":[]})");
     const auto& source = from_frame ? frame : pc;
     const auto& dest = from_frame ? pc : frame;
+    bars.profiles.push_back({"run-only", "Tools", {bars.profiles.front().buttons.back()}});
+    const auto sample = bars.profiles.front().buttons.back();
+    bars.profiles.push_back({"edits", "Edit", {sample, sample, sample}});
+    for (int i = 0; i < 14; ++i) {
+        bars.profiles.push_back({"extra" + std::to_string(i), "Extra", {bars.profiles[0].buttons[0]}});
+    }
+    bars.free_profile = bars.profiles.back().id;
     check(write_private_file(shortcuts_path(source.config_dir), serialize_shortcuts(bars)),
           "seed profiles");
     NullSink sink;
     App a(pc, sink), b(frame, sink);
+    const auto tap = [&](const char* id) {
+        const auto view = a.view();
+        for (const auto& key : view.layout->keys) {
+            if (key.id == id) {
+                const auto r = panel_rect(view, key.bounds);
+                const double x = r.x + r.width / 2, y = r.y + r.height / 2;
+                a.down(1, x, y, monotonic_seconds());
+                a.up(1, x, y);
+                return;
+            }
+        }
+        throw std::runtime_error("missing flick key");
+    };
+    if (from_frame) {
+        tap("Flick-script");
+        check(a.view().flick_katakana, "fixture should start in Katakana");
+    }
     SettingsSync server(worker, frame.config_dir, frame.models_dir, false, b.localization());
     std::unique_ptr<SettingsSync> client;
     auto wait = [&](auto match, const char* why) {
@@ -315,9 +345,16 @@ void session(const fs::path& worker, bool from_frame) {
     check(a.pinned() && !b.pinned(), "device-local option changed");
     std::vector<std::string> errors;
     auto saved = load_settings(dest.config_dir, errors);
-    check(a.selection().language == "ru-ru" && b.selection().language == "ru-ru" &&
+    check(saved.hide_empty_profiles == from_frame, "empty profile visibility must stay local");
+    check(favorite.matches(a.selection()) && favorite.matches(b.selection()) &&
               saved.active.language == "en-us",
           "sync must preserve the active favorite separately from the saved main keyboard");
+    if (from_frame) {
+        check(!a.view().flick_script_key && !a.view().flick_katakana, "hidden Katakana still active");
+        tap("Flick-a");
+        check(a.view().preedit == "あ", "first flick after sync must use Hiragana");
+        a.cancel();
+    }
     check(errors.empty() && saved.dictation_server == (from_frame ? "localhost:9001" : "localhost:9002"),
           "server destination crossed link");
     check(saved.dictation == (from_frame ? "server" : "off") && saved.dictation_direct == from_frame &&
@@ -325,16 +362,67 @@ void session(const fs::path& worker, bool from_frame) {
           "speech preferences crossed the link");
     ShortcutStore store(shortcuts_path(dest.config_dir));
     auto loaded = store.load();
-    check(loaded.model.profiles.size() == 1 && loaded.model.profiles[0].buttons.size() == 1 &&
+    check(loaded.model.profiles.size() == bars.profiles.size() &&
+              loaded.model.profiles[0].buttons.size() == 1 &&
               loaded.model.profiles[0].buttons[0].action.kind == ShortcutAction::Kind::Keys,
           "unsafe shortcut copy");
+    const auto& empty = loaded.model.profiles[1];
+    check(empty.id == "run-only" && empty.name == "Tools" && empty.buttons.empty() &&
+              empty.remote_runs.size() == 1,
+          "missing remote-only profile or marker");
     // Edit via the same controller as the desktop window.
     a.show_desktop_settings();
     a.desktop_settings_action({ControlKind::UseDragToMove});
     a.desktop_settings_action({ControlKind::Apply});
     wait([&] { return a.use_drag_to_move() == from_frame && b.use_drag_to_move() == from_frame; },
          "later desktop edit did not reach Frame");
-    check(b.selection().language == "ru-ru", "an unrelated edit reset the typing language");
+    check(favorite.matches(b.selection()), "an unrelated edit reset the typing language");
+    auto& owner = from_frame ? b : a;
+    const auto picker = owner.view().shortcut_bar.value().picker;
+    const double x = picker.x + picker.width / 2, y = picker.y + picker.height / 2;
+    owner.move(1, x, y);
+    owner.down(1, x, y, monotonic_seconds());
+    owner.up(1, x, y);
+    check(owner.view().shortcut_bar.value().menu.value().rows.back().shown,
+          "open picker should be scrolled to the last row");
+    ShortcutEditor edit(store.load().model, nullptr);
+    // Remove the rows above the selection without dismissing its picker.
+    while (edit.model().profiles.size() > 4) {
+        edit.select_profile(3);
+        edit.delete_profile();
+    }
+    edit.select_profile(2);
+    check(edit.selected_profile()->buttons.size() == 3, "expected three remote references");
+    check(edit.selected_button()->remote && edit.selected_button()->action.command.empty() &&
+              edit.selected_button()->action.script.empty(),
+          "remote editor must not expose launch data");
+    edit.set_command("not-executed");
+    check(edit.selected_button()->action.command.empty(), "foreign executable edit");
+    edit.set_label("Renamed");
+    edit.select_button(1);
+    edit.set_kind(ShortcutAction::Kind::Keys);
+    edit.set_chords({{{}, "KeyX"}});
+    check(edit.selected_button()->action.kind == ShortcutAction::Kind::Run &&
+              edit.selected_profile()->buttons[0].label == sample.label,
+          "only the owning device can rename or replace a Run action");
+    edit.delete_button(2);
+    edit.select_profile(1);
+    edit.delete_profile();
+    check(!store.save(edit.saved()), "save explicit deletion");
+    ShortcutStore original(shortcuts_path(source.config_dir));
+    wait(
+        [&] {
+            auto after = original.load().model;
+            auto* p = after.profile("edits");
+            return p && p->buttons.size() == 2 && p->buttons[0].label == sample.label &&
+                   p->buttons[0].action == sample.action && p->buttons[1].action == sample.action &&
+                   !p->buttons[0].run_id.empty() && p->buttons[0].run_id != p->buttons[1].run_id &&
+                   !after.profile("run-only") && after.profile("test") &&
+                   after.profile("test")->buttons.size() == 2;
+        },
+        "confirmed deletion should reach the owner and leave other Run buttons alone");
+    check(owner.view().shortcut_bar.value().menu.value().rows.size() == 3,
+          "stale scroll position hid the remaining profiles");
     client->headset({});
     // SteamVR can close the PC process before VR Link drops its socket.
     std::this_thread::sleep_for(220ms);

@@ -467,7 +467,10 @@ void App::append_editor_controls(std::vector<Control>& result, const Rect& body)
                 button.clip = l.strip;
                 // A Run button's mark, as on the bar; pending, as all here is.
                 if (selected->buttons[i].action.kind == ShortcutAction::Kind::Run) {
-                    button.icon = Icon::RunMark;
+                    const auto& remote = selected->buttons[i].remote;
+                    button.icon = !remote                           ? Icon::RunMark
+                                  : remote->device == "Steam Frame" ? Icon::Headset
+                                                                    : Icon::Computer;
                 }
                 add("shortcuts-button-" + std::to_string(i), "button", button, static_cast<int>(i));
             }
@@ -477,13 +480,18 @@ void App::append_editor_controls(std::vector<Control>& result, const Rect& body)
         const bool typing = popup_ && popup_->kind == PopupKind::Label;
         Control label{{}, typing ? popup_->text : button->label, l.label};
         label.style = ControlStyle::TextField;
+        label.enabled = !button->remote;
         add("shortcuts-label", "label", label);
         const auto kind = button->action.kind;
         const std::array<std::pair<const char*, ShortcutAction::Kind>, 3> kinds{
             {{"shortcuts.editor.shortcut", ShortcutAction::Kind::Keys},
              {"shortcuts.editor.macro", ShortcutAction::Kind::Macro},
              {"shortcuts.editor.run", ShortcutAction::Kind::Run}}};
-        for (std::size_t i = 0; i < kinds.size(); ++i) {
+        if (button->remote) {
+            add("shortcuts-remove-remote", "remove-remote",
+                {{}, tr("shortcuts.question.delete"), {l.right - 210, l.label.y, 210, 56}});
+        }
+        for (std::size_t i = 0; !button->remote && i < kinds.size(); ++i) {
             // Shortcut, Macro and Run switch, each keeping its content.
             Control segment{{},
                             tr(kinds[i].first),
@@ -502,7 +510,7 @@ void App::append_editor_controls(std::vector<Control>& result, const Rect& body)
         if (kind == ShortcutAction::Kind::Macro) {
             append_macro_controls(result, l.steps_well, *button);
         }
-        if (kind == ShortcutAction::Kind::Run) {
+        if (kind == ShortcutAction::Kind::Run && !button->remote) {
             append_run_controls(result, *button);
         }
     }
@@ -553,7 +561,8 @@ std::vector<App::ScriptRow> App::script_rows() const {
 }
 bool App::editing_scripts() const {
     const auto* button = shortcut_editor_ ? shortcut_editor_->selected_button() : nullptr;
-    return button && button->action.kind == ShortcutAction::Kind::Run && !button->action.command_chosen;
+    return button && !button->remote && button->action.kind == ShortcutAction::Kind::Run &&
+           !button->action.command_chosen;
 }
 double App::editor_used_limit() const {
     if (!shortcut_editor_ || !shortcut_editor_->selected_profile()) {
@@ -809,6 +818,9 @@ void App::append_shortcut_editor(PanelView& v) const {
     e.title = tr("shortcuts.editor.title");
     if (!shortcuts_invalid_.empty()) {
         e.notice = tr("shortcuts.editor.invalid", {{"reason", shortcuts_invalid_}});
+    } else if (const auto* profile = shortcut_editor_->selected_profile();
+               profile && !profile->remote_runs.empty()) {
+        e.notice = tr("shortcuts.editor.remote-runs");
     }
     e.profiles_caption = tr("shortcuts.editor.profiles");
     e.column = l.column;
@@ -865,7 +877,9 @@ void App::append_shortcut_editor(PanelView& v) const {
             e.strip_hint = tr("shortcuts.editor.strip-hint");
         }
         if (count == 0) {
-            e.empty_hint = tr("shortcuts.editor.no-buttons");
+            e.empty_hint = tr(shortcut_editor_->selected_profile()->remote_runs.empty()
+                                  ? "shortcuts.editor.no-buttons"
+                                  : "shortcuts.editor.no-local-buttons");
         }
     } else {
         e.empty_hint = tr("shortcuts.editor.no-profiles");
@@ -919,6 +933,11 @@ void App::append_shortcut_editor(PanelView& v) const {
             break;
         }
         case ShortcutAction::Kind::Run: {
+            if (button->remote) {
+                e.explanation.push_back(
+                    tr("shortcuts.editor.run-owner", {{"device", button->remote->device}}));
+                break;
+            }
             const auto& action = button->action;
             const auto folder = scripts_folder_text();
             e.start_caption = tr("shortcuts.editor.start");
@@ -1019,11 +1038,22 @@ void App::append_shortcut_editor(PanelView& v) const {
     if (editor_question_ == EditorQuestion::Leave) {
         v.confirm = PanelView::ConfirmView{confirm_popup_bounds, tr("shortcuts.question.leave-title"),
                                            tr("shortcuts.question.leave-body")};
+    } else if (editor_question_ == EditorQuestion::DeleteRemoteRun) {
+        const auto* selected = shortcut_editor_->selected_button();
+        if (selected && selected->remote) {
+            v.confirm = PanelView::ConfirmView{
+                confirm_popup_bounds, tr("shortcuts.question.remote-title"),
+                tr("shortcuts.question.remote-body",
+                   {{"device", selected->remote->device}, {"label", selected->label}})};
+        }
     } else if (editor_question_ == EditorQuestion::DeleteProfile &&
                shortcut_editor_->selected_profile()) {
-        const auto count = static_cast<long long>(shortcut_editor_->selected_profile()->buttons.size());
+        const auto& profile = *shortcut_editor_->selected_profile();
+        const auto count = static_cast<long long>(profile.buttons.size());
         v.confirm = PanelView::ConfirmView{confirm_popup_bounds, tr("shortcuts.question.delete-title"),
-                                           tr("shortcuts.question.delete-body", {{"count", count}})};
+                                           profile.remote_runs.empty()
+                                               ? tr("shortcuts.question.delete-body", {{"count", count}})
+                                               : tr("shortcuts.editor.remote-runs")};
     }
 }
 void App::editor_action(const ControlAction& command) {
@@ -1052,6 +1082,13 @@ void App::editor_action(const ControlAction& command) {
             close_shortcut_editor(accept); // Discard or Save
             return;
         }
+        if (question == EditorQuestion::DeleteRemoteRun && accept) {
+            const auto* selected = shortcut_editor_->selected_button();
+            if (selected && selected->remote) {
+                shortcut_editor_->delete_button(*shortcut_editor_->button());
+                editor_chips_scroll_ = editor_steps_scroll_ = editor_scripts_scroll_ = {};
+            }
+        }
         if (question == EditorQuestion::DeleteProfile && accept) {
             shortcut_editor_->delete_profile();
             editor_strip_scroll_ = editor_used_scroll_ = {};
@@ -1072,8 +1109,15 @@ void App::editor_action(const ControlAction& command) {
         editor_chips_scroll_ = editor_steps_scroll_ = {};
     } else if (value == "rename") {
         open_popup(PopupKind::Name);
+    } else if (value == "remove-remote") {
+        if (const auto* selected = shortcut_editor_->selected_button(); selected && selected->remote) {
+            editor_question_ = EditorQuestion::DeleteRemoteRun;
+            pressed_controls_.clear();
+            shortcut_drag_.reset();
+        }
     } else if (value == "delete") {
-        if (const auto* bar = shortcut_editor_->selected_profile(); bar && !bar->buttons.empty()) {
+        if (const auto* bar = shortcut_editor_->selected_profile();
+            bar && (!bar->buttons.empty() || !bar->remote_runs.empty())) {
             editor_question_ = EditorQuestion::DeleteProfile; // its buttons would go too
         } else {
             shortcut_editor_->delete_profile();
@@ -1200,6 +1244,12 @@ void App::editor_press(unsigned pointer, const std::string& id, double x, double
         return;
     }
     const auto index = static_cast<std::size_t>(std::stoul(id.substr(row ? 14 : step ? 15 : 17)));
+    if (!row && !step) {
+        const auto* profile = shortcut_editor_->selected_profile();
+        if (!profile || index >= profile->buttons.size() || profile->buttons[index].remote) {
+            return; // Remote references may only be removed from their confirmation dialog.
+        }
+    }
     shortcut_drag_ = ShortcutDrag{pointer, row, index, x, y, x, y, false, false, step, {}, false};
 }
 bool App::editor_drag_move(unsigned pointer, double x, double y) {
@@ -1265,14 +1315,15 @@ bool App::editor_drag_move(unsigned pointer, double x, double y) {
             if (at >= 0 && at < static_cast<double>(shortcut_editor_->model().profiles.size())) {
                 const auto row = static_cast<std::size_t>(at);
                 d.over_row = row;
-                d.takes = row != shortcut_editor_->profile() && shortcut_editor_->can_take(row);
+                d.takes = !bar->buttons[d.index].remote && row != shortcut_editor_->profile() &&
+                          shortcut_editor_->can_take(row);
             }
         }
         if (!d.outside) {
             const double at = std::floor((x - l.strip.x + editor_strip_scroll_.shown) / l.pitch);
             const auto last = static_cast<double>(bar->buttons.size() - 1);
             const auto to = static_cast<std::size_t>(std::clamp(at, 0.0, last));
-            if (to != d.index) {
+            if (to != d.index && !bar->buttons[to].remote) {
                 shortcut_editor_->move_button(d.index, to);
                 d.index = to;
             }
@@ -1485,7 +1536,8 @@ void App::open_popup(PopupKind kind, std::optional<std::size_t> step, bool new_s
         const auto* button = shortcut_editor_->selected_button();
         // A shortcut records its combinations; a macro one of its Keys steps.
         const auto wanted = step || new_step ? ShortcutAction::Kind::Macro : ShortcutAction::Kind::Keys;
-        if (!button || (kind == PopupKind::Recording && button->action.kind != wanted) ||
+        if (!button || button->remote ||
+            (kind == PopupKind::Recording && button->action.kind != wanted) ||
             (kind == PopupKind::Command && button->action.kind != ShortcutAction::Kind::Run)) {
             return;
         }
@@ -2273,6 +2325,10 @@ void App::append_field_bar(PanelView& v) const {
         shown.bounds = r;
         shown.running = i == selected && shortcut_editor_->button(); // lit, as in the editor's strip
         shown.run = bar.buttons[i].action.kind == ShortcutAction::Kind::Run;
+        if (shown.run && bar.buttons[i].remote) {
+            shown.owner =
+                bar.buttons[i].remote->device == "Steam Frame" ? Icon::Headset : Icon::Computer;
+        }
         if (i == selected) {
             view.field = view.buttons.size();
             view.field_text = field_->text;

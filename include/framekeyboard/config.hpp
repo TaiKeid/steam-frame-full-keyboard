@@ -192,6 +192,7 @@ struct Settings {
     // bar, on until the user turns the bar off. The bars are in shortcuts.json.
     bool shortcuts{};
     bool shortcuts_switch{true};
+    bool hide_empty_profiles{};
     // A press between keys reaches the nearest key, across gaps between keys
     // of a block (key_areas.hpp); flick pages keep their gaps.
     bool extended_key_collision{true};

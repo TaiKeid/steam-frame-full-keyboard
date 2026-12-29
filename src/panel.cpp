@@ -4148,7 +4148,11 @@ void draw_bar_button(cairo_t* cr, const PanelView& view, const ShortcutBarView::
                                  : fill == KeyFace::Pressed && t.pressed ? *t.pressed
                                                                          : tone.middle;
         const Color mark = plain_keys(t) && button.enabled ? ink : mix(ink, face_color, .42);
-        draw_run_mark(cr, face, scale / full_layout_scale, mark);
+        if (button.owner != Icon::None) {
+            draw_icon(cr, button.owner, {face.x + face.width - 25, face.y + 2, 22, 20}, ink, 17);
+        } else {
+            draw_run_mark(cr, face, scale / full_layout_scale, mark);
+        }
     }
 }
 // Typed text in a recessed well with its caret at a byte offset: one line
@@ -4863,7 +4867,8 @@ void draw_shortcut_editor(cairo_t* cr, const PanelView& view) {
             interface_label(cr, c.label,
                             {c.bounds.x + 44, c.bounds.y, c.bounds.width - 52, c.bounds.height}, 21,
                             view.interface_font, ink);
-        } else if (c.id == "shortcuts-back" || c.id == "shortcuts-save" || c.id == "shortcuts-clear") {
+        } else if (c.id == "shortcuts-back" || c.id == "shortcuts-save" || c.id == "shortcuts-clear" ||
+                   c.id == "shortcuts-remove-remote") {
             editor_button(cr, view, c);
         }
     }
@@ -4883,7 +4888,10 @@ void draw_shortcut_editor(cairo_t* cr, const PanelView& view) {
                 button.bounds = c.bounds;
                 button.hovered = hovered(c);
                 button.running = c.selected; // the selected button stands out, lit
-                button.run = c.icon == Icon::RunMark;
+                if (c.icon == Icon::Computer || c.icon == Icon::Headset) {
+                    button.owner = c.icon;
+                }
+                button.run = c.icon == Icon::RunMark || button.owner != Icon::None;
                 draw_bar_button(cr, view, button, e.scale);
             }
             for (const auto& c : view.controls) {

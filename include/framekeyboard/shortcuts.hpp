@@ -21,9 +21,9 @@ inline constexpr std::size_t buttons = 64;          // in a profile
 inline constexpr std::size_t label_characters = 24; // both lines together
 inline constexpr std::size_t label_lines = 2;
 inline constexpr std::size_t profile_name_characters = 32;
-inline constexpr std::size_t chords = 4;            // in a shortcut
-inline constexpr std::size_t steps = 32;            // in a macro
-inline constexpr std::size_t step_chords = 32;      // in a macro's Keys step
+inline constexpr std::size_t chords = 4;       // in a shortcut
+inline constexpr std::size_t steps = 32;       // in a macro
+inline constexpr std::size_t step_chords = 32; // in a macro's Keys step
 inline constexpr int wait_min_ms = 100, wait_max_ms = 10000;
 inline constexpr int repeat_min = 2, repeat_max = 99;
 inline constexpr std::size_t command_bytes = 512;
@@ -79,9 +79,17 @@ struct ShortcutAction {
                repeat == other.repeat && script == other.script && command == other.command;
     }
 };
+// A reference to a Run button on another device contains no launch data.
+struct RemoteRun {
+    std::string id, owner, device, label;
+    bool operator==(const RemoteRun&) const = default;
+};
 struct ShortcutButton {
     std::string label; // Up to two lines, split by one '\n'.
     ShortcutAction action;
+    std::string run_id{};
+    // Only in the editor's temporary copy, never on the live bar.
+    std::optional<RemoteRun> remote{};
     bool operator==(const ShortcutButton&) const = default;
 };
 // Profile identifiers travel between independently edited devices.
@@ -89,6 +97,10 @@ std::string new_shortcut_profile_id();
 struct ShortcutProfile {
     std::string id, name;
     std::vector<ShortcutButton> buttons;
+    // The editor projects these after local controls. The keyboard and
+    // shortcut runner use only buttons, even when this is the only content.
+    std::vector<std::string> remote_runs{};
+    std::vector<RemoteRun> remote_buttons{};
     bool operator==(const ShortcutProfile&) const = default;
 };
 // An assigned app (AppIdentity, app_identity.hpp): the name is looked up
@@ -107,6 +119,10 @@ struct ShortcutModel {
     // twice; deleting a profile drops it (forget_missing_picks).
     std::string free_profile;
     std::vector<std::string> earlier_picks;
+    // A confirmed deletion can remove a private bar on its owning device.
+    // Absence from a settings copy alone never authorizes that removal.
+    std::vector<std::string> removed_runs{};
+    void remember_removal(const std::string& tag);
     bool operator==(const ShortcutModel&) const = default;
     // Puts `profile` first in the picks, bounded by the profile limit; true
     // when the picks changed.
@@ -203,7 +219,10 @@ class ShortcutProfileChoice {
     };
     // `enabled`: Shortcuts and macros is on and no shell runs the keyboard.
     // `on`: the saved toolbar switch.
-    void configure(const ShortcutModel& model, bool enabled, bool on);
+    void configure(const ShortcutModel& model, bool enabled, bool on, bool hide_empty = false);
+    // Picker rows store model indices. Editing and assignments always use
+    // the full model, even when the current device filters out a profile.
+    const std::vector<std::size_t>& rows() const { return rows_; }
     // Another app has the keys: none for Steam's dashboard or an app that
     // can't be identified. Every call is a change of focus.
     void focus(const ShortcutModel& model, std::optional<AppIdentity> app);
@@ -231,7 +250,10 @@ class ShortcutProfileChoice {
 
   private:
     void resolve(const ShortcutModel& model);
-    bool enabled_{}, on_{true};
+    bool enabled_{}, on_{true}, hide_empty_{};
+    std::vector<std::size_t> rows_;
+    void rebuild_rows(const ShortcutModel& model);
+    bool visible(const ShortcutProfile* profile) const;
     std::optional<AppIdentity> app_;
     // A profile chosen in the picker for this focus; cleared when it moves on.
     std::optional<std::string> chosen_;

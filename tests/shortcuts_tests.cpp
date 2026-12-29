@@ -485,6 +485,34 @@ void store() {
     ShortcutStore nested(shortcuts_path(directory.path / "config"));
     require(!nested.save(model) && fs::exists(directory.path / "config/shortcuts.json"),
             "a missing config folder is made");
+    // A profile selection after restarting with local and remote Run
+    // buttons must not displace the user's previous recovery copy.
+    const auto old = path.string() + ".old";
+    const std::string owner(32, 'b');
+    ShortcutAction action;
+    action.kind = ShortcutAction::Kind::Run;
+    action.script = "example.sh";
+    ShortcutModel synced;
+    synced.profiles.push_back({"tools",
+                               "Tools",
+                               {{"Local", action, std::string(32, 'a')}},
+                               {owner},
+                               {{std::string(32, 'c'), owner, "Steam Frame", "Other"}}});
+    synced.remember_removal(std::string(32, 'd'));
+    require(!store.save(synced), "save current Run metadata");
+    write(old, "prior recovery copy");
+    ShortcutStore reopened(path);
+    auto again = reopened.load().model;
+    require(again == synced && again.remember_pick("tools") && !reopened.save(again) &&
+                read(old) == "prior recovery copy",
+            "current metadata mistaken for a hand edit");
+    auto future = read(path);
+    future.insert(future.find("\"owner\""), "\"future\":true,");
+    write(path, future);
+    ShortcutStore newer(path);
+    require(newer.load().state == ShortcutsLoad::State::Valid && !newer.save(again) &&
+                read(old) == future,
+            "unknown remote metadata must still be backed up");
 }
 
 void bad_file_rule() {

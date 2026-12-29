@@ -467,6 +467,8 @@
         "setting.send-gap.paste": "Paste",
         "setting.send-gap.type": "Type, {ms} ms",
         "setting.send-gap.type-default": "Type, {ms} ms (default)",
+        "setting.hide-empty-profiles": "Hide empty profiles",
+        "setting.hide-empty-profiles.note": "Profiles with no usable buttons on this device stay in the editor.",
         "setting.shortcuts": "Shortcut bar",
         "setting.shortcuts.invalid":
             "Your shortcuts file can't be read ({reason}). Fix it and choose Reload config, or save new shortcuts, which keeps it as shortcuts.json.bad.",
@@ -508,6 +510,7 @@
         "shortcuts.editor.missing": "missing",
         "shortcuts.editor.move": "Move",
         "shortcuts.editor.new-profile": "New profile",
+        "shortcuts.editor.no-local-buttons": "No buttons on this device. Add one with +.",
         "shortcuts.editor.no-buttons": "No buttons yet. Add one with +.",
         "shortcuts.editor.no-keys": "No keys yet.",
         "shortcuts.editor.no-profiles": "No profiles yet. Add one with New profile.",
@@ -520,6 +523,11 @@
             "Record opens a keyboard of its own: the keys pressed there are recorded, never sent.",
         "shortcuts.editor.refresh": "Refresh",
         "shortcuts.editor.repeat": "Repeat",
+        "shortcuts.editor.remote-runs": "Some Run buttons are only available on other devices. Deleting this profile also deletes it on paired devices.",
+
+        "shortcuts.editor.run-owner": "This button runs on {device}. Edit it on that device.",
+        "shortcuts.question.remote-title": "Delete this Run button?",
+        "shortcuts.question.remote-body": "When you save and sync, “{label}” will also be removed from {device}. Script files will stay on disk.",
         "shortcuts.editor.run": "Run",
         "shortcuts.editor.script": "Script",
         "shortcuts.editor.script-gone": "{script} is no longer in the scripts folder.",

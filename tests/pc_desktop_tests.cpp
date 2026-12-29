@@ -403,10 +403,13 @@ void receiver() {
     check(!app.view().settings, "desktop cancel left VR open");
     app.show_desktop_settings();
     app.desktop_settings_action({ControlKind::ChooseSendGap, 0, "30"});
+    app.desktop_settings_action({ControlKind::Shortcuts});
+    app.desktop_settings_action({ControlKind::HideEmptyProfiles});
     app.desktop_settings_action({ControlKind::Apply});
     app.flush_settings();
     std::vector<std::string> timing_errors;
     auto timing = load_settings(opts.config_dir, timing_errors);
+    check(timing.hide_empty_profiles, "desktop profile filter did not persist");
     check(timing_errors.empty() && timing.pc_dictation_gap == 30 && timing.dictation_send_gap == 20,
           "PC speed must not change the Frame default");
     app.show_desktop_settings();

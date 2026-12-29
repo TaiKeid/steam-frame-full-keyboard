@@ -567,11 +567,28 @@ std::optional<std::string> validate_shortcuts(const ShortcutModel& model) {
         if (characters > limits::profile_name_characters) {
             return bar_place(i) + ": the name is longer than 32 characters";
         }
-        if (profile.buttons.size() > limits::buttons) {
+        if (profile.buttons.size() + profile.remote_buttons.size() > limits::buttons) {
             return bar_place(i) + ": more than 64 buttons";
+        }
+        std::set<std::string> run_ids;
+        const auto marker = [](const std::string& id) {
+            return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == std::string::npos;
+        };
+        for (const auto& remote : profile.remote_buttons) {
+            if (!marker(remote.id) || !marker(remote.owner) || !run_ids.insert(remote.id).second ||
+                remote.device.empty() || !clean_text(remote.device, 0, characters) || characters > 48 ||
+                !clean_text(remote.label, limits::label_lines - 1, characters) ||
+                characters > limits::label_characters) {
+                return bar_place(i) + ": invalid remote Run reference";
+            }
         }
         for (std::size_t j = 0; j < profile.buttons.size(); ++j) {
             const auto& button = profile.buttons[j];
+            if (button.remote || (!button.run_id.empty() &&
+                                  (button.action.kind != ShortcutAction::Kind::Run ||
+                                   !marker(button.run_id) || !run_ids.insert(button.run_id).second))) {
+                return button_place(i, j) + ": invalid local Run reference";
+            }
             if (!clean_text(button.label, limits::label_lines - 1, characters)) {
                 return button_place(i, j) +
                        ": the label is not valid UTF-8, has control characters or more than two lines";
@@ -622,6 +639,42 @@ std::optional<std::string> validate_shortcuts(const ShortcutModel& model) {
     return {};
 }
 
+void ShortcutModel::remember_removal(const std::string& tag) {
+    std::erase(removed_runs, tag);
+    removed_runs.push_back(tag);
+    if (removed_runs.size() > 256) {
+        removed_runs.erase(removed_runs.begin());
+    }
+}
+namespace {
+void add_markers(json_object* obj, const char* key, const std::vector<std::string>& tags) {
+    if (tags.empty()) {
+        return;
+    }
+    auto* list = json_object_new_array();
+    for (const auto& tag : tags) {
+        json_object_array_add(list, new_string(tag));
+    }
+    json_object_object_add(obj, key, list);
+}
+std::vector<std::string> read_markers(json_object* obj, const char* key, std::size_t limit) {
+    std::vector<std::string> tags;
+    if (auto* list = member(obj, key, json_type_array, "", true)) {
+        if (json_object_array_length(list) > limit) {
+            invalid("", "too many shortcut sync markers");
+        }
+        for (std::size_t i = 0; i < json_object_array_length(list); ++i) {
+            const auto tag = string_of(item(list, i, json_type_string, ""));
+            if (tag.size() != 32 || tag.find_first_not_of("0123456789abcdef") != std::string::npos) {
+                invalid("", "invalid shortcut sync marker");
+            }
+            tags.push_back(tag);
+        }
+    }
+    return tags;
+}
+} // namespace
+
 std::string serialize_shortcuts(const ShortcutModel& model) {
     Json document(json_object_new_object(), json_object_put);
     json_object_object_add(document.get(), "schema_version", json_object_new_int(1));
@@ -630,10 +683,26 @@ std::string serialize_shortcuts(const ShortcutModel& model) {
         auto* object = json_object_new_object();
         json_object_object_add(object, "id", new_string(profile.id));
         json_object_object_add(object, "name", new_string(profile.name));
+        add_markers(object, "remote_runs", profile.remote_runs);
+        if (!profile.remote_buttons.empty()) {
+            auto* remote = json_object_new_array();
+            for (const auto& ref : profile.remote_buttons) {
+                auto* row = json_object_new_object();
+                json_object_object_add(row, "id", new_string(ref.id));
+                json_object_object_add(row, "owner", new_string(ref.owner));
+                json_object_object_add(row, "device", new_string(ref.device));
+                json_object_object_add(row, "label", new_string(ref.label));
+                json_object_array_add(remote, row);
+            }
+            json_object_object_add(object, "remote_buttons", remote);
+        }
         auto* buttons = json_object_new_array();
         for (const auto& button : profile.buttons) {
             auto* entry = json_object_new_object();
             json_object_object_add(entry, "label", new_string(button.label));
+            if (!button.run_id.empty()) {
+                json_object_object_add(entry, "run_id", new_string(button.run_id));
+            }
             json_object_object_add(entry, "action", action_json(button.action));
             json_object_array_add(buttons, entry);
         }
@@ -641,6 +710,7 @@ std::string serialize_shortcuts(const ShortcutModel& model) {
         json_object_array_add(profiles, object);
     }
     json_object_object_add(document.get(), "profiles", profiles);
+    add_markers(document.get(), "removed_runs", model.removed_runs);
     auto* apps = json_object_new_array();
     for (const auto& tie : model.apps) {
         auto* object = json_object_new_object();
@@ -690,6 +760,7 @@ ShortcutModel parse_shortcuts(const std::string& json) {
     }
     ShortcutModel model;
     auto* profiles = member(document.get(), "profiles", json_type_array, "");
+    model.removed_runs = read_markers(document.get(), "removed_runs", 256);
     if (json_object_array_length(profiles) > limits::profiles) {
         invalid("", "more than 32 profiles");
     }
@@ -699,6 +770,18 @@ ShortcutModel parse_shortcuts(const std::string& json) {
         ShortcutProfile profile;
         profile.id = string_member(object, "id", where);
         profile.name = string_member(object, "name", where);
+        profile.remote_runs = read_markers(object, "remote_runs", 64);
+        if (auto* remote = member(object, "remote_buttons", json_type_array, where, true)) {
+            if (json_object_array_length(remote) > limits::buttons) {
+                invalid(where, "too many remote buttons");
+            }
+            for (std::size_t j = 0; j < json_object_array_length(remote); ++j) {
+                auto* entry = item(remote, j, json_type_object, where);
+                profile.remote_buttons.push_back(
+                    {string_member(entry, "id", where), string_member(entry, "owner", where),
+                     string_member(entry, "device", where), string_member(entry, "label", where)});
+            }
+        }
         auto* buttons = member(object, "buttons", json_type_array, where);
         if (json_object_array_length(buttons) > limits::buttons) {
             invalid(where, "more than 64 buttons");
@@ -708,6 +791,9 @@ ShortcutModel parse_shortcuts(const std::string& json) {
             auto* entry = item(buttons, j, json_type_object, place);
             ShortcutButton button;
             button.label = string_member(entry, "label", place);
+            if (auto* id = member(entry, "run_id", json_type_string, place, true)) {
+                button.run_id = string_of(id);
+            }
             button.action = parse_action(member(entry, "action", json_type_object, place), place);
             profile.buttons.push_back(std::move(button));
         }
@@ -806,17 +892,22 @@ bool has_unknown_members(const std::string& json) {
                            [&](json_object* chord) { return unknown(chord, {"modifiers", "key"}); });
     };
     auto* root = document.get();
-    if (!root ||
-        unknown(root, {"schema_version", "profiles", "apps", "free_profile", "earlier_picks"})) {
+    if (!root || unknown(root, {"schema_version", "profiles", "apps", "free_profile", "earlier_picks",
+                                "removed_runs"})) {
         return root != nullptr;
     }
     for (auto* profile : items(root, "profiles")) {
-        if (unknown(profile, {"id", "name", "buttons"})) {
+        if (unknown(profile, {"id", "name", "buttons", "remote_runs", "remote_buttons"})) {
             return true;
+        }
+        for (auto* reference : items(profile, "remote_buttons")) {
+            if (unknown(reference, {"id", "owner", "device", "label"})) {
+                return true;
+            }
         }
         for (auto* button : items(profile, "buttons")) {
             json_object* action = nullptr;
-            if (unknown(button, {"label", "action"}) ||
+            if (unknown(button, {"label", "action", "run_id"}) ||
                 (json_object_object_get_ex(button, "action", &action) &&
                  unknown(action, {"kind", "chords", "steps", "repeat", "script", "command"}))) {
                 return true;
@@ -920,7 +1011,24 @@ std::optional<std::string> ShortcutStore::save(const ShortcutModel& model) {
     return {};
 }
 
-void ShortcutProfileChoice::configure(const ShortcutModel& model, bool enabled, bool on) {
+bool ShortcutProfileChoice::visible(const ShortcutProfile* profile) const {
+    return profile && (!hide_empty_ || std::any_of(profile->buttons.begin(), profile->buttons.end(),
+                                                   [](const ShortcutButton& b) {
+                                                       return !shortcut_action_empty(b.action);
+                                                   }));
+}
+void ShortcutProfileChoice::rebuild_rows(const ShortcutModel& model) {
+    rows_.clear();
+    for (std::size_t i = 0; i < model.profiles.size(); ++i) {
+        if (visible(&model.profiles[i])) {
+            rows_.push_back(i);
+        }
+    }
+}
+void ShortcutProfileChoice::configure(const ShortcutModel& model, bool enabled, bool on,
+                                      bool hide_empty) {
+    hide_empty_ = hide_empty;
+    rebuild_rows(model);
     enabled_ = enabled;
     on_ = on;
     empty_ = false;
@@ -934,12 +1042,12 @@ void ShortcutProfileChoice::focus(const ShortcutModel& model, std::optional<AppI
     resolve(model);
 }
 std::optional<std::string> ShortcutProfileChoice::due(const ShortcutModel& model) const {
-    if (chosen_ && model.profile(*chosen_)) {
+    if (chosen_ && visible(model.profile(*chosen_))) {
         return chosen_;
     }
     // Rule 1: the app has a profile. The dashboard and unknown apps have none.
     if (app_) {
-        if (const auto* profile = model.profile_for(*app_)) {
+        if (const auto* profile = model.profile_for(*app_); visible(profile)) {
             return profile->id;
         }
     }
@@ -947,15 +1055,24 @@ std::optional<std::string> ShortcutProfileChoice::due(const ShortcutModel& model
     // app is assigned to it; else the newest earlier pick no app is assigned
     // to; else, every pick being assigned, the last pick all the same.
     if (!model.free_profile.empty() && model.profile(model.free_profile)) {
-        if (model.free(model.free_profile)) {
-            return model.free_profile;
+        std::optional<std::string> fallback;
+        if (visible(model.profile(model.free_profile))) {
+            if (model.free(model.free_profile)) {
+                return model.free_profile;
+            }
+            fallback = model.free_profile;
         }
         for (const auto& id : model.earlier_picks) {
-            if (model.profile(id) && model.free(id)) {
-                return id;
+            if (visible(model.profile(id))) {
+                if (model.free(id)) {
+                    return id;
+                }
+                if (!fallback) {
+                    fallback = id;
+                }
             }
         }
-        return model.free_profile;
+        return fallback;
     }
     return {}; // Rule 3: nothing was ever picked.
 }
@@ -991,27 +1108,28 @@ ShortcutProfileChoice::Changes ShortcutProfileChoice::pick(ShortcutModel& model,
                                                            const std::string& profile) {
     Changes changes;
     // The picker hangs off a profile that shows, so the switch is on.
-    if (!enabled_ || !on_ || !model.profile(profile)) {
+    if (!enabled_ || !on_ || !visible(model.profile(profile))) {
         return changes;
     }
     chosen_ = profile;
     shown_ = profile;
     empty_ = false;
     // Only a pick for an app without a profile of its own is remembered.
-    if (!(app_ && model.profile_for(*app_))) {
+    if (!(app_ && visible(model.profile_for(*app_)))) {
         changes.free_profile = model.remember_pick(profile);
     }
     return changes;
 }
 ShortcutProfileChoice::Changes ShortcutProfileChoice::model_changed(ShortcutModel& model) {
     Changes changes;
+    rebuild_rows(model);
     changes.free_profile = model.forget_missing_picks();
-    if (chosen_ && !model.profile(*chosen_)) {
+    if (chosen_ && !visible(model.profile(*chosen_))) {
         chosen_.reset();
     }
     // A profile that shows stays, even when ties changed (assigning doesn't switch
     // profiles). A deleted one goes, and nothing showing may now have a profile due.
-    if ((shown_ && !model.profile(*shown_)) || (!shown_ && !empty_)) {
+    if ((shown_ && !visible(model.profile(*shown_))) || (!shown_ && !empty_)) {
         resolve(model);
     }
     return changes;

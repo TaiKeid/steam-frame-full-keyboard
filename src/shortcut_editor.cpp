@@ -117,6 +117,18 @@ ShortcutEditor::ShortcutEditor(ShortcutModel model, const std::string* showing)
     for (auto& profile : model_.profiles) {
         for (auto& button : profile.buttons) {
             button.action.command_chosen = !button.action.command.empty();
+            if (button.action.kind == ShortcutAction::Kind::Run && button.run_id.empty()) {
+                // A local edit can also reorder older, unnumbered buttons.
+                // Give each one a durable identity on the next editor save.
+                button.run_id = new_shortcut_profile_id();
+            }
+        }
+        for (const auto& remote : profile.remote_buttons) {
+            ShortcutButton entry;
+            entry.label = remote.label;
+            entry.remote = remote;
+            entry.action.kind = ShortcutAction::Kind::Run;
+            profile.buttons.push_back(std::move(entry));
         }
     }
     original_ = saved(); // as a save would write it, so an untouched copy is unchanged
@@ -135,6 +147,29 @@ ShortcutEditor::ShortcutEditor(ShortcutModel model, const std::string* showing)
 ShortcutModel ShortcutEditor::saved() const {
     auto model = model_;
     for (auto& profile : model.profiles) {
+        // Only the editor sees remote entries as buttons. Project them back
+        // to immutable references on save. Only a confirmed deletion can
+        // retire a reference. The owner retains its original label and action.
+        auto previous = std::move(profile.remote_buttons);
+        profile.remote_buttons.clear();
+        for (auto& button : profile.buttons) {
+            if (button.remote) {
+                profile.remote_buttons.push_back(*button.remote);
+            } else if (button.action.kind != ShortcutAction::Kind::Run) {
+                button.run_id.clear();
+            }
+        }
+        std::erase_if(profile.buttons, [](const auto& button) { return button.remote.has_value(); });
+        for (const auto& old : previous) {
+            const auto& kept = profile.remote_buttons;
+            if (std::none_of(kept.begin(), kept.end(), [&](const auto& b) { return b.id == old.id; })) {
+                model.remember_removal(old.id);
+            }
+            if (std::none_of(kept.begin(), kept.end(),
+                             [&](const auto& b) { return b.owner == old.owner; })) {
+                std::erase(profile.remote_runs, old.owner);
+            }
+        }
         for (auto& button : profile.buttons) {
             auto& action = button.action;
             if (action.kind != ShortcutAction::Kind::Keys) {
@@ -166,10 +201,14 @@ ShortcutAction* ShortcutEditor::macro() {
     return &model_.profiles[*profile_].buttons[*button_].action;
 }
 void ShortcutEditor::set_kind(ShortcutAction::Kind kind) {
-    if (!selected_button()) {
+    if (!selected_button() || selected_button()->remote) {
         return;
     }
-    auto& action = model_.profiles[*profile_].buttons[*button_].action;
+    auto& button = model_.profiles[*profile_].buttons[*button_];
+    if (kind == ShortcutAction::Kind::Run && button.run_id.empty()) {
+        button.run_id = new_shortcut_profile_id();
+    }
+    auto& action = button.action;
     if (kind == ShortcutAction::Kind::Macro && action.kind == ShortcutAction::Kind::Keys &&
         action.steps.empty() && !action.chords.empty()) {
         MacroStep step;
@@ -279,6 +318,9 @@ void ShortcutEditor::delete_profile() {
         return;
     }
     const auto id = model_.profiles[*profile_].id;
+    for (const auto& tag : model_.profiles[*profile_].remote_runs) {
+        model_.remember_removal(tag);
+    }
     model_.profiles.erase(model_.profiles.begin() + static_cast<std::ptrdiff_t>(*profile_));
     std::erase_if(model_.apps, [&](const AppTie& tie) { return tie.profile == id; });
     model_.forget_missing_picks(); // the next pick takes its place (R350)
@@ -339,6 +381,9 @@ void ShortcutEditor::move_button(std::size_t from, std::size_t to) {
         return;
     }
     auto& buttons = model_.profiles[*profile_].buttons;
+    if (buttons[from].remote || buttons[to].remote) {
+        return;
+    }
     auto moved = std::move(buttons[from]);
     buttons.erase(buttons.begin() + static_cast<std::ptrdiff_t>(from));
     buttons.insert(buttons.begin() + static_cast<std::ptrdiff_t>(to), std::move(moved));
@@ -360,6 +405,12 @@ void ShortcutEditor::carry_button(std::size_t index, std::size_t profile, bool c
     }
     // Copied first: the target's vector may grow over the source's storage.
     auto button = selected->buttons[index];
+    if (button.remote) {
+        return; // Remote actions belong to the originating profile.
+    }
+    if (copy && !button.run_id.empty()) {
+        button.run_id = new_shortcut_profile_id();
+    }
     model_.profiles[profile].buttons.push_back(std::move(button));
     if (!copy) {
         delete_button(index);
@@ -367,25 +418,26 @@ void ShortcutEditor::carry_button(std::size_t index, std::size_t profile, bool c
 }
 void ShortcutEditor::set_run_command(bool command) {
     const auto* button = selected_button();
-    if (button && button->action.kind == ShortcutAction::Kind::Run) {
+    if (button && !button->remote && button->action.kind == ShortcutAction::Kind::Run) {
         model_.profiles[*profile_].buttons[*button_].action.command_chosen = command;
     }
 }
 void ShortcutEditor::set_script(std::string name) {
     const auto* button = selected_button();
-    if (button && button->action.kind == ShortcutAction::Kind::Run &&
+    if (button && !button->remote && button->action.kind == ShortcutAction::Kind::Run &&
         (name.empty() || script_name_valid(name))) {
         model_.profiles[*profile_].buttons[*button_].action.script = std::move(name);
     }
 }
 void ShortcutEditor::set_command(std::string command) {
     const auto* button = selected_button();
-    if (button && button->action.kind == ShortcutAction::Kind::Run && fits_command(command)) {
+    if (button && !button->remote && button->action.kind == ShortcutAction::Kind::Run &&
+        fits_command(command)) {
         model_.profiles[*profile_].buttons[*button_].action.command = std::move(command);
     }
 }
 void ShortcutEditor::set_label(std::string label) {
-    if (selected_button() && fits_label(label)) {
+    if (selected_button() && !selected_button()->remote && fits_label(label)) {
         model_.profiles[*profile_].buttons[*button_].label = std::move(label);
     }
 }
