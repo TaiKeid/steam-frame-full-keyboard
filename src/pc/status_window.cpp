@@ -84,6 +84,10 @@ bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input)
     }
     const auto next = !ready ? State::Connecting : visible ? State::Visible : State::Ready;
     bool repaint = state_ != next || input_ != input;
+    if (app_ && language_ != app_->localization().tag()) {
+        language_ = app_->localization().tag();
+        repaint = true;
+    }
     if (app_ && app_->desktop_save_error() != save_error_) {
         save_error_ = app_->desktop_save_error();
         retry_pressed_ = false;
@@ -173,62 +177,65 @@ void StatusWindow::paint() {
     cairo_translate(cr, 20, 18);
     icon(cr);
     cairo_restore(cr);
-    auto text = [&](const char* message, Rect r, double size, Color color) {
+    auto tr = [&](const char* key) {
+        return app_ ? app_->localization().text(key) : english_text(ui(key));
+    };
+    auto text = [&](const std::string& message, Rect r, double size, Color color) {
         paint::label(cr, message, r, size, "Noto Sans, sans-serif", color, PANGO_ALIGN_LEFT);
     };
     text("Full Keyboard", {78, 15, 200, 27}, 19, ink);
     const bool offline = input_ == InputStatus::WaitingForVR || input_ == InputStatus::StartingVR;
-    text(offline ? "SteamVR  ·  PC" : "SteamVR  ·  PC typing", {78, 40, 205, 22}, 13, muted);
+    text(offline ? "SteamVR  ·  PC" : "SteamVR  ·  " + tr("pc.typing"), {78, 40, 205, 22}, 13, muted);
     const bool failed = input_ == InputStatus::Denied || input_ == InputStatus::Unsupported ||
                         input_ == InputStatus::NoFocus || input_ == InputStatus::Lost;
     const bool waiting = input_ != InputStatus::Ready;
-    const auto status = failed                     ? "Unavailable"
-                        : waiting                  ? "Waiting"
-                        : state_ == State::Visible ? "In VR"
-                        : state_ == State::Ready   ? "Ready"
-                                                   : "Connecting";
+    const auto status = failed                     ? "pc.unavailable"
+                        : waiting                  ? "pc.waiting"
+                        : state_ == State::Visible ? "pc.in-vr"
+                        : state_ == State::Ready   ? "installer.stage.done"
+                                                   : "pc.connecting";
     const auto tint = failed                                   ? Color{1, .66, .42}
                       : waiting || state_ == State::Connecting ? muted
                                                                : active;
-    const double badge = waiting || state_ == State::Connecting ? 116 : state_ == State::Ready ? 82 : 74;
+    const double badge = 128;
     fill(cr, {398 - badge, 26, badge, 28}, 14, paint::mix(background, tint, .10));
     fill(cr, {409 - badge, 36, 8, 8}, 4, tint);
-    text(status, {424 - badge, 27, badge - 32, 26}, 13, tint);
+    text(tr(status), {424 - badge, 27, badge - 32, 26}, 13, tint);
     fill(cr, settings_button, 7, {.14, .24, .32});
-    paint::label(cr, "Settings", settings_button, 14, "Noto Sans, sans-serif", accent);
+    paint::label(cr, tr("tooltip.settings"), settings_button, 14, "Noto Sans, sans-serif", accent);
     fill(cr, {20, 77, 378, 1}, 0, {.21, .235, .27});
-    const char* message = state_ == State::Visible ? "Focus a text field in the PC app to start typing."
-                          : state_ == State::Ready ? "Press the keyboard button on SteamVR Desktop."
-                                                   : "Connecting to SteamVR…";
+    const char* message = state_ == State::Visible ? "pc.focus"
+                          : state_ == State::Ready ? "pc.open"
+                                                   : "pc.connect-vr";
     switch (input_) {
     case InputStatus::WaitingForVR:
-        message = "Start SteamVR to connect.";
+        message = "pc.start";
         break;
     case InputStatus::StartingVR:
-        message = "Waiting for SteamVR to finish starting…";
+        message = "pc.starting";
         break;
     case InputStatus::Permission:
-        message = "Allow keyboard access in the desktop dialog.";
+        message = "pc.allow";
         break;
     case InputStatus::Connecting:
-        message = "Connecting to the desktop keyboard…";
+        message = "pc.connect-keyboard";
         break;
     case InputStatus::Denied:
-        message = "Desktop permission was denied or is unavailable.";
+        message = "pc.denied";
         break;
     case InputStatus::Unsupported:
-        message = "The desktop did not provide keyboard and Unicode input.";
+        message = "pc.unsupported";
         break;
     case InputStatus::NoFocus:
-        message = "Cannot follow window focus. Use KDE Plasma on Wayland.";
+        message = "pc.no-focus";
         break;
     case InputStatus::Lost:
-        message = "Desktop keyboard access ended. Restart to reconnect.";
+        message = "pc.lost";
         break;
     default:
         break;
     }
-    paint::label(cr, message, {20, 84, 260, 48}, 14, "Noto Sans, sans-serif", ink, PANGO_ALIGN_LEFT,
+    paint::label(cr, tr(message), {20, 84, 260, 48}, 14, "Noto Sans, sans-serif", ink, PANGO_ALIGN_LEFT,
                  true);
     if (app_ && !save_error_.empty()) {
         fill(cr, {20, 142, 378, 1}, 0, {.21, .235, .27});

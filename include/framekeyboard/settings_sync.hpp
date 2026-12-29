@@ -1,4 +1,5 @@
 #pragma once
+#include "localization.hpp"
 #include "placement_store.hpp"
 #include "settings_ui.hpp"
 #include "shortcuts.hpp"
@@ -16,7 +17,7 @@ ShortcutModel merge_profiles(ShortcutModel incoming, const ShortcutModel& local)
 class SettingsSync {
   public:
     SettingsSync(std::filesystem::path worker, std::filesystem::path config,
-                 std::filesystem::path models, bool pc);
+                 std::filesystem::path models, bool pc, const Localization& locale);
     ~SettingsSync();
     SettingsSync(const SettingsSync&) = delete;
     SettingsSync& operator=(const SettingsSync&) = delete;
@@ -46,6 +47,7 @@ class SettingsSync {
     void send(const std::string& command);
     void apply(App& app, const std::string& id);
     std::filesystem::path worker_, config_, models_;
+    const Localization& locale_;
     bool pc_{}, enabled_{}, failed_{};
     int socket_{-1}, child_{-1};
     double next_{}, retry_{};

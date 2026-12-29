@@ -33,8 +33,8 @@ void keyboard_picture(cairo_t* cr, const PanelView::ThemesView::Card& card, Rect
 }
 } // namespace
 void SettingsWindow::themes(cairo_t* cr) {
-    label(cr, "Theme", {320, 20, 420, 50}, 24);
-    label(cr, "Select a preview, then Apply", {603, 25, 326, 42}, 14, dim, PANGO_ALIGN_RIGHT);
+    label(cr, app_.localization().text("setting.theme"), {320, 20, 420, 50}, 24);
+    label(cr, app_.localization().text("pc.preview"), {603, 25, 326, 42}, 14, dim, PANGO_ALIGN_RIGHT);
     const auto cards = app_.desktop_themes();
     constexpr double pitch = 197;
     if (center_theme_) {
@@ -173,7 +173,8 @@ void SettingsWindow::drag_feedback(cairo_t* cr) {
     } else if (to.remove) {
         fill(cr, remove_target, well, 9);
         outline(cr, remove_target, warning, 8, 2);
-        label(cr, "Drop to remove from the cycle", {273, 365, 278, 66}, 16, warning, PANGO_ALIGN_CENTER);
+        label(cr, app_.localization().text("pc.drop"), {273, 365, 278, 66}, 16, warning,
+              PANGO_ALIGN_CENTER);
     } else if (to.slot) {
         auto gap = *to.slot;
         if (d.from && gap > *d.from) {
@@ -215,7 +216,7 @@ void SettingsWindow::languages(cairo_t* cr) {
     if (hit({831, 96, 99, 26}, "reset-main", {ControlKind::ResetMainLanguage})) {
         fill(cr, {831, 96, 99, 26}, hover, 5);
     }
-    label(cr, "Reset", {833, 96, 92, 26}, 13, accent, PANGO_ALIGN_RIGHT);
+    label(cr, app_.localization().text("pc.reset"), {833, 96, 92, 26}, 13, accent, PANGO_ALIGN_RIGHT);
     auto row_text = [&](const PanelView::LanguagesView::Row& row, double x, double y, double w,
                         Color color) {
         if (row.swipe) {
@@ -239,7 +240,8 @@ void SettingsWindow::languages(cairo_t* cr) {
     fill(cr, search, well, 7);
     outline(cr, search, search_focus_ ? accent : line, 7);
     label(cr,
-          search_.empty() && !search_focus_ ? "Find a language…" : search_ + (search_focus_ ? "│" : ""),
+          search_.empty() && !search_focus_ ? app_.localization().text("pc.find")
+                                            : search_ + (search_focus_ ? "│" : ""),
           {269, 178, 254, 38}, 14, search_.empty() ? dim : ink);
     if (!search_.empty()) {
         button(cr, {528, 181, 34, 32}, "×", "clear-search");
@@ -252,7 +254,7 @@ void SettingsWindow::languages(cairo_t* cr) {
                fold(row.title + " " + row.note + " " + row.id).find(query) == std::string::npos;
     });
     label(cr, data.languages_caption, {257, 224, 165, 25}, 13, dim);
-    label(cr, "Drag or click + to add", {399, 224, 169, 25}, 12, dim, PANGO_ALIGN_RIGHT);
+    label(cr, app_.localization().text("pc.add"), {399, 224, 169, 25}, 12, dim, PANGO_ALIGN_RIGHT);
     fill(cr, remove_target, well, 8);
     begin_list(cr, available_, {256, 257, 312, 298}, double(data.languages.size()) * 52.);
     double y = 257 - available_.offset;
@@ -275,17 +277,20 @@ void SettingsWindow::languages(cairo_t* cr) {
         }
     }
     if (data.languages.empty()) {
-        label(cr, "No matching languages", {265, 263, 286, 80}, 14, dim, PANGO_ALIGN_CENTER);
+        label(cr, app_.localization().text("pc.nomatch"), {265, 263, 286, 80}, 14, dim,
+              PANGO_ALIGN_CENTER);
     }
     end_list(cr, available_);
-    label(cr, "Cycle order  ·  " + std::to_string(data.additional.size()), {601, 194, 201, 29}, 15);
+    label(cr, app_.localization().text("pc.order") + "  ·  " + std::to_string(data.additional.size()),
+          {601, 194, 201, 29}, 15);
     if (!data.additional.empty()) {
         if (hit({833, 192, 98, 33}, "clear-languages", {ControlKind::ClearLanguages})) {
             fill(cr, {833, 192, 98, 33}, hover, 6);
         }
-        label(cr, "Clear all", {837, 192, 89, 33}, 13, accent, PANGO_ALIGN_RIGHT);
+        label(cr, app_.localization().text("pc.clear-all"), {837, 192, 89, 33}, 13, accent,
+              PANGO_ALIGN_RIGHT);
     }
-    label(cr, "Drag to reorder or drop on the main language.", {601, 222, 330, 26}, 13, dim);
+    label(cr, app_.localization().text("pc.reorder"), {601, 222, 330, 26}, 13, dim);
     begin_list(cr, cycle_, cycle_target, double(data.additional.size()) * cycle_pitch);
     y = 254 - cycle_.offset;
     for (std::size_t i = 0; i < data.additional.size(); ++i) {
@@ -322,61 +327,58 @@ void SettingsWindow::languages(cairo_t* cr) {
     }
     if (data.additional.empty()) {
         fill(cr, {600, 254, 331, 112}, box, 9);
-        label(cr, "Drag a language here or click + to add it.", {620, 266, 291, 88}, 15, dim,
-              PANGO_ALIGN_CENTER);
+        label(cr, app_.localization().text("pc.add"), {620, 266, 291, 88}, 15, dim, PANGO_ALIGN_CENTER);
     }
     end_list(cr, cycle_);
 }
 
 void SettingsWindow::modes(cairo_t* cr) {
-    label(cr, "Application modes", {263, 21, 644, 50}, 24);
+    label(cr, app_.localization().text("pc.modes"), {263, 21, 644, 50}, 24);
     const auto& app = last_target_.app;
     const auto* overrides = modes_ ? modes_->saved : nullptr;
     const auto other = overrides ? overrides->size() - overrides->count(app) : 0;
     begin_list(cr, body_, {232, top, 724, bottom - top}, 386 + double(other) * 74.);
     const auto y = top + 12 - body_.offset;
-    label(cr, "Unicode input", {257, y, 415, 26}, 16);
-    label(cr, "Saved immediately on this PC", {625, y, 305, 26}, 13, accent, PANGO_ALIGN_RIGHT);
+    label(cr, app_.localization().text("pc.unicode"), {257, y, 415, 26}, 16);
+    label(cr, app_.localization().text("pc.immediate"), {625, y, 305, 26}, 13, accent,
+          PANGO_ALIGN_RIGHT);
     const bool enabled = modes_ ? modes_->ctrl_shift_u : default_ctrl_shift_u;
     Rect toggle{256, y + 36, 675, 72};
     const bool over_toggle = hit(toggle, "ctrl-shift-u", {}, modes_ && modes_->set_ctrl_shift_u);
     fill(cr, toggle, over_toggle ? hover : box, 9);
-    label(cr, "Use Ctrl+Shift+U for Unicode", {274, y + 44, 550, 26}, 16);
+    label(cr, app_.localization().text("pc.shortcut"), {274, y + 44, 550, 26}, 16);
     label(cr,
-          enabled ? "Automatic uses this shortcut for non-ASCII text and emoji."
-                  : "Automatic sends text and emoji directly.",
+          enabled ? app_.localization().text("pc.shortcut-on")
+                  : app_.localization().text("pc.shortcut-off"),
           {274, y + 71, 557, 24}, 13, dim);
     fill(cr, {861, y + 60, 46, 24}, enabled ? accent : line, 12);
     fill(cr, {enabled ? 886. : 864., y + 63, 18, 18}, enabled ? background : ink, 9);
-    label(cr,
-          "Direct sends text without shortcuts. Compatibility always uses Ctrl+Shift+U. "
-          "Choose Direct for games or apps that treat the shortcut as a command.",
-          {257, y + 116, 659, 56}, 14, dim);
+    label(cr, app_.localization().text("pc.mode-help"), {257, y + 116, 659, 56}, 14, dim);
     auto row = [&](double top_y, const std::string& target, UnicodeMode mode) {
         fill(cr, {256, top_y, 675, 64}, box, 9);
         label(cr, target, {270, top_y, 230, 64}, 15);
         fill(cr, {512, top_y + 11, 407, 42}, well, 8);
         for (int i = 0; i < 3; i++) {
             Rect r{515. + 134 * i, top_y + 14, 133, 36};
-            const char* names[]{"Automatic", "Direct", "Compatibility"};
+            static constexpr const char* names[]{"pc.auto", "pc.direct", "pc.compatible"};
             bool over =
                 hit(r, "mode/" + std::to_string(i) + "/" + target, {ControlKind::None, i, target});
             if (int(mode) == i || over) {
                 fill(cr, r, int(mode) == i ? selected : hover, 6);
             }
-            label(cr, names[i], r, 14, int(mode) == i ? accent : ink, PANGO_ALIGN_CENTER);
+            label(cr, app_.localization().text(names[i]), r, 14, int(mode) == i ? accent : ink,
+                  PANGO_ALIGN_CENTER);
         }
     };
-    label(cr, "Last focused application", {257, y + 184, 657, 26}, 14, dim);
+    label(cr, app_.localization().text("pc.last"), {257, y + 184, 657, 26}, 14, dim);
     if (!app.empty()) {
         row(y + 218, app, last_target_.mode);
     } else {
         fill(cr, {256, y + 218, 675, 64}, box, 9);
-        label(cr, "With PC typing ready, focus an application and return here to set its mode.",
-              {271, y + 223, 644, 54}, 14, dim);
+        label(cr, app_.localization().text("pc.focus-app"), {271, y + 223, 644, 54}, 14, dim);
     }
-    label(cr, "Other overrides", {257, y + 305, 350, 26}, 14, dim);
-    label(cr, "Select Automatic to remove an override.", {530, y + 305, 399, 26}, 13, dim,
+    label(cr, app_.localization().text("pc.overrides"), {257, y + 305, 350, 26}, 14, dim);
+    label(cr, app_.localization().text("pc.remove"), {530, y + 305, 399, 26}, 13, dim,
           PANGO_ALIGN_RIGHT);
     double pos = y + 341;
     if (overrides) {
@@ -391,11 +393,11 @@ void SettingsWindow::modes(cairo_t* cr) {
         }
     }
     if (!other) {
-        label(cr, "No other overrides saved.", {258, pos, 656, 35}, 14, dim);
+        label(cr, app_.localization().text("pc.empty"), {258, pos, 656, 35}, 14, dim);
     }
     end_list(cr, body_);
     if (save_error_) {
-        label(cr, "Could not save this mode.", {425, 590, 244, 42}, 13, warning);
+        label(cr, app_.localization().text("pc.error"), {425, 590, 244, 42}, 13, warning);
     }
 }
 void SettingsWindow::dialog(cairo_t* cr) {
@@ -463,7 +465,8 @@ void SettingsWindow::dialog(cairo_t* cr) {
         auto text = a.text;
         text.insert(std::min(text.size(), a.cursor), "│");
         label(cr, text, {211, 202, 463, 45}, 15);
-        button(cr, {699, 202, 64, 45}, "Clear", "clear", {ControlKind::AddressKey, 0, "clear"});
+        button(cr, {699, 202, 64, 45}, app_.localization().text("dictation.server.clear"), "clear",
+               {ControlKind::AddressKey, 0, "clear"});
         label(cr, a.message, {198, 255, 565, 59}, 14,
               a.tone == PanelView::AddressView::Tone::Quiet ? dim : warning);
         begin_list(cr, dialog_rows_, {195, 324, 574, 125}, 40. * double(view.controls.size()));
@@ -476,9 +479,10 @@ void SettingsWindow::dialog(cairo_t* cr) {
             }
         }
         end_list(cr, dialog_rows_);
-        button(cr, {475, 465, 135, 42}, "Cancel", "dismiss", {ControlKind::AddressKey, 0, "esc"});
-        button(cr, {622, 465, 141, 42}, "Use address", "use", {ControlKind::AddressKey, 0, "enter"},
-               true);
+        button(cr, {475, 465, 135, 42}, app_.localization().text("button.cancel"), "dismiss",
+               {ControlKind::AddressKey, 0, "esc"});
+        button(cr, {622, 465, 141, 42}, app_.localization().text("pc.address"), "use",
+               {ControlKind::AddressKey, 0, "enter"}, true);
     }
 }
 } // namespace framekeyboard::pc

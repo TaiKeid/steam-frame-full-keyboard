@@ -35,7 +35,7 @@ class StatusWindow {
     InputStatus input_;
     bool pressed_{};
     bool retry_pressed_{};
-    std::string save_error_;
+    std::string save_error_, language_;
     ModeControls modes_;
     App* app_{};
     std::unique_ptr<SettingsWindow> editor_;

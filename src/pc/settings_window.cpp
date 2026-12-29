@@ -8,8 +8,9 @@
 namespace framekeyboard::pc {
 using namespace ui;
 SettingsWindow::SettingsWindow(App& app, ModeControls* modes) : app_(app), modes_(modes) {
-    window_.reset(SDL_CreateWindow("Full Keyboard Settings", SDL_WINDOWPOS_CENTERED,
-                                   SDL_WINDOWPOS_CENTERED, width, height, SDL_WINDOW_ALLOW_HIGHDPI));
+    window_.reset(SDL_CreateWindow(
+        ("Full Keyboard · " + app_.localization().text("tooltip.settings")).c_str(),
+        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height, SDL_WINDOW_ALLOW_HIGHDPI));
     if (!window_) {
         throw std::runtime_error("Cannot open Settings");
     }
@@ -623,8 +624,8 @@ void SettingsWindow::fields(cairo_t* cr, const SettingsCard& card) {
         if (!pairing_.empty() && f.id == pairing_) {
             const bool reopen = pairing_ == "sync-reopen";
             fill(cr, r, box, 10);
-            label(cr, reopen ? "Show a new code on Frame" : "Pairing code", {x + 18, r.y, 255, r.height},
-                  16);
+            label(cr, app_.localization().text(reopen ? "sync.new-code" : "sync.pair-code"),
+                  {x + 18, r.y, 255, r.height}, 16);
             if (!reopen) {
                 for (std::size_t i = 0; i < 6; ++i) {
                     Rect cell{526. + static_cast<double>(i) * 38 + (i >= 3 ? 10 : 0), r.y + 8, 32, 43};
@@ -636,7 +637,8 @@ void SettingsWindow::fields(cairo_t* cr, const SettingsCard& card) {
                     }
                 }
             }
-            button(cr, {784, r.y + 9, 128, 41}, "Pair", "pair", {}, true, reopen || digits_.size() == 6);
+            button(cr, {784, r.y + 9, 128, 41}, app_.localization().text("sync.pair"), "pair", {}, true,
+                   reopen || digits_.size() == 6);
             continue;
         }
         bool note = f.style == ControlStyle::Note;
@@ -724,9 +726,9 @@ void SettingsWindow::navigation(cairo_t* cr) {
         tab(c.id, c.title);
     }
     fill(cr, {24, pos + 10, 181, 1}, line);
-    label(cr, "THIS PC", {30, pos + 20, 169, 25}, 12, dim);
+    label(cr, app_.localization().text("setting.dictation.pc"), {30, pos + 20, 169, 25}, 12, dim);
     pos += 52;
-    tab("applications", "Application modes");
+    tab("applications", app_.localization().text("pc.modes"));
     fill(cr, {231, top - 4, 729, 1}, line);
     fill(cr, {231, bottom + 3, 729, 1}, line);
     const bool picker = page_ == Page::Languages || page_ == Page::Themes;
@@ -747,10 +749,11 @@ void SettingsWindow::navigation(cairo_t* cr) {
             fields(cr, *card);
         }
     }
-    button(cr, {257, 591, 155, 40}, "Reload configs", "reload", {ControlKind::Reload});
-    button(cr, {683, 591, 118, 40}, "Cancel", "close");
-    button(cr, {813, 591, 118, 40}, "Apply", "apply", {ControlKind::Apply}, true,
-           app_.desktop_apply_enabled());
+    button(cr, {257, 591, 155, 40}, app_.localization().text("pc.reload"), "reload",
+           {ControlKind::Reload});
+    button(cr, {683, 591, 118, 40}, app_.localization().text("button.cancel"), "close");
+    button(cr, {813, 591, 118, 40}, app_.localization().text("pc.apply"), "apply", {ControlKind::Apply},
+           true, app_.desktop_apply_enabled());
 }
 void SettingsWindow::draw_content(cairo_t* cr) {
     hits_.clear();

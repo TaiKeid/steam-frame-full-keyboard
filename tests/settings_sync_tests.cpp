@@ -88,7 +88,7 @@ void session(const fs::path& worker, bool from_frame) {
           "seed profiles");
     NullSink sink;
     App a(pc, sink), b(frame, sink);
-    SettingsSync server(worker, frame.config_dir, frame.models_dir, false);
+    SettingsSync server(worker, frame.config_dir, frame.models_dir, false, b.localization());
     std::unique_ptr<SettingsSync> client;
     auto wait = [&](auto match, const char* why) {
         const auto end = monotonic_seconds() + 12;
@@ -107,7 +107,8 @@ void session(const fs::path& worker, bool from_frame) {
     };
     wait([&] { return fs::exists(root / "port"); }, "test worker not started");
     auto connect = [&] {
-        client = std::make_unique<SettingsSync>(worker, pc.config_dir, pc.models_dir, true);
+        client =
+            std::make_unique<SettingsSync>(worker, pc.config_dir, pc.models_dir, true, a.localization());
     };
     connect();
     const std::string headset(64, 'a');
@@ -131,6 +132,19 @@ void session(const fs::path& worker, bool from_frame) {
               "PC VR must only direct the user to the desktop app");
     };
     check_pc_vr();
+    Localization translated;
+    translated.load({}, {});
+    translated.choose({}, "ru");
+    {
+        auto profile = root / "translated";
+        fs::create_directories(profile);
+        check(write_private_file(profile / "sync-disabled", "off"), "disable fixture");
+        SettingsSync localized(worker, profile, profile / "models", true, translated);
+        check(localized.card().title == "Синхронизация устройств" &&
+                  localized.notice() == translated.text("sync.off") &&
+                  localized.card(true).fields.front().label == translated.text("sync.pc-note"),
+              "desktop, SteamVR and status copy must use the selected language");
+    }
     client->command("start");
     auto prompt = [&] { return fs::exists(root / "window") && !action(*client, "code").empty(); };
     wait(prompt, "missing code window");
@@ -192,7 +206,7 @@ void session(const fs::path& worker, bool from_frame) {
         wait(
             [&] {
                 return server.streaming() && client->streaming() &&
-                       client->notice().starts_with("Keyboard connected");
+                       client->notice().starts_with("Connected");
             },
             "pending first copy blocked the panel");
         check_pc_vr();

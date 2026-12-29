@@ -3042,8 +3042,8 @@ void App::start_device_sync() {
     auto worker = fs::canonical("/proc/self/exe", ec).parent_path().parent_path() /
                   "share/framekeyboard/sync/keyboard_sync.py";
     if (!ec && fs::is_regular_file(worker, ec)) {
-        device_sync_ =
-            std::make_unique<SettingsSync>(worker, options_.config_dir, models_dir_, pc_desktop());
+        device_sync_ = std::make_unique<SettingsSync>(worker, options_.config_dir, models_dir_,
+                                                      pc_desktop(), localization_);
         update_settings_ui();
     }
 }

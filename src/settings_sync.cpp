@@ -103,8 +103,10 @@ ShortcutModel merge_profiles(ShortcutModel incoming, const ShortcutModel& local)
     return incoming;
 }
 
-SettingsSync::SettingsSync(fs::path worker, fs::path config, fs::path models, bool pc)
-    : worker_(std::move(worker)), config_(std::move(config)), models_(std::move(models)), pc_(pc) {
+SettingsSync::SettingsSync(fs::path worker, fs::path config, fs::path models, bool pc,
+                           const Localization& locale)
+    : worker_(std::move(worker)), config_(std::move(config)), models_(std::move(models)),
+      locale_(locale), pc_(pc) {
     enabled_ = changed(config_ / disabled_file) == 0;
     start();
 }
@@ -212,68 +214,33 @@ void SettingsSync::publish_panel(const PanelSnapshot& panel) {
 }
 std::string SettingsSync::notice() const {
     if (!enabled_) {
-        return "Sync off";
+        return locale_.text("sync.off");
     }
-    if (state_ == "code") {
-        return "Enter the six digits shown in Gamescope on your Frame";
-    }
-    if (state_ == "wrong") {
-        return "Code didn’t match. Check the digits and try again.";
-    }
-    if (state_ == "reopen") {
-        return "Code window closed. Press Pair to show a new code on Frame.";
-    }
-    if (state_ == "prompt") {
-        return "Enter the Gamescope code on the PC";
-    }
-    if (state_ == "discover") {
-        return "Looking for a new Steam Frame";
-    }
-    if (state_ == "choose") {
-        return "Select a Steam Frame to pair";
-    }
-    if (state_ == "missing") {
-        return "No new Frame found. Check Device sync on Frame.";
-    }
-    if (state_ == "failed") {
-        return "Couldn’t pair. Check Frame and try again.";
-    }
-    if (state_ == "idle") {
-        return peers_.empty() ? "Start pairing to connect a Steam Frame"
-                              : "Waiting for a paired SteamVR connection";
+    if (state_ == "idle" || state_ == "ready") {
+        if (peers_.empty()) {
+            return locale_.text(pc_ ? "sync.start" : "sync.pc-start");
+        }
+        return locale_.text("sync.waiting");
     }
     if (state_.starts_with("direction ")) {
-        return streaming_ ? "Keyboard connected. Choose which settings to copy first."
-                          : "Choose which settings to copy first";
-    }
-    if (state_ == "copying") {
-        return "Keyboard connected. Starting settings sync…";
-    }
-    if (state_ == "cooldown") {
-        return "Too many attempts. Wait 30 seconds before trying again.";
+        const auto prompt = locale_.text("sync.direction");
+        return streaming_ ? locale_.text("sync.connected") + " · " + prompt : prompt;
     }
     if (state_.starts_with("linked ")) {
-        return "Connected";
+        return locale_.text("sync.connected");
     }
-    if (state_ == "looking") {
-        return "Looking for Steam Frame";
+    static constexpr std::pair<std::string_view, std::string_view> messages[] = {
+        {"code", "sync.code"},        {"wrong", "sync.wrong"},       {"reopen", "sync.reopen"},
+        {"prompt", "sync.prompt"},    {"discover", "sync.discover"}, {"choose", "sync.choose"},
+        {"missing", "sync.missing"},  {"failed", "sync.failed"},     {"cooldown", "sync.cooldown"},
+        {"looking", "sync.discover"}, {"finish", "sync.finish"},     {"peer_busy", "sync.busy"},
+        {"saving", "sync.saving"},    {"copying", "sync.saving"},    {"invalid", "sync.invalid"}};
+    for (const auto& [state, key] : messages) {
+        if (state_ == state) {
+            return locale_.text(key);
+        }
     }
-    if (state_ == "ready") {
-        return peers_.empty() ? "Start pairing on the PC" : "Waiting for a paired SteamVR connection";
-    }
-    if (state_ == "finish") {
-        return "Finish editing and close Settings to sync";
-    }
-    if (state_ == "peer_busy") {
-        return "Waiting for edits on the other device";
-    }
-    if (state_ == "saving") {
-        return "Saving settings";
-    }
-    if (state_ == "invalid") {
-        return "Settings could not be imported";
-    }
-    return "Sync unavailable";
+    return locale_.text("sync.unavailable");
 }
 std::string SettingsSync::pairing_field() const {
     return enabled_ && pc_ && (state_ == "code" || state_ == "wrong" || state_ == "reopen")
@@ -281,11 +248,9 @@ std::string SettingsSync::pairing_field() const {
                : "";
 }
 SettingsCard SettingsSync::card(bool in_vr) const {
-    SettingsCard result{"sync", "Device sync", {}};
+    SettingsCard result{"sync", locale_.text("sync.title"), {}};
     if (pc_ && in_vr) {
-        SettingField note{"sync-pc-note",
-                          "Configure pairing in the Full Keyboard PC app under Settings → Device sync.",
-                          "", ControlStyle::Note};
+        SettingField note{"sync-pc-note", locale_.text("sync.pc-note"), "", ControlStyle::Note};
         note.plain = true;
         note.enabled = false;
         result.fields.push_back(std::move(note));
@@ -296,42 +261,38 @@ SettingsCard SettingsSync::card(bool in_vr) const {
         f.action = {ControlKind::DeviceSync, 0, std::move(id)};
         result.fields.push_back(std::move(f));
     };
-    add("toggle", "Sync with " + std::string(pc_ ? "Steam Frame" : "PC"), "");
+    add("toggle", locale_.text("sync.with", {{"device", pc_ ? "Steam Frame" : "PC"}}), "");
     auto& toggle = result.fields.back();
     toggle.style = ControlStyle::Checkbox;
     toggle.checked = enabled_;
     toggle.note = notice();
     if (enabled_) {
         if (pc_ && state_.starts_with("direction ")) {
-            add("frame", "Use Frame settings", "Frame → PC");
-            add("pc", "Use PC settings", "PC → Frame");
+            add("frame", locale_.text("sync.use", {{"device", "Steam Frame"}}), "Steam Frame → PC");
+            add("pc", locale_.text("sync.use", {{"device", "PC"}}), "PC → Steam Frame");
         } else if (!pairing_field().empty()) {
-            add(state_, "", "Pair");
+            add(state_, "", locale_.text("sync.pair"));
             result.fields.back().enabled = false;
-            add("cancel", "", "Cancel pairing");
+            add("cancel", "", locale_.text("button.cancel"));
         } else if (pc_ && (state_ == "discover" || state_ == "choose")) {
             if (state_ == "choose") {
                 for (auto& [id, name] : candidates_) {
-                    add("select " + id, name, "Select");
+                    add("select " + id, name, locale_.text("sync.select"));
                 }
             }
-            add("cancel", "", "Cancel pairing");
+            add("cancel", "", locale_.text("button.cancel"));
         } else {
             if (pc_) {
-                add("start", "", "Start pairing");
+                add("start", "", locale_.text("sync.start"));
             }
-            SettingField note{
-                "sync-note",
-                "Only the active SteamVR link syncs. Latest saved settings and shortcut profiles win. "
-                "Missing speech models download locally. Commands and scripts stay on this device.",
-                "", ControlStyle::Note};
+            SettingField note{"sync-note", locale_.text("sync.note"), "", ControlStyle::Note};
             note.plain = true;
             result.fields.push_back(note);
         }
     }
     for (auto& [id, name] : peers_) {
         const bool active = state_ == "linked " + id || (streaming_ && state_ == "direction " + id);
-        add("forget " + id, active ? "✓ " + name : name, "Unpair");
+        add("forget " + id, active ? "✓ " + name : name, locale_.text("sync.unpair"));
     }
     return result;
 }
