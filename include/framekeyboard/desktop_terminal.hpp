@@ -48,6 +48,9 @@ class DesktopTerminal {
     // The app ID KWin reported last, as it sent it; empty before a report,
     // after detaching, and while no window is active in the Desktop.
     const std::string& app() const { return app_; }
+    // Only a focused Gamescope window supplies a PID. The PC input path
+    // matches this to the local compositor before committing text.
+    std::uint32_t gamescope_pid() const { return gamescope_pid_; }
     // How many activations KWin reported since this object began, across
     // attachments: each window that became active, a dialog of the same app
     // included (R320).
@@ -74,5 +77,6 @@ class DesktopTerminal {
     std::string app_; // KWin's last report: an app ID, never logged
     bool kwin_lost_{}, more_{}, reported_{};
     std::uint64_t activations_{};
+    std::uint32_t gamescope_pid_{};
 };
 } // namespace framekeyboard

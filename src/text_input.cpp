@@ -123,7 +123,7 @@ struct GamescopeText::State {
         return wl_display_dispatch_pending(display) >= 0 && !wl_display_get_error(display);
     }
 };
-GamescopeText::GamescopeText(const std::string& socket, Clock clock)
+GamescopeText::GamescopeText(const std::string& socket, Clock clock, std::uint32_t expected_pid)
     : state_(std::make_unique<State>()) {
     auto& s = *state_;
     s.clock = clock ? std::move(clock) : Clock([] {
@@ -133,6 +133,16 @@ GamescopeText::GamescopeText(const std::string& socket, Clock clock)
     const int fd = connect_local_socket(socket);
     if (fd < 0) {
         throw std::runtime_error("Unicode text connection unavailable");
+    }
+    if (expected_pid) {
+        ucred peer{};
+        socklen_t size = sizeof(peer);
+        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) != 0 || size != sizeof(peer) ||
+            peer.uid != getuid() || peer.pid <= 0 ||
+            static_cast<std::uint32_t>(peer.pid) != expected_pid) {
+            close(fd);
+            throw std::runtime_error("Different Gamescope compositor");
+        }
     }
     s.display = wl_display_connect_to_fd(fd);
     if (!s.display) {

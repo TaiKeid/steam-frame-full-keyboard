@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -8,7 +9,9 @@ namespace framekeyboard {
 class GamescopeText {
   public:
     using Clock = std::function<double()>;
-    explicit GamescopeText(const std::string& socket, Clock clock = {});
+    // A nested PC compositor must own this exact socket. A zero PID
+    // keeps the Steam Frame session's existing explicit socket route.
+    explicit GamescopeText(const std::string& socket, Clock clock = {}, std::uint32_t expected_pid = 0);
     ~GamescopeText();
     bool ready();
     bool failed() const;

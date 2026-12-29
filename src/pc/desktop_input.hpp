@@ -23,6 +23,7 @@ class DesktopInput final : public KeySink {
         bool active{};
         EditKeys edit{EditKeys::Standard};
         std::string app{};
+        std::uint32_t gamescope_pid{};
     };
     using FocusReader = std::function<Focus()>;
     explicit DesktopInput(std::filesystem::path directory = {});
@@ -55,16 +56,21 @@ class DesktopInput final : public KeySink {
     void set_private_text(bool value) override { private_text_ = value; }
     void set_text_guard(std::function<bool()> guard) override { text_guard_ = std::move(guard); }
     bool text_pending() const override { return entry_.has_value(); }
-    void cancel_text() override { entry_.reset(); }
+    void cancel_text() override {
+        if (gamescope_) {
+            gamescope_->cancel();
+        }
+        entry_.reset();
+    }
     void finish_delivery() override {
         if (entry_) {
             entry_->stopped = true;
         }
     }
-    bool character_in_flight() const override { return false; }
-    // Every poll submits a complete scalar or stops before any of its keys.
-    bool text_failed_unsent() const override { return text_pending(); }
-    bool per_character_delivery() const override { return text_pending(); }
+    bool character_in_flight() const override { return gamescope_ && gamescope_->in_flight(); }
+    bool text_failed_unsent() const override { return text_pending() && !character_in_flight(); }
+    bool per_character_delivery() const override { return entry_ && !entry_->gamescope; }
+    bool output_blocked() const override { return gamescope_ && gamescope_->busy(); }
     std::size_t delivered_characters() const override { return delivered_; }
     void send(int code, int value) override { deliver_key(code, value); }
     Delivery deliver_key(int code, int value) override;
@@ -89,6 +95,8 @@ class DesktopInput final : public KeySink {
     Delivery unicode_modifiers();
     bool enter_unicode(char32_t scalar);
     bool commit(const std::string& text, bool dictation);
+    bool gamescope_commit();
+    std::unique_ptr<GamescopeText> gamescope_;
     std::chrono::steady_clock::duration dictation_gap_{};
     std::chrono::steady_clock::time_point next_character_{};
     void send_utf8(const char* bytes, std::size_t length);
@@ -127,6 +135,7 @@ class DesktopInput final : public KeySink {
         std::uint64_t modifier_sync{};
         std::chrono::steady_clock::time_point sync_deadline{};
         bool synced{};
+        bool gamescope{};
     };
     std::optional<Entry> entry_;
     std::size_t delivered_{};

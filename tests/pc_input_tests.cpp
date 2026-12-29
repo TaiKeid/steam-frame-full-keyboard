@@ -2,9 +2,13 @@
 #include "framekeyboard/native_replacement.hpp"
 #include "framekeyboard/settings_sync.hpp"
 #include "pc/desktop_input.hpp"
+#ifdef FRAMEKEYBOARD_TEST_WAYLAND_SERVER
+#include "gamescope_text_server.hpp"
+#endif
 #include <chrono>
 #include <cstring>
 #include <fstream>
+#include <glib.h>
 #include <iostream>
 #include <libeis.h>
 #include <linux/input-event-codes.h>
@@ -150,6 +154,66 @@ struct Receiver {
         eis_unref(server);
     }
 };
+
+#ifdef FRAMEKEYBOARD_TEST_WAYLAND_SERVER
+void nested_gamescope() {
+    struct Temp {
+        std::string path = "/tmp/fullkeyboard-game-XXXXXX";
+        const char* old = std::getenv("XDG_RUNTIME_DIR");
+        std::string previous = old ? old : "";
+        Temp() {
+            check(mkdtemp(path.data()) && !setenv("XDG_RUNTIME_DIR", path.c_str(), 1),
+                  "temporary runtime");
+        }
+        ~Temp() {
+            if (previous.empty()) {
+                unsetenv("XDG_RUNTIME_DIR");
+            } else {
+                setenv("XDG_RUNTIME_DIR", previous.c_str(), 1);
+            }
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    } tmp;
+    TextServer game(fs::path(tmp.path) / "gamescope-3");
+    Receiver r;
+    r.focus.app = "gamescope";
+    r.focus.gamescope_pid = static_cast<std::uint32_t>(getpid()) + 1;
+    Input input(r.connect(), [&] { return r.focus; });
+    r.ready(input);
+    check(!input.commit_text("я") && !input.text_pending(), "bound a different Gamescope instance");
+    game.pump();
+    check(!game.connections && r.keys.empty(), "mismatched process received input");
+    ++r.focus.serial;
+    r.focus.gamescope_pid = static_cast<std::uint32_t>(getpid());
+    r.ready(input);
+    const std::string phrase = std::string(31, 'A') + "😄こんにちはя";
+    r.until([&] {
+        game.pump();
+        return input.commit_text(phrase);
+    });
+    check(game.commits.size() == 2 && game.commits[0] + game.commits[1] == phrase &&
+              g_utf8_strlen(game.commits[0].data(), -1) == 32 && input.delivered_characters() == 38 &&
+              r.commits.empty() && r.keys.empty(),
+          "direct game input, chunk boundary or duplicate");
+    check(!input.commit_text(phrase) && input.character_in_flight(), "asynchronous game commit");
+    ++r.focus.serial;
+    r.focus.app = "org.example.Receiver";
+    r.focus.gamescope_pid = 0;
+    check(input.pump() && input.take_input_reset(), "game focus loss");
+    input.cancel_text();
+    game.pump();
+    check(game.commits.size() <= 3 && !input.text_pending(), "continued a game commit after focus loss");
+    check(input.set_mode("gamescope", pc::UnicodeMode::Direct), "game mode override");
+    r.focus.app = "gamescope";
+    r.focus.gamescope_pid = static_cast<std::uint32_t>(getpid());
+    ++r.focus.serial;
+    r.ready(input);
+    check(input.commit_text("й"), "explicit Direct mode ignored");
+    r.until([&] { return r.commits.size() == 1; });
+    check(r.commits.front() == "й", "wrong explicit direct route");
+}
+#endif
 
 void companion_loopback(const fs::path& worker) {
     struct Temp {
@@ -929,6 +993,9 @@ int main(int argc, char** argv) {
             return 0;
         }
         transport();
+#ifdef FRAMEKEYBOARD_TEST_WAYLAND_SERVER
+        nested_gamescope();
+#endif
         companion_input();
         overlapping_devices();
         unicode_entry();

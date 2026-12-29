@@ -60,13 +60,13 @@ With **Grab to move** enabled, point at the panel before squeezing the grip. The
 
 ## PC input and privacy
 
-PC input needs the RemoteDesktop portal, a KWin session with libei keyboard and UTF-8 text support, and permission to follow window activations. The keyboard requests keyboard access alone. A temporary KWin script reports activation changes and application IDs for cancellation and terminal shortcuts. It does not read titles or field values. Declining or losing access leaves Steam's keyboard available. Close the window and relaunch to request access again.
+PC input needs the RemoteDesktop portal, a KWin session with libei keyboard and UTF-8 text support, and permission to follow window activations. The keyboard requests keyboard access alone. A temporary KWin script reports activation changes and application IDs for cancellation and terminal shortcuts. For a focused Gamescope window it also reports the process ID so the keyboard can verify the compositor. It does not read titles or field values. Declining or losing access leaves Steam's keyboard available. Close the window and relaunch to request access again.
 
 The keyboard sends shortcuts and controls as physical presses and releases. A matching plain or shifted ASCII key can also stay physically held. On Linux, non-ASCII text and emoji use Ctrl+Shift+U by default. ASCII text stays direct. Applications that only handle physical keys can ignore those text events. For held letter controls, turn off **Swipe typing** and **Pull for Shift**, which can defer typing until release.
 
 Open **Settings → Application modes** and toggle **Use Ctrl+Shift+U for Unicode** to change the default for all applications. To set an exception, choose a mode for the last focused application and return focus to it. You can also edit saved overrides here before starting SteamVR. Changes take effect immediately and stay on this PC in `input-modes.json`, outside the shared settings draft and device sync.
 
-- **Automatic** is the default and removes a saved override. It follows the switch above. Turn it off to send UTF-8 directly.
+- **Automatic** is the default and removes a saved override. For games running in a nested Gamescope window it sends non-ASCII text through Gamescope’s input method. Full Keyboard checks that the focused process owns the socket and stops if the compositor cannot accept input. For other apps Automatic follows the switch above.
 - **Direct** always sends UTF-8. Use this for native Qt fields on Wayland.
 - **Compatibility** enters non-ASCII characters with Ctrl+Shift+U. It needs an active layout with U, hexadecimal digits and Space available. Unsupported apps can run shortcuts or insert literal codes. Neither method worked in the tested Qt field on XWayland.
 

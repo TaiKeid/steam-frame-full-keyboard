@@ -152,7 +152,7 @@ void DesktopInput::portal_events() {
         read_focus_ = [this] {
             terminal_->process();
             return Focus{terminal_->activations(), terminal_->reported() && !terminal_->app().empty(),
-                         terminal_->edit_keys(), terminal_->app()};
+                         terminal_->edit_keys(), terminal_->app(), terminal_->gamescope_pid()};
         };
         connect(oeffis_get_eis_fd(portal_.get()));
     }
@@ -183,6 +183,7 @@ void DesktopInput::disconnect() {
     target_ = {};
 }
 void DesktopInput::end(Status reason) {
+    gamescope_.reset();
     reset_ |= ready() || !held_.empty();
     status_ = reason;
     release_all();
@@ -383,12 +384,16 @@ bool DesktopInput::pump() {
         end(Status::NoFocus);
         return false;
     }
-    if (focus_.serial &&
-        (next.serial != focus_.serial || next.active != focus_.active || next.app != focus_.app)) {
+    if (focus_.serial && (next.serial != focus_.serial || next.active != focus_.active ||
+                          next.app != focus_.app || next.gamescope_pid != focus_.gamescope_pid)) {
+        gamescope_.reset();
         release_all();
         reset_ = true;
     }
     focus_ = std::move(next);
+    if (gamescope_) {
+        gamescope_->ready();
+    }
     if (terminal_ || !focus_.app.empty()) {
         if (focus_.active) {
             target_ = (mode_source_ ? *mode_source_ : modes_).target(focus_.app);
@@ -440,6 +445,9 @@ Delivery DesktopInput::deliver_key(int code, int value) {
     }
     if (!pump() || reset_ || !focus_.active || entry_) {
         return Delivery::Failure;
+    }
+    if (gamescope_ && gamescope_->busy()) {
+        return Delivery::Waiting;
     }
     // EIS supplies physical transitions. KWin and the receiving application
     // own repeat. A synthetic repeat must never become a second key-down.
@@ -580,9 +588,70 @@ void DesktopInput::set_character_gap(double seconds) {
     dictation_gap_ = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(seconds));
 }
 
+bool DesktopInput::gamescope_commit() {
+    // The desktop sees a single Gamescope window. Match its PID, never
+    // just the first numbered display. Discovery runs once on first use.
+    if (!gamescope_) {
+        const char* runtime = std::getenv("XDG_RUNTIME_DIR");
+        if (runtime && *runtime) {
+            std::error_code error;
+            for (std::filesystem::directory_iterator it(runtime, error), end; !error && it != end;
+                 it.increment(error)) {
+                const auto name = it->path().filename().string();
+                if (!name.starts_with("gamescope-") || name.size() == 10 ||
+                    name.find_first_not_of("0123456789", 10) != std::string::npos) {
+                    continue;
+                }
+                try {
+                    gamescope_ = std::make_unique<GamescopeText>(it->path(), GamescopeText::Clock{},
+                                                                 focus_.gamescope_pid);
+                    break;
+                } catch (const std::runtime_error&) {
+                    // A display owned by a different game is never bound.
+                }
+            }
+        }
+    }
+    if (!gamescope_ || gamescope_->failed()) {
+        gamescope_.reset();
+        entry_.reset();
+        return false;
+    }
+    if (!gamescope_->ready() || (!gamescope_->pending() && gamescope_->busy())) {
+        return false;
+    }
+    auto& entry = *entry_;
+    if (Clock::now() < next_character_) {
+        return false;
+    }
+    // Gamescope can represent at most 32 scalars per temporary keymap.
+    const char* start = entry.text.data() + entry.offset;
+    const char* end = start;
+    const int limit = entry.gap > Clock::duration::zero() ? 1 : 32;
+    int count = 0;
+    while (count < limit && *end) {
+        end = g_utf8_next_char(end);
+        ++count;
+    }
+    if (!gamescope_->commit(std::string(start, end))) {
+        if (!gamescope_->pending()) {
+            entry_.reset();
+        }
+        return false;
+    }
+    delivered_ += static_cast<std::size_t>(count);
+    entry.offset += static_cast<std::size_t>(end - start);
+    next_character_ = Clock::now() + entry.gap;
+    if (entry.offset < entry.text.size()) {
+        return false;
+    }
+    entry_.reset();
+    return true;
+}
+
 bool DesktopInput::commit(const std::string& text, bool dictation) {
     if (entry_ && entry_->stopped) {
-        entry_.reset();
+        cancel_text();
         return true; // Collect a retired request without sending its suffix.
     }
     if (!entry_) {
@@ -591,7 +660,7 @@ bool DesktopInput::commit(const std::string& text, bool dictation) {
     if (text.empty() || text.size() > 254 ||
         !g_utf8_validate(text.data(), static_cast<gssize>(text.size()), nullptr) || !pump() || reset_ ||
         !focus_.active || !held_.empty() || (text_guard_ && !text_guard_())) {
-        entry_.reset();
+        cancel_text();
         return false;
     }
     // Normal commits stay whole. The compatibility route is explicit:
@@ -599,17 +668,30 @@ bool DesktopInput::commit(const std::string& text, bool dictation) {
     const auto ascii = [](unsigned char c) { return c < 128; };
     if (!entry_) {
         const auto gap = dictation ? dictation_gap_ : Clock::duration::zero();
-        if (private_text_ || (gap == Clock::duration::zero() &&
-                              (!unicode_entry_ || std::all_of(text.begin(), text.end(), ascii)))) {
+        if (target_.mode == UnicodeMode::Automatic &&
+            g_ascii_strcasecmp(focus_.app.c_str(), "gamescope") == 0 &&
+            !std::all_of(text.begin(), text.end(), ascii)) {
+            if (!focus_.gamescope_pid) {
+                return false;
+            }
+            entry_ = Entry{text, focus_.serial, unicode_entry_, gap};
+            entry_->gamescope = true;
+        } else if (private_text_ ||
+                   (gap == Clock::duration::zero() &&
+                    (!unicode_entry_ || std::all_of(text.begin(), text.end(), ascii)))) {
             send_utf8(text.data(), text.size());
             return true;
+        } else {
+            entry_ = Entry{text, focus_.serial, unicode_entry_, gap};
         }
-        entry_ = Entry{text, focus_.serial, unicode_entry_, gap};
     }
-    if (entry_->text != text || entry_->focus != focus_.serial || private_text_ ||
-        entry_->compatibility != unicode_entry_) {
-        entry_.reset();
+    if (entry_->text != text || entry_->focus != focus_.serial ||
+        (private_text_ && !entry_->gamescope) || entry_->compatibility != unicode_entry_) {
+        cancel_text();
         return false;
+    }
+    if (entry_->gamescope) {
+        return gamescope_commit();
     }
     // Only progress on the output queue's poll. Recheck focus before the
     // next scalar and keep an exact prefix for cancellation and retry.

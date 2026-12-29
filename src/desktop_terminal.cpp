@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <climits>
 #include <cstdio>
@@ -126,15 +127,16 @@ constexpr std::string_view object = "/org/framekeyboard/DesktopFocus";
 constexpr const char* kwin_owner_rule =
     "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/DBus',"
     "interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.kde.KWin'";
-// KWin 6: the app ID, never the caption, of each window that becomes active,
-// and of the one active when the script starts.
+// KWin 6: active application ID and, for nested Gamescope only, the
+// compositor PID for matching its socket. Never the caption or field.
 constexpr std::string_view script =
     R"(// Full Keyboard: tells it which app is active in this Desktop, by app ID only,
 // so its Cut, Copy and Paste keys match a terminal's. Loaded for this session.
 function report(window) {
+    const app = window && window.resourceClass ? String(window.resourceClass) : "";
+    const gamescope = app.toLowerCase() === "gamescope" && window.pid ? String(window.pid) : "";
     callDBus("org.framekeyboard.DesktopFocus", "/org/framekeyboard/DesktopFocus",
-             "org.framekeyboard.DesktopFocus", "Active",
-             window && window.resourceClass ? String(window.resourceClass) : "");
+             "org.framekeyboard.DesktopFocus", "Active", app, gamescope);
 }
 // KWin 6 names, else KWin 5's; anything else fails to load and leaves the
 // keyboard's standard keys.
@@ -286,8 +288,19 @@ bool DesktopTerminal::attach(const std::string& address) {
         const char* sender = api.get_sender(message);
         const char* path = api.get_path(message);
         const char* app = nullptr;
+        const char* pid = "";
         if (sender && self->kwin_ == sender && path && object == path &&
-            api.has_signature(message, "s") > 0 && api.read(message, "s", &app) > 0) {
+            ((api.has_signature(message, "ss") > 0 && api.read(message, "ss", &app, &pid) > 0) ||
+             (api.has_signature(message, "s") > 0 && api.read(message, "s", &app) > 0))) {
+            self->gamescope_pid_ = 0;
+            if (pid && *pid) {
+                const auto end = pid + std::string_view(pid).size();
+                std::uint32_t owner{};
+                const auto parsed = std::from_chars(pid, end, owner);
+                if (parsed.ec == std::errc{} && parsed.ptr == end) {
+                    self->gamescope_pid_ = owner;
+                }
+            }
             self->keys_ = app_edit_keys(app ? app : "");
             self->app_ = app ? app : "";
             self->reported_ = true;
@@ -341,6 +354,7 @@ void DesktopTerminal::detach() {
     keys_ = EditKeys::Standard;
     reported_ = false;
     app_.clear();
+    gamescope_pid_ = 0;
 }
 int DesktopTerminal::fd() const {
     return bus_ ? sd().get_fd(bus_->bus) : -1;
@@ -410,5 +424,6 @@ void DesktopTerminal::lose_kwin() {
     keys_ = EditKeys::Standard;
     reported_ = false;
     app_.clear();
+    gamescope_pid_ = 0;
 }
 } // namespace framekeyboard

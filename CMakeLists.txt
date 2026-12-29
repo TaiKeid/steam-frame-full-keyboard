@@ -861,6 +861,12 @@ if(BUILD_TESTING)
                 add_custom_command(OUTPUT "${IME_SERVER_HEADER}"
                     COMMAND "${WAYLAND_SCANNER}" server-header "${IME_XML}" "${IME_SERVER_HEADER}"
                     DEPENDS "${IME_XML}" VERBATIM)
+                if(TARGET pc-input-tests)
+                    target_sources(pc-input-tests PRIVATE "${IME_SERVER_HEADER}")
+                    target_include_directories(pc-input-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+                    target_link_libraries(pc-input-tests PRIVATE PkgConfig::WAYLAND_SERVER)
+                    target_compile_definitions(pc-input-tests PRIVATE FRAMEKEYBOARD_TEST_WAYLAND_SERVER=1)
+                endif()
                 target_sources(ei-recovery-tests PRIVATE "${IME_SERVER_HEADER}")
                 target_include_directories(ei-recovery-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
                 target_link_libraries(ei-recovery-tests PRIVATE PkgConfig::WAYLAND_SERVER)
