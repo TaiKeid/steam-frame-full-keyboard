@@ -609,7 +609,30 @@ void panel_transfer_tests() {
     near(moved[0][3], -6.9, "tracking spaces must stay local");
     near(moved[1][3], -.3, "dashboard-relative height");
     near(moved[2][3], -2.75, "dashboard-relative depth");
+    // A live page switch uses a headset-relative reference once. The
+    // local bar and the streamed screen have different bottom edges.
     saved.dashboard.reset();
+    auto frame_head = source, pc_head = destination;
+    frame_head[1][3] += .4;
+    pc_head[1][3] += .65;
+    fk::PanelPlacement frame_origin, pc_origin;
+    frame_origin.recenter(frame_head);
+    pc_origin.recenter(pc_head);
+    auto page = fk::panel_snapshot(true, saved, frame_origin.transform());
+    require(page.offset && !page.dashboard, "page position uses the shared viewer reference");
+    auto stable = saved;
+    stable.dashboard = destination;
+    stable.transform[1][3] += .0001;
+    require(!fk::panel_pose_changed(saved, stable),
+            "bar reference and float jitter do not resample the headset");
+    stable.transform[1][3] += .01;
+    require(fk::panel_pose_changed(saved, stable), "actual placement change needs a new snapshot");
+    stable = saved;
+    stable.width = .89;
+    require(fk::panel_pose_changed(saved, stable), "a resize needs a new snapshot");
+    auto received = fk::compose(pc_origin.transform(), *page.offset);
+    near(received[1][3] - pc_head[1][3], saved.transform[1][3] - frame_head[1][3],
+         "the different dashboard heights must not shift the keyboard");
     require(!fk::panel_snapshot(false, saved, {}).offset, "no world coordinates without a reference");
     for (const auto* bad : {"1 5 0", "0 1 -.1", "1 nan 0", "1 1 0 d 1 0 0 0 0 1 0 0 0 0 -1 0",
                             "1 1 0 h 1 0 0 8 0 1 0 0 0 0 1 0", "2", "0 1 0 extra"}) {

@@ -17,6 +17,7 @@
 #include "framekeyboard/vr_runtime.hpp"
 #include "framekeyboard/vr_texture.hpp"
 #include "openvr.h"
+#include "pc/desktop_session.hpp"
 #include "pc/drag_scroll.hpp"
 
 #include <algorithm>
@@ -2880,7 +2881,10 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         });
     auto hide_panel = [&] { lifecycle.hide(); };
     auto* link = app.panel_sync();
-    bool linked = false;
+    bool linked = false, panel_away = false, last_pc_page = false;
+    std::optional<Transform> incoming_origin;
+    std::optional<SavedPlacement> mirrored_pose;
+    std::optional<PanelSnapshot> mirrored_panel;
     double publish_at = 0;
     bool published_open = false;
     std::optional<PanelSnapshot> pending_panel;
@@ -2892,6 +2896,24 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         base.set_width(width);
         base.recenter(head, nullptr, static_cast<double>(panel_height) / panel_width);
         return base.transform();
+    };
+    // Desktop's bottom edge and Frame's bar are different physical
+    // landmarks. At each handoff use the shared headset's level
+    // heading and eye height once, then attach to the new local dashboard.
+    auto page_pose = [&](bool open) -> std::optional<PanelSnapshot> {
+        if (!displayed.ready() && !saved) {
+            return {};
+        }
+        Transform head{};
+        if (!panel.read_head(head)) {
+            return {};
+        }
+        auto local = displayed.ready() ? placement_to_save() : *saved;
+        if (!displayed.ready() && local.universe && local.universe != panel.universe()) {
+            return {};
+        }
+        local.dashboard.reset();
+        return panel_snapshot(open, local, recenter_origin(head, local.width));
     };
     auto stock_visible = [] {
         for (const auto* key : {"valve.steam.gamepadui.keyboard", "system.keyboard"}) {
@@ -3772,6 +3794,36 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         }
         const bool reveal = reveal_pending && !reveal_requested;
         reveal_requested |= reveal;
+        // Decide which device owns the page before the Desktop guard
+        // retires its old request. Never treat Steam Search as Gamescope.
+        // A closed dashboard alone is not a switch (passthrough).
+        const bool dashboard_visible = vr_overlay()->IsDashboardVisible();
+        auto page = pc::DashboardPage::Unknown;
+        bool native_page_keyboard = false;
+        if (app.pc_desktop() && dashboard_visible) {
+            auto selected = [](vr::VROverlayHandle_t overlay) {
+                return vr_overlay()->IsActiveDashboardOverlay(overlay) &&
+                       vr_overlay()->IsOverlayVisible(overlay);
+            };
+            vr::VROverlayHandle_t desktop{}, main{};
+            const bool known =
+                vr_overlay()->FindOverlay("valve.steam.desktop", &desktop) == vr::VROverlayError_None;
+            const bool on_desktop = known && selected(desktop);
+            const bool on_steam = vr_overlay()->FindOverlay("valve.steam.gamepadui.main", &main) ==
+                                      vr::VROverlayError_None &&
+                                  selected(main);
+            native_page_keyboard = (!on_desktop || on_steam) && stock_visible();
+            page = pc::dashboard_page(known, on_desktop, on_steam, native_page_keyboard);
+            if (link && page != pc::DashboardPage::Unknown) {
+                if (linked && !panel_away && last_pc_page && !pc::pc_page(page)) {
+                    if (auto current = page_pose(lifecycle.visible() || lifecycle.transferred())) {
+                        link->publish_panel(*current);
+                    }
+                }
+                last_pc_page = pc::pc_page(page);
+                link->desktop_page(last_pc_page);
+            }
+        }
         lifecycle.begin_frame({.replacement_enabled = replace,
                                .native = native,
                                .routed_remote = replacement.remote(),
@@ -3786,31 +3838,47 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                                .now = now});
         if (link) {
             const bool active = link->streaming();
-            if (active != linked) {
+            if (link->sample_requested()) {
+                link->depart(page_pose(lifecycle.visible() || lifecycle.transferred()));
+            }
+            if (active != linked || panel_away != link->away()) {
+                const bool leaving_page = linked && active && !panel_away && link->away();
                 linked = active;
+                panel_away = link->away();
                 publish_at = 0;
-                if (app.pc_desktop()) {
-                    if (!linked) {
-                        lifecycle.cancel_transfer();
-                        pending_panel.reset();
-                        previous_dashboard.reset();
-                        dashboard_anchor = {};
-                    }
-                } else {
-                    cut_exit = linked;
-                    lifecycle.set_stream_away(linked);
-                    cut_exit = false;
+                mirrored_pose.reset();
+                mirrored_panel.reset();
+                if (leaving_page && !app.pc_desktop()) {
+                    link->depart(page_pose(lifecycle.visible() || lifecycle.transferred()));
+                }
+                cut_exit = panel_away;
+                lifecycle.set_stream_away(panel_away);
+                cut_exit = false;
+                if (panel_away) {
+                    pending_panel.reset();
+                    app.transfer_passthrough(false);
+                }
+                if (app.pc_desktop() && !linked) {
+                    lifecycle.cancel_transfer();
+                    pending_panel.reset();
+                    previous_dashboard.reset();
+                    dashboard_anchor = {};
                 }
             }
             if (auto incoming = link->take_panel()) {
                 if (incoming->width > 0 && !drag.active()) {
                     pending_panel = *incoming;
+                    incoming_origin.reset();
+                    Transform head{};
+                    if (!incoming->dashboard && incoming->offset && panel.read_head(head)) {
+                        incoming_origin = recenter_origin(head, incoming->width);
+                    }
                     // A closed keyboard may never render another frame before
                     // exit. Persist the new dimensions and rebase the offset
                     // on its last local anchor without showing the overlay.
                     if (!incoming->open && !lifecycle.visible() && (displayed.ready() || saved)) {
                         auto local = displayed.ready() ? placement_to_save() : *saved;
-                        const auto& origin = incoming->dashboard ? local.dashboard : fallback_origin;
+                        const auto& origin = incoming->dashboard ? local.dashboard : incoming_origin;
                         if (incoming->offset && origin) {
                             local.transform = compose(*origin, *incoming->offset);
                         }
@@ -3831,12 +3899,13 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                     lifecycle.accept_transfer();
                     // A stream can start or end with its dashboard closed.
                     // Allow this one presentation until the dashboard opens.
-                    if (lifecycle.transferred() && !vr_overlay()->IsDashboardVisible()) {
+                    if (lifecycle.transferred() && !dashboard_visible) {
                         app.transfer_passthrough(true);
                     }
                 }
             }
-            if (app.pc_desktop() && lifecycle.transferred() && stock_visible()) {
+            if (app.pc_desktop() && lifecycle.transferred() &&
+                (page == pc::DashboardPage::Steam || stock_visible())) {
                 lifecycle.cancel_transfer();
             }
         }
@@ -3846,7 +3915,6 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
             dismiss_panel();
         }
         app.set_field_needed(lifecycle.field_needed());
-        const bool dashboard_visible = vr_overlay()->IsDashboardVisible();
         if (dashboard_visible || !lifecycle.transferred()) {
             app.transfer_passthrough(false);
         }
@@ -3953,11 +4021,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                 (linked && lifecycle.transferred() && native.available && !native.open);
             bool destination = !dashboard_visible && app.passthrough();
             if (dashboard_visible && lifecycle.visible() && local_panel) {
-                vr::VROverlayHandle_t desktop{};
-                destination = vr_overlay()->FindOverlay("valve.steam.desktop", &desktop) ==
-                                  vr::VROverlayError_None &&
-                              vr_overlay()->IsActiveDashboardOverlay(desktop) &&
-                              vr_overlay()->IsOverlayVisible(desktop);
+                destination = page == pc::DashboardPage::Desktop;
             }
             dashboard_block = !local_panel || !destination || !app.options().desktop_accepts_input ||
                               !app.options().desktop_accepts_input();
@@ -4016,7 +4080,10 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         // Under a shell the panel shows where the shell decides, dashboard or
         // not; outside the dashboard the keyboard reads the controllers itself,
         // unless the shell forwards its own pointer.
-        const bool panel_presentable = hosted || dashboard_visible || app.passthrough();
+        // The Steam UI owns the search field. Yield immediately, including
+        // a Focus-mode panel held over from Desktop, without hiding Steam.
+        const bool panel_presentable =
+            !native_page_keyboard && (hosted || dashboard_visible || app.passthrough());
         lifecycle.dashboard_visibility(panel_presentable);
         const bool scene = !dashboard_visible && NativePointerInputPolicy::wants_scene(app);
         if (scene != scene_input) {
@@ -4128,6 +4195,8 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                 saved.reset();
                 previous_dashboard.reset();
                 fallback_origin.reset();
+                mirrored_pose.reset();
+                mirrored_panel.reset();
                 dashboard_anchor = {};
             }
             if (event.eventType == vr::VREvent_VRInputFocusChanged) {
@@ -5087,7 +5156,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                     const auto& incoming = *pending_panel;
                     placement.set_width(incoming.width);
                     placement.set_curvature(incoming.curvature);
-                    const auto origin = recenter_origin(head, incoming.width);
+                    const auto origin = incoming_origin.value_or(recenter_origin(head, incoming.width));
                     if (incoming.offset && (!incoming.dashboard || dashboard)) {
                         placement.restore(
                             compose(incoming.dashboard ? *dashboard : origin, *incoming.offset),
@@ -5509,7 +5578,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
             }
         }
         const bool panel_open = lifecycle.visible() || lifecycle.transferred();
-        if (link && link->enabled() && app.pc_desktop() == linked &&
+        if (link && link->enabled() && (!app.pc_desktop() || linked) && !panel_away &&
             (now >= publish_at || panel_open != published_open || drag.active()) && !done &&
             !app.quitting() && !interrupted) {
             if (drag.active()) {
@@ -5524,14 +5593,20 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                     waiting.open = panel_open;
                     link->publish_panel(waiting);
                 } else if (displayed.ready() || saved) {
-                    auto pose = displayed.ready() ? placement_to_save() : *saved;
-                    if (!pose.dashboard && !fallback_origin && displayed.ready()) {
-                        Transform head{};
-                        if (panel.read_head(head)) {
-                            fallback_origin = recenter_origin(head, pose.width);
+                    const auto pose = displayed.ready() ? placement_to_save() : *saved;
+                    // A disconnect can arrive without a final VR frame. Keep
+                    // a portable fallback when the panel moves, never when
+                    // only the user's head moves. Dashboard mounts are local.
+                    if (mirrored_panel && mirrored_pose && !panel_pose_changed(*mirrored_pose, pose)) {
+                        mirrored_panel->open = panel_open;
+                    } else {
+                        mirrored_panel = page_pose(panel_open);
+                        if (mirrored_panel) {
+                            mirrored_pose = pose;
                         }
                     }
-                    link->publish_panel(panel_snapshot(panel_open, pose, fallback_origin));
+                    link->publish_panel(
+                        mirrored_panel.value_or(PanelSnapshot{panel_open, pose.width, pose.curvature}));
                 } else {
                     link->publish_panel({panel_open});
                 }

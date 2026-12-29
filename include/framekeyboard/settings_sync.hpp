@@ -27,6 +27,10 @@ class SettingsSync {
     bool enabled() const { return enabled_; }
     void headset(std::string id);
     bool streaming() const { return streaming_; }
+    bool away() const { return streaming_ && away_; }
+    void desktop_page(bool selected);
+    bool sample_requested() const { return sample_requested_; }
+    void depart(const std::optional<PanelSnapshot>& panel);
     void publish_panel(const PanelSnapshot& panel);
     std::optional<PanelSnapshot> take_panel() { return std::exchange(incoming_panel_, {}); }
     std::string notice() const;
@@ -47,7 +51,8 @@ class SettingsSync {
     double next_{}, retry_{};
     std::string state_, writing_, headset_;
     unsigned route_{};
-    bool streaming_{};
+    bool streaming_{}, away_{}, sample_requested_{};
+    std::optional<bool> desktop_;
     std::string sent_panel_;
     std::optional<PanelSnapshot> incoming_panel_;
     std::map<std::string, std::string> peers_, candidates_;

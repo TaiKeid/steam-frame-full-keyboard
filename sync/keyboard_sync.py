@@ -386,7 +386,11 @@ class Service:
         self.status = "idle"
         self.last_address = None
         self.local_panel = self.remote_panel = "0"
-        self.panel_writer = self.returning = None
+        self.panel_writer = self.returning = self.departure = None
+        self.sample_op = None
+        self.desktop = self.pc_owns = True
+        self.pages = False
+        self.page_id = 0
         self.links.publish()
 
     def command(self, message):
@@ -404,9 +408,22 @@ class Service:
                 else:
                     self.ui.state("copying")
             return
+        if message.startswith(("depart ", "sample ")) and self.r.role == "frame":
+            op, generation, value = message.split(" ", 2)
+            if (generation == self.generation and op == self.sample_op and
+                    self.departure and not self.departure.done()):
+                self.departure.set_result(self.local_panel if value == "-" else panel_value(value))
+            return
+        if message.startswith("page ") and self.r.role == "pc":
+            _, generation, page = message.split()
+            if self.generation == generation and self.headset:
+                self.desktop = page == "pc"
+                self.switch_page()
+            return
         if message.startswith("panel "):
             _, generation, value = message.split(" ", 2)
-            if self.generation == generation and self.headset:
+            if (self.generation == generation and self.headset and
+                    (self.r.role != "pc" or self.pc_owns)):
                 self.local_panel = panel_value(value)
                 writer = self.panel_writer
                 if writer and not writer.is_closing() and writer.transport.get_write_buffer_size() < MAX:
@@ -415,6 +432,7 @@ class Service:
         if message.startswith("route "):
             self.local_panel = "0"
             self.panel_writer = None
+            self.desktop = True
             _, self.generation, device = message.split()
             self.headset = None if device == "-" else hex_id(device)
             if self.session:
@@ -646,6 +664,20 @@ class Service:
     def transfer(self, state):
         self.ui.state(f"transfer {self.generation} {state}")
 
+    def switch_page(self):
+        # Only the PC observes SteamVR Desktop selection. An outgoing page
+        # sends its last visible snapshot before any guard-driven dismissal.
+        writer = self.panel_writer
+        if not self.pages or not writer or writer.is_closing() or self.desktop == self.pc_owns:
+            return
+        self.page_id += 1
+        self.pc_owns = self.desktop
+        if self.desktop:
+            write_packet(writer, page="pc", sequence=self.page_id)
+        else:
+            write_packet(writer, page="frame", sequence=self.page_id, panel=self.local_panel)
+            self.transfer("away")
+
     async def finish_transfer(self, key, host, generation):
         # The PC can exit just before VR Link releases its socket. Never
         # interpret a sync toggle, unpair or transient TLS loss as a return.
@@ -654,7 +686,7 @@ class Service:
                 break
             current = stream_host()
             if not current:
-                self.transfer(self.remote_panel)
+                self.transfer(self.remote_panel if self.pc_owns else "end")
                 self.returning = None
                 return
             if current != host:
@@ -663,11 +695,31 @@ class Service:
         self.transfer("end")
         self.returning = None
 
-    async def frame_exchange(self, reader, writer, choice):
-        # A reconnect to the same stream resumes the PC's last state instead
-        # of replaying the original visibility decision.
+    async def sample_panel(self, *, opening):
+        # On initial attachment the PC has not acknowledged takeover yet.
+        # Ask for a fresh viewer-relative sample without hiding Frame. A
+        # page switch already has an authenticated, active owner.
+        self.departure = asyncio.get_running_loop().create_future()
+        self.sample_op = "sample" if opening else "depart"
+        self.transfer("sample" if opening else "away")
+        try:
+            return await asyncio.wait_for(self.departure, .8 if opening else .35)
+        except asyncio.TimeoutError:
+            return self.local_panel
+        finally:
+            self.departure = self.sample_op = None
+
+    async def frame_exchange(self, reader, writer, choice, desktop):
+        # A brief transport loss leaves the PC in charge. Its last mirrored
+        # panel is newer than the hidden Frame keyboard.
         resume = self.returning and self.returning[:2] == (self.active, self.host)
-        opening = self.remote_panel if resume else self.local_panel
+        if resume and self.pc_owns:
+            opening = self.remote_panel
+        elif desktop:
+            opening = await self.sample_panel(opening=True)
+        else:
+            opening = self.local_panel
+        self.check_route()
         await send(writer, opening=opening)
         if (await receive(reader, 5)).get("take") is not True:
             raise ValueError
@@ -675,17 +727,49 @@ class Service:
         if self.returning:
             self.returning[2].cancel()
             self.returning = None
+        self.pc_owns = desktop
         self.remote_panel = opening
-        self.transfer("away")
+        self.transfer("away" if desktop else "stay")
+        try:
+            await self.panel_exchange(reader, writer, choice)
+        finally:
+            end = asyncio.create_task(self.finish_transfer(self.active, self.host, self.generation))
+            self.returning = self.active, self.host, end
+
+    async def panel_exchange(self, reader, writer, choice):
         queue = asyncio.Queue(8)
+        pc = self.r.role == "pc"
 
         async def read_updates():
-            # Consume state changes immediately, including while a settings
-            # writer is busy or the normal two-second poll is sleeping.
+            # Read panel traffic in both directions while the slower settings
+            # exchange is asleep or waiting for the user to finish an edit.
             while True:
                 packet = await receive(reader, 40)
-                if "panel" in packet:
-                    self.remote_panel = panel_value(packet["panel"])
+                if not pc and "page" in packet:
+                    self.check_route()
+                    sequence = packet["sequence"]
+                    if type(sequence) is not int or sequence < 1:
+                        raise ValueError
+                    if packet["page"] == "pc":
+                        self.pc_owns = True
+                        self.remote_panel = await self.sample_panel(opening=False)
+                        self.check_route()
+                        await send(writer, arrival=self.remote_panel, sequence=sequence)
+                    elif packet["page"] == "frame":
+                        self.pc_owns = False
+                        self.local_panel = panel_value(packet["panel"])
+                        self.transfer("home " + self.local_panel)
+                    else:
+                        raise ValueError
+                elif pc and "arrival" in packet:
+                    self.check_route()
+                    # A rapid switch back can overtake the response.
+                    if self.pc_owns and self.page_id == packet["sequence"]:
+                        self.local_panel = panel_value(packet["arrival"])
+                        self.transfer("home " + self.local_panel)
+                elif not pc and "panel" in packet:
+                    if self.pc_owns:
+                        self.remote_panel = panel_value(packet["panel"])
                 else:
                     if queue.full():
                         raise ValueError
@@ -701,8 +785,6 @@ class Service:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            end = asyncio.create_task(self.finish_transfer(self.active, self.host, self.generation))
-            self.returning = self.active, self.host, end
 
     async def exchange(self, reader, writer, initial):
         # Pairing grants presentation. Settings, profiles, revision numbers
@@ -795,7 +877,7 @@ class Service:
                 return
             self.session = asyncio.current_task()
             self.active = key
-            await send(writer, device=self.headset, host=self.host, panels=True, pending_copy=True)
+            await send(writer, device=self.headset, host=self.host, panels=True, pending_copy=True, pages=True)
             selection = await receive(reader)
             choice = selection["direction"]
             if choice not in ("pc", "frame", "auto", "ask"):
@@ -803,7 +885,7 @@ class Service:
             if choice == "ask" and selection.get("panels") is not True:
                 return
             if selection.get("panels") is True:
-                await self.frame_exchange(reader, writer, choice)
+                await self.frame_exchange(reader, writer, choice, selection.get("desktop") is not False)
             else:
                 await self.exchange(reader, writer, choice)
         except NETWORK_ERRORS:
@@ -907,15 +989,23 @@ class Service:
         initial = peer["initial"]
         if initial == "ask" and not (panels and reply.get("pending_copy") is True):
             return
-        await send(writer, direction=initial, panels=panels)
+        self.pages = panels and reply.get("pages") is True
+        self.page_id = 0
+        self.pc_owns = self.desktop or not self.pages
+        await send(writer, direction=initial, panels=panels, desktop=self.pc_owns)
         if panels:
             opening = panel_value((await receive(reader, 6))["opening"])
             self.check_route()
             await send(writer, take=True)
+            self.local_panel = opening
             self.panel_writer = writer
-            self.transfer(opening)
+            self.transfer(opening if self.pc_owns else "away")
+            self.switch_page()
         try:
-            await self.exchange(reader, writer, initial)
+            if self.pages:
+                await self.panel_exchange(reader, writer, initial)
+            else:
+                await self.exchange(reader, writer, initial)
         finally:
             if panels:
                 self.panel_writer = None

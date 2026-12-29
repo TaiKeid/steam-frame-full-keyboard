@@ -148,7 +148,16 @@ void session(const fs::path& worker, bool from_frame) {
     check(write_private_file(root / "stream", "connected"), "mock stream");
     PanelSnapshot opening{from_frame, .82, .1,
                           Transform{{{1, 0, 0, .14}, {0, 1, 0, -.2}, {0, 0, 1, .32}}}, true};
-    server.publish_panel(opening);
+    auto cached = opening;
+    (*cached.offset)[1][3] = -.48; // Frame bar height differs from the PC Desktop.
+    opening.dashboard = false;
+    (*opening.offset)[1][3] = -.04;
+    auto sample_opening = [&] {
+        wait([&] { return server.sample_requested(); }, "no fresh initial placement requested");
+        check(!server.away() && !client->streaming(), "sampling took over before acknowledgement");
+        server.depart(opening);
+    };
+    server.publish_panel(cached);
     client->headset(std::string(64, 'b'));
     auto until = monotonic_seconds() + .65;
     wait(
@@ -160,6 +169,7 @@ void session(const fs::path& worker, bool from_frame) {
         "route timeout");
     check(!server.streaming() && !client->streaming(), "unmatched route took keyboard");
     client->headset(headset);
+    sample_opening();
     if (from_frame) {
         wait(
             [&] {
@@ -169,9 +179,42 @@ void session(const fs::path& worker, bool from_frame) {
             "pending first copy blocked the panel");
         check_pc_vr();
         check(client->take_panel() == opening, "pending copy blocked initial handoff");
+        // Switch dashboard tabs repeatedly without ever disconnecting VR.
+        auto desktop = opening;
+        desktop.width = 1.32;
+        (*desktop.offset)[1][3] = -.46;
+        client->publish_panel(desktop);
+        client->desktop_page(false);
+        client->publish_panel({false}); // A late guard dismissal belongs to the outgoing view.
+        wait(
+            [&] {
+                return server.streaming() && client->streaming() && client->away() && !server.away();
+            },
+            "in-stream handoff to Gamescope");
+        check(server.take_panel() == desktop, "lost open PC state or scale when Desktop deselected");
+        auto local = cached;
+        local.width = .93;
+        local.curvature = .14;
+        (*local.offset)[0][3] = .3;
+        server.publish_panel(local);
+        client->desktop_page(true);
+        wait([&] { return server.away(); }, "outgoing Gamescope panel");
+        local.dashboard = false;
+        (*local.offset)[1][3] = -.06;
+        server.depart(local);
+        wait([&] { return server.away() && !client->away(); }, "in-stream handoff to Desktop");
+        check(client->take_panel() == local, "lost Frame placement on return to Desktop");
         auto pending = opening;
         pending.open = false;
         pending.width = .91;
+        client->publish_panel(pending);
+        client->desktop_page(false);
+        wait([&] { return client->away() && !server.away(); }, "closed return to Gamescope");
+        check(server.take_panel() == pending, "closed PC keyboard must stay closed on Gamescope");
+        server.publish_panel(pending);
+        client->desktop_page(true);
+        wait([&] { return server.away() && !client->away(); }, "closed return to Desktop");
+        check(client->take_panel() == pending, "closed local keyboard must stay closed on PC");
         client->publish_panel(pending);
         auto heartbeat = monotonic_seconds() + 1.3;
         wait(
@@ -187,9 +230,11 @@ void session(const fs::path& worker, bool from_frame) {
         fs::remove(root / "stream");
         wait([&] { return !server.streaming() && !client->streaming(); }, "pending stream ended");
         check(server.take_panel() == pending, "pending copy blocked return to Frame");
-        server.publish_panel(opening);
+        server.publish_panel(cached);
         check(write_private_file(root / "stream", "connected"), "resume pending stream");
         client->headset(headset);
+        (*opening.offset)[1][3] = .09; // This reconnect needs a new viewer sample.
+        sample_opening();
         wait([&] { return client->streaming() && server.streaming(); }, "lost pending pairing");
         client->command("frame");
     }
@@ -242,7 +287,10 @@ void session(const fs::path& worker, bool from_frame) {
     wait([&] { return server.notice().starts_with("Waiting for a paired"); }, "disconnect");
     connect();
     client->headset(headset);
+    client->desktop_page(false);
     wait([&] { return client->notice() == "Connected"; }, "trusted reconnect prompted again");
+    check(client->away() && !server.away() && !server.sample_requested() && !client->take_panel(),
+          "a Gamescope start must stay local");
     client->command("toggle");
     check(!client->streaming() && !client->take_panel(), "disabled panel handoff");
     check(fs::exists(pc.config_dir / "sync-disabled"), "disable did not persist");

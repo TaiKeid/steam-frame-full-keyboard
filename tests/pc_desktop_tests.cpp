@@ -27,6 +27,23 @@ void check(bool ok, const char* error) {
     }
 }
 
+void dashboard_routes() {
+    using enum pc::DashboardPage;
+    using pc::dashboard_page;
+    check(dashboard_page(true, true, false, false) == Desktop, "Desktop keyboard owner");
+    check(dashboard_page(true, true, false, true) == Desktop, "Desktop guard must still see stock");
+    check(dashboard_page(true, false, true, false) == Steam, "Steam library is a PC page");
+    check(dashboard_page(true, false, true, true) == Steam, "Steam search is not Gamescope");
+    check(dashboard_page(true, false, false, true) == Steam,
+          "stock retains ownership during focus shift");
+    check(dashboard_page(true, true, true, true) == Steam, "competing Steam field wins");
+    check(dashboard_page(true, false, false, false) == Gamescope, "return to local Gamescope");
+    check(dashboard_page(false, false, false, false) == Unknown,
+          "missing overlays cannot imply a switch");
+    check(pc::pc_page(Desktop) && pc::pc_page(Steam) && !pc::pc_page(Gamescope),
+          "only local windows return the panel to Frame");
+}
+
 Session closing() {
     Session s;
     s.frame(1, true, 0, 0);
@@ -684,6 +701,7 @@ while data:=peer.recv(65536):
 } // namespace
 int main() {
     try {
+        dashboard_routes();
         sessions();
         motion();
         window();

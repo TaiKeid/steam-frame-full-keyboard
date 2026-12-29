@@ -32,6 +32,7 @@ struct PanelSnapshot {
     static std::optional<PanelSnapshot> decode(const std::string& wire);
     bool operator==(const PanelSnapshot&) const = default;
 };
+bool panel_pose_changed(const SavedPlacement& before, const SavedPlacement& after);
 PanelSnapshot panel_snapshot(bool open, const SavedPlacement& pose,
                              const std::optional<Transform>& fallback);
 std::optional<SavedPlacement> load_placement(const std::filesystem::path& path);

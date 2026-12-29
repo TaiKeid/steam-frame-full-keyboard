@@ -92,6 +92,21 @@ json_object* write_transform(const Transform& transform) {
     return rows;
 }
 } // namespace
+bool panel_pose_changed(const SavedPlacement& before, const SavedPlacement& after) {
+    if (before.width != after.width || before.curvature != after.curvature ||
+        before.universe != after.universe) {
+        return true;
+    }
+    // Tolerate submillimetre jitter from the compositor's float transforms.
+    for (std::size_t r = 0; r < before.transform.size(); ++r) {
+        for (std::size_t c = 0; c < before.transform[r].size(); ++c) {
+            if (std::abs(before.transform[r][c] - after.transform[r][c]) > .0005) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 PanelSnapshot panel_snapshot(bool open, const SavedPlacement& pose,
                              const std::optional<Transform>& fallback) {
     PanelSnapshot result{open, pose.width, pose.curvature};

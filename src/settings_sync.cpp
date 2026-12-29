@@ -97,7 +97,8 @@ void SettingsSync::stop() {
     }
     writing_.clear();
     downloads_.clear();
-    streaming_ = false;
+    streaming_ = away_ = sample_requested_ = false;
+    desktop_.reset();
     sent_panel_.clear();
     incoming_panel_.reset();
 }
@@ -146,7 +147,8 @@ void SettingsSync::headset(std::string id) {
     if (headset_ != id) {
         headset_ = std::move(id);
         ++route_;
-        streaming_ = false;
+        streaming_ = away_ = sample_requested_ = false;
+        desktop_.reset();
         sent_panel_.clear();
         incoming_panel_.reset();
         downloads_.clear();
@@ -155,8 +157,21 @@ void SettingsSync::headset(std::string id) {
         }
     }
 }
+void SettingsSync::depart(const std::optional<PanelSnapshot>& panel) {
+    if (enabled_ && !pc_ && (sample_requested_ || away())) {
+        const auto op = sample_requested_ ? "sample " : "depart ";
+        sample_requested_ = false;
+        send(op + std::to_string(route_) + " " + (panel ? panel->encode() : "-"));
+    }
+}
+void SettingsSync::desktop_page(bool selected) {
+    if (pc_ && enabled_ && socket_ >= 0 && !headset_.empty() && desktop_ != selected) {
+        desktop_ = selected;
+        send("page " + std::to_string(route_) + (selected ? " pc" : " frame"));
+    }
+}
 void SettingsSync::publish_panel(const PanelSnapshot& panel) {
-    if (!enabled_ || socket_ < 0 || headset_.empty() || pc_ != streaming_) {
+    if (!enabled_ || socket_ < 0 || headset_.empty() || (pc_ && !streaming_) || away()) {
         return;
     }
     auto wire = panel.encode();
@@ -397,7 +412,7 @@ void SettingsSync::poll(App& app, double now) {
     if (now < next_ || (!enabled_ && socket_ < 0)) {
         return;
     }
-    next_ = now + .2;
+    next_ = now + (streaming_ ? .04 : .2);
     const auto old = state_;
     bool lists_changed = false;
     if (socket_ < 0 && now >= retry_) {
@@ -427,12 +442,23 @@ void SettingsSync::poll(App& app, double now) {
             const auto prefix = "transfer " + std::to_string(route_) + " ";
             if (enabled_ && !headset_.empty() && event.starts_with(prefix)) {
                 const auto value = event.substr(prefix.size());
-                if (value == "end" || (!pc_ && value == "away")) {
-                    streaming_ = value == "away";
+                // Initial connection samples before the PC acknowledges it.
+                // This request alone must never hide or take over the panel.
+                sample_requested_ = !pc_ && value == "sample";
+                if (sample_requested_) {
+                    continue;
+                }
+                if (value == "end" || value == "away" || value == "stay") {
+                    streaming_ = value != "end";
+                    away_ = value == "away";
                     incoming_panel_.reset();
-                } else if (auto panel = PanelSnapshot::decode(value)) {
-                    streaming_ = pc_;
-                    incoming_panel_ = *panel;
+                } else {
+                    const bool on_link = value.starts_with("home ");
+                    if (auto panel = PanelSnapshot::decode(on_link ? value.substr(5) : value)) {
+                        streaming_ = on_link || pc_;
+                        away_ = false;
+                        incoming_panel_ = *panel;
+                    }
                 }
                 sent_panel_.clear();
                 lists_changed = true;
