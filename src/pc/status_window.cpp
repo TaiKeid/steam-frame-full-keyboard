@@ -1,5 +1,6 @@
 #include "status_window.hpp"
 #include "framekeyboard/paint.hpp"
+#include "framekeyboard/private_file.hpp"
 #include "settings_window.hpp"
 #include <SDL.h>
 #include <algorithm>
@@ -7,9 +8,13 @@
 
 namespace framekeyboard::pc {
 namespace {
-constexpr int width = 418, height = 144;
+constexpr int width = 418, base_height = 203, help_height = 116;
+constexpr Rect companion_toggle{16, 149, 335, 41};
+constexpr Rect help_button{358, 153, 34, 34};
 constexpr Rect settings_button{295, 89, 103, 37};
-constexpr Rect retry_button{277, 155, 121, 37};
+Rect retry_button(bool help) {
+    return {277, base_height + (help ? double(help_height) : 0.) + 11, 121, 37};
+}
 constexpr int error_height = 62;
 constexpr Color background{.098, .11, .133}, ink{.945, .96, .98}, muted{.685, .73, .79};
 constexpr Color active{.34, .86, .69}, accent{.39, .76, 1};
@@ -40,9 +45,11 @@ StatusWindow::StatusWindow(InputStatus input) : window_(nullptr, SDL_DestroyWind
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     // Cairo draws the pixels on the CPU. Let SDL choose how to present them:
     // Wayland may need an accelerated surface even for this static window.
+    // We handle window close explicitly, including closing to the tray.
+    SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
     require(SDL_Init(SDL_INIT_VIDEO) == 0);
     window_.reset(SDL_CreateWindow("Full Keyboard", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                   width, height, SDL_WINDOW_ALLOW_HIGHDPI));
+                                   width, base_height, SDL_WINDOW_ALLOW_HIGHDPI));
     require(bool(window_));
     // The window never takes text input or mirrors what the user types in VR.
     SDL_StopTextInput();
@@ -61,8 +68,57 @@ StatusWindow::StatusWindow(InputStatus input) : window_(nullptr, SDL_DestroyWind
 }
 StatusWindow::~StatusWindow() {
     editor_.reset();
+    tray_.reset();
     window_.reset();
     SDL_Quit();
+}
+int StatusWindow::height() const {
+    return base_height + (help_ ? help_height : 0) + (save_error_.empty() ? 0 : error_height);
+}
+void StatusWindow::bind(App& app, ModeControls modes) {
+    app_ = &app;
+    modes_ = std::move(modes);
+    const auto& dir = app.options().config_dir;
+    std::error_code error;
+    companion_ = !dir.empty() && fs::is_regular_file(dir / "companion-enabled", error);
+    language_ = app.localization().tag();
+    sync_tray();
+    paint();
+}
+void StatusWindow::sync_tray() {
+    tray_.reset();
+    if (companion_ && app_) {
+        tray_ = std::make_unique<Tray>(app_->localization().text("pc.show"),
+                                       app_->localization().text("button.quit"));
+    }
+}
+void StatusWindow::toggle_companion() {
+    const auto& dir = app_->options().config_dir;
+    if (dir.empty()) {
+        return;
+    }
+    const auto file = dir / "companion-enabled";
+    std::error_code error;
+    if (companion_) {
+        fs::remove(file, error);
+        save_failed_ = bool(error);
+    } else {
+        save_failed_ = !write_private_file(file, "1\n", true);
+    }
+    if (!save_failed_) {
+        companion_ = !companion_;
+        sync_tray();
+    }
+}
+void StatusWindow::restore() {
+    hidden_ = false;
+    SDL_ShowWindow(window_.get());
+    SDL_RestoreWindow(window_.get());
+    SDL_RaiseWindow(window_.get());
+    if (editor_) {
+        SDL_ShowWindow(editor_->handle());
+        SDL_RaiseWindow(editor_->handle());
+    }
 }
 void StatusWindow::target(const ModeTarget& target) {
     if (!target.app.empty()) {
@@ -78,20 +134,25 @@ bool StatusWindow::focused() const {
            (SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_INPUT_FOCUS) != 0;
 }
 bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input) {
-    if (raise) {
-        SDL_RestoreWindow(window_.get());
-        SDL_RaiseWindow(window_.get());
+    const auto tray_action = tray_ ? tray_->poll() : Tray::Action::None;
+    if (tray_action == Tray::Action::Quit) {
+        return false;
+    }
+    if (raise || tray_action == Tray::Action::Show || (hidden_ && !tray_ready())) {
+        restore();
+        raise = true;
     }
     const auto next = !ready ? State::Connecting : visible ? State::Visible : State::Ready;
-    bool repaint = state_ != next || input_ != input;
+    bool repaint = raise || state_ != next || input_ != input;
     if (app_ && language_ != app_->localization().tag()) {
         language_ = app_->localization().tag();
+        sync_tray();
         repaint = true;
     }
     if (app_ && app_->desktop_save_error() != save_error_) {
         save_error_ = app_->desktop_save_error();
         retry_pressed_ = false;
-        SDL_SetWindowSize(window_.get(), width, height + (save_error_.empty() ? 0 : error_height));
+        SDL_SetWindowSize(window_.get(), width, height());
         repaint = true;
     }
     input_ = input;
@@ -114,10 +175,21 @@ bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input)
             event.button.windowID == SDL_GetWindowID(window_.get())) {
             const bool inside = settings_button.contains(event.button.x, event.button.y);
             const bool retry =
-                !save_error_.empty() && retry_button.contains(event.button.x, event.button.y);
+                !save_error_.empty() && retry_button(help_).contains(event.button.x, event.button.y);
+            const bool toggle = companion_toggle.contains(event.button.x, event.button.y);
+            const bool help = help_button.contains(event.button.x, event.button.y);
             if (event.type == SDL_MOUSEBUTTONDOWN) {
                 pressed_ = inside;
                 retry_pressed_ = retry;
+                companion_pressed_ = toggle;
+                help_pressed_ = help;
+            } else if (std::exchange(companion_pressed_, false) && toggle) {
+                toggle_companion();
+                repaint = true;
+            } else if (std::exchange(help_pressed_, false) && help) {
+                help_ = !help_;
+                SDL_SetWindowSize(window_.get(), width, height());
+                repaint = true;
             } else if (std::exchange(retry_pressed_, false) && retry) {
                 app_->retry_desktop_save();
             } else if (std::exchange(pressed_, false) && inside) {
@@ -138,9 +210,21 @@ bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input)
         }
         switch (event.window.event) {
         case SDL_WINDOWEVENT_CLOSE:
-            return false;
+            if (!companion_) {
+                return false;
+            }
+            if (tray_ready()) {
+                if (editor_) {
+                    SDL_HideWindow(editor_->handle());
+                }
+                SDL_HideWindow(window_.get());
+                hidden_ = true;
+            } else {
+                SDL_MinimizeWindow(window_.get());
+            }
+            break;
         case SDL_WINDOWEVENT_FOCUS_LOST:
-            pressed_ = retry_pressed_ = false;
+            pressed_ = retry_pressed_ = companion_pressed_ = help_pressed_ = false;
             break;
         case SDL_WINDOWEVENT_EXPOSED:
         case SDL_WINDOWEVENT_SIZE_CHANGED:
@@ -169,8 +253,7 @@ void StatusWindow::paint() {
     std::unique_ptr<cairo_surface_t, decltype(&cairo_surface_destroy)> image(
         cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surface->w, surface->h), cairo_surface_destroy);
     auto* cr = cairo_create(image.get());
-    cairo_scale(cr, double(surface->w) / width,
-                double(surface->h) / (height + (save_error_.empty() ? 0 : error_height)));
+    cairo_scale(cr, double(surface->w) / width, double(surface->h) / height());
     paint::source(cr, background);
     cairo_paint(cr);
     cairo_save(cr);
@@ -237,13 +320,33 @@ void StatusWindow::paint() {
     }
     paint::label(cr, tr(message), {20, 84, 260, 48}, 14, "Noto Sans, sans-serif", ink, PANGO_ALIGN_LEFT,
                  true);
+    fill(cr, {20, 139, 378, 1}, 0, {.21, .235, .27});
+    fill(cr, {21, 159, 22, 22}, 5, companion_ ? accent : muted);
+    if (companion_) {
+        paint::source(cr, background);
+        cairo_set_line_width(cr, 2.5);
+        cairo_move_to(cr, 26, 170);
+        cairo_line_to(cr, 30, 174);
+        cairo_line_to(cr, 38, 165);
+        cairo_stroke(cr);
+    } else {
+        fill(cr, {23, 161, 18, 18}, 3, background);
+    }
+    text(tr(save_failed_ ? "pc.error" : "pc.companion"), {54, 149, 290, 42}, 15,
+         save_failed_ ? Color{1, .66, .42} : ink);
+    fill(cr, help_button, 17, help_ ? accent : Color{.14, .24, .32});
+    paint::label(cr, "?", help_button, 16, "Noto Sans, sans-serif", help_ ? background : accent);
+    if (help_) {
+        paint::label(cr, tr("pc.companion-help"), {21, 196, 376, help_height - 2}, 13,
+                     "Noto Sans, sans-serif", muted, PANGO_ALIGN_LEFT, true);
+    }
     if (app_ && !save_error_.empty()) {
-        fill(cr, {20, 142, 378, 1}, 0, {.21, .235, .27});
-        paint::label(cr, save_error_, {20, 146, 248, 54}, 13, "Noto Sans, sans-serif", {1, .66, .42},
-                     PANGO_ALIGN_LEFT, true);
-        fill(cr, retry_button, 7, {.14, .24, .32});
-        paint::label(cr, app_->localization().text("installer.retry"), retry_button, 14,
-                     "Noto Sans, sans-serif", accent);
+        const auto retry = retry_button(help_);
+        fill(cr, {20, retry.y - 11, 378, 1}, 0, {.21, .235, .27});
+        paint::label(cr, save_error_, {20, retry.y - 7, 248, 54}, 13, "Noto Sans, sans-serif",
+                     {1, .66, .42}, PANGO_ALIGN_LEFT, true);
+        fill(cr, retry, 7, {.14, .24, .32});
+        paint::label(cr, tr("installer.retry"), retry, 14, "Noto Sans, sans-serif", accent);
     }
     cairo_destroy(cr);
     cairo_surface_flush(image.get());

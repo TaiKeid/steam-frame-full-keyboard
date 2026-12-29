@@ -3782,10 +3782,17 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         watchdog_schedule.set_enabled(watchdog_enabled(replace || hosted, window_laser.on()));
         const auto instance_request = instance.poll();
         const bool relaunch = instance_request == VrInstance::Request::Recenter;
-        if (app.options().desktop_window &&
-            !app.options().desktop_window(native.available, lifecycle.visible(), relaunch)) {
-            app.request_quit();
-            break;
+        if (app.options().desktop_window) {
+            const auto action =
+                app.options().desktop_window(native.available, lifecycle.visible(), relaunch);
+            if (action == Options::DesktopAction::Quit ||
+                instance_request == VrInstance::Request::Quit) {
+                app.request_quit();
+                break;
+            }
+            if (action == Options::DesktopAction::Detach) {
+                break;
+            }
         }
         if (instance_request == VrInstance::Request::Quit) {
             // Another launch takes over, as Settings → Quit would end this one.

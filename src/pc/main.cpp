@@ -159,6 +159,7 @@ int run(const fs::path& root, bool check) {
     fk::pc::SteamVrSession session;
     fk::pc::StatusWindow window(Status::WaitingForVR);
     fk::pc::DesktopInput sink(options.config_dir);
+    using DesktopAction = fk::Options::DesktopAction;
     options.desktop_window = [&](bool ready, bool visible, bool raise) {
         // This callback runs only after the overlay and its graphics
         // resources exist. Never ask for keyboard access while waiting.
@@ -166,20 +167,18 @@ int run(const fs::path& root, bool check) {
             session.attached();
         }
         if (session.poll(fk::monotonic_seconds()) == Phase::Finished) {
-            return false;
+            return DesktopAction::Detach;
         }
         sink.request_access();
         if (!window.focused()) {
             window.target(sink.target());
         }
-        return window.poll(ready, visible, raise, sink.status());
+        return window.poll(ready, visible, raise, sink.status()) ? DesktopAction::Continue
+                                                                 : DesktopAction::Quit;
     };
     options.desktop_accepts_input = [&] { return !window.focused() && sink.focused_window() != 0; };
     options.desktop_wait = [&](int timeout) { return window.wait_for_editor(timeout); };
     GuardProcess guard;
-    // PC requests are always local. The guard controls panel ownership;
-    // the actual sink returns delivery failures directly to the output queue.
-    fk::NativeReplacement replacement(sink, -1, [&] { return guard.connect(); });
     fk::App app(options, sink);
     window.bind(
         app, {{},
@@ -194,16 +193,31 @@ int run(const fs::path& root, bool check) {
         const auto now = fk::monotonic_seconds();
         const auto phase = session.poll(now);
         const auto request = instance.poll();
-        if (phase == Phase::Finished || request == fk::VrInstance::Request::Quit ||
+        if ((phase == Phase::Finished && !window.companion()) ||
+            request == fk::VrInstance::Request::Quit ||
             !window.poll(false, false, request == fk::VrInstance::Request::Recenter,
                          phase == Phase::Waiting ? Status::WaitingForVR : Status::StartingVR)) {
             break;
         }
+        if (phase == Phase::Finished) {
+            session.wait_for_restart();
+        }
         app.tick(now);
         if (phase == Phase::Connect) {
             try {
+                // Overlay and guard state belong to one runtime, even when
+                // the desktop window stays resident across VR restarts.
+                fk::NativeReplacement replacement(sink, -1, [&] { return guard.connect(); });
                 result = fk::run_vr(app, instance, replacement, 0);
-                break; // Quit, window close or runtime loss ends this launch.
+                if (!window.companion() || app.quitting() || fk::interrupted) {
+                    break;
+                }
+                app.set_interaction_active(false);
+                app.set_native_session(false);
+                app.set_native_request(0);
+                app.sync_headset({});
+                sink.disconnect();
+                session.wait_for_restart();
             } catch (const std::runtime_error& error) {
                 if (session.connected()) {
                     throw;

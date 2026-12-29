@@ -29,10 +29,19 @@ SteamVrSession::Phase SteamVrSession::poll(double now) {
     if (phase_ == Phase::Finished || now < next_) {
         return phase_;
     }
-    if (!server_.empty() && identity(server_, "(vrserver)") != started_) {
+    next_ = now + .75;
+    if (retiring_) {
+        // OpenVR can announce Quit while both processes are still alive.
+        // Do not attach again until the old server identity is gone.
+        if (!server_.empty() && identity(server_, "(vrserver)") == started_) {
+            return Phase::Waiting;
+        }
+        server_.clear();
+        started_.clear();
+        retiring_ = false;
+    } else if (!server_.empty() && identity(server_, "(vrserver)") != started_) {
         return phase_ = Phase::Finished;
     }
-    next_ = now + .75;
     if (connected() || now < retry_at_) {
         return phase_;
     }
@@ -67,6 +76,11 @@ SteamVrSession::Phase SteamVrSession::poll(double now) {
         return phase_ = Phase::Waiting;
     }
     return phase_ = compositor ? Phase::Connect : Phase::Starting;
+}
+void SteamVrSession::wait_for_restart() {
+    retiring_ = true;
+    phase_ = Phase::Waiting;
+    next_ = retry_at_ = 0;
 }
 void SteamVrSession::attached() {
     phase_ = Phase::Attached;

@@ -68,9 +68,10 @@ struct Options {
     InputBackend input{InputBackend::None};
     // The PC dashboard lifecycle is independent of the eventual OS input backend.
     bool steamvr_desktop{};
-    // Poll once per VR frame. The desktop window requests an orderly quit by
-    // returning false. A second PC launch raises this window without summoning VR.
-    std::function<bool(bool ready, bool visible, bool raise)> desktop_window;
+    // Detaching ends only the current OpenVR session. A desktop quit
+    // ends the entire process, even when companion mode is active.
+    enum class DesktopAction { Continue, Detach, Quit };
+    std::function<DesktopAction(bool ready, bool visible, bool raise)> desktop_window;
     // Wait up to the given milliseconds for a desktop editor event or animation.
     std::function<bool(int)> desktop_wait;
     // Desktop entry point excludes its status window and absent focus.

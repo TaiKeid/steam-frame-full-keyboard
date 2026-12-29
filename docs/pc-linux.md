@@ -8,7 +8,7 @@ Launch **FullKeyboard** to type into the focused PC application through KDE Plas
 2. Start SteamVR and connect your headset. If using Steam Frame, enter PC VR. Full Keyboard connects automatically. Approve the desktop keyboard control request. The window should say **PC typing** and **Ready**.
 3. In SteamVR, open **Desktop**, focus an empty document in a PC application and press the Desktop keyboard button once. Steam's keyboard may appear briefly. Test typing, Shift, a held arrow, and Ctrl+A. Try another language and an emoji. Steam’s streamed dashboard search uses Steam’s own keyboard. Full Keyboard keeps the Steam Frame panel hidden for this request. Other applications’ own VR keyboard requests stay native.
 4. **Focus mode** keeps the panel visible when switching dashboard pages. PC typing pauses on other Steam pages. **Stay open over apps** allows typing into the focused PC app after closing the dashboard. Both switches save immediately. Outside the dashboard, SteamVR Input supplies the pointer and trigger for Valve Index, Oculus Touch (including Quest when reported as Touch) and Vive controllers. Steam Frame controllers retain the component-based pointer. For other controller profiles, bind the **Stay open over apps** aim and click actions in SteamVR or reopen the dashboard to use its laser. Trigger presses can also reach the game underneath.
-5. Press **×** in VR to dismiss just the panel. Summon it again with the same Desktop button. **Settings → Use Steam keyboard** gives the request back to Steam when Desktop is selected. Close the **PC window**, choose **Settings → Quit Full Keyboard**, or exit SteamVR to quit the app.
+5. Press **×** in VR to dismiss just the panel. Summon it again with the same Desktop button. **Settings → Use Steam keyboard** gives the request back to Steam when Desktop is selected. By default, closing the **PC window**, choosing **Settings → Quit Full Keyboard**, or exiting SteamVR quits the app.
 
 The top-level `FullKeyboard` points to the keyboard executable in `bin`. Keep it together with `bin`, `lib`, `share` and the manifest. The background guard runs as a separate process of the same executable.
 
@@ -31,7 +31,9 @@ To change the distance, hold the movement line and push that hand's thumbstick u
 
 ## Editing settings on the PC
 
-Choose **Settings** in the PC window. The PC and VR views open independently and edit the same draft. **Apply** in either saves the shared changes and closes both. **Cancel** in the PC editor discards the draft and closes both. Closing the main status window still quits the app.
+Choose **Settings** in the PC window. The PC and VR views open independently and edit the same draft. **Apply** in either saves the shared changes and closes both. **Cancel** in the PC editor discards the draft and closes both. Closing the main status window quits the app unless **Companion mode** is enabled.
+
+The main window’s **Companion mode** checkbox starts off and saves immediately on this PC. The **?** button explains the option. When enabled, Full Keyboard stays open between SteamVR sessions. Closing the main window hides it in the system tray. If the desktop has no tray, the window minimizes instead. Click the tray icon or launch Full Keyboard again to restore the window. Right-click the icon and choose **Quit Full Keyboard** to exit.
 
 - Use the mouse wheel or drag the scrollbar in long lists. Press **Esc** or click outside an open dropdown to dismiss it.
 - In **Languages and Layouts → Additional languages**, choose a layout and search for a language by name. Drag a language to the insertion line in **Cycle order**, drag within the list to reorder, or drop on **Main language** to change the default. Drag an entry back to the available list to remove it. Press **Esc** to cancel a drag.
@@ -89,7 +91,7 @@ On Linux the PC checks the remote SteamVR headset identity against the pairing. 
 
 ## Optional startup
 
-Each launch waits for one SteamVR session and exits when that session ends. To register this folder for future sessions, run `./FullKeyboard --enable-autostart` while SteamVR is running. Before moving or deleting the folder, use `./FullKeyboard --disable-autostart` from the same location. These commands only configure startup. SteamVR starts the same PC typing app, subject to the same keyboard permission.
+With **Companion mode** off, each launch waits for one SteamVR session and exits when that session ends. To register this folder for future sessions, run `./FullKeyboard --enable-autostart` while SteamVR is running. Before moving or deleting the folder, use `./FullKeyboard --disable-autostart` from the same location. These commands only configure startup. SteamVR starts the same PC typing app, subject to the same keyboard permission.
 
 ## Checks
 

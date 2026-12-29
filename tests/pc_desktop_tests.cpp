@@ -269,7 +269,14 @@ void startup(const fs::path& proc) {
     check(early.poll(9) == Phase::Connect, "already running SteamVR missed");
     early.attached();
     check(late.poll(10) == Phase::Attached && early.poll(10) == Phase::Attached, "duplicate attach");
+    Watch companion(proc);
+    check(companion.poll(9) == Phase::Connect, "companion missed SteamVR");
+    companion.attached();
+    companion.wait_for_restart();
+    check(companion.poll(10) == Phase::Waiting && !companion.connected(),
+          "reattached to the server still quitting");
     process(43, "vrserver", 13);
+    check(companion.poll(11) == Phase::Connect, "companion missed a new server at the same PID");
     check(late.poll(11) == Phase::Finished && early.poll(11) == Phase::Finished,
           "server restart recycled old launch");
     Watch clean(proc);
@@ -277,8 +284,13 @@ void startup(const fs::path& proc) {
     clean.attached();
     fs::remove(proc / "43/stat");
     check(clean.poll(13) == Phase::Finished, "server disappearance ignored");
+    companion.attached();
+    check(companion.poll(13) == Phase::Finished, "lost server was not detached");
+    companion.wait_for_restart();
+    check(companion.poll(13.1) == Phase::Waiting, "companion ended between sessions");
     process(43, "vrserver", 14);
     check(clean.poll(14) == Phase::Finished, "session reopened after shutdown");
+    check(companion.poll(14) == Phase::Connect, "companion did not reattach after server loss");
 }
 void receiver() {
     struct Temp {

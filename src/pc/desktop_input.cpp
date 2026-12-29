@@ -176,6 +176,12 @@ void DesktopInput::release_all() {
     }
     held_.clear();
 }
+void DesktopInput::disconnect() {
+    cancel_text();
+    end(Status::WaitingForVR);
+    read_focus_ = {};
+    target_ = {};
+}
 void DesktopInput::end(Status reason) {
     reset_ |= ready() || !held_.empty();
     status_ = reason;

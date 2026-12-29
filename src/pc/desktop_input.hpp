@@ -32,6 +32,7 @@ class DesktopInput final : public KeySink {
     ~DesktopInput() override;
     // Open the keyboard-only portal only after OpenVR attached.
     void request_access();
+    void disconnect();
     const ModeTarget& target() const { return target_; }
     bool ctrl_shift_u() const { return modes_.ctrl_shift_u(); }
     bool set_ctrl_shift_u(bool enabled) { return modes_.set_ctrl_shift_u(enabled); }
