@@ -510,6 +510,19 @@ while data:=peer.recv(65536):
     NullSink sink;
     App app(opts, sink);
     app.set_interaction_active(false);
+    const auto standard_meta_keys = [&] {
+        const auto& keys = app.view().layout->keys;
+        const auto has = [&](const char* action, Icon icon) {
+            return std::any_of(keys.begin(), keys.end(), [&](const Key& key) {
+                return key.action_kind == ActionKind::Key && key.action == action && key.icon == icon;
+            });
+        };
+        return has("MetaLeft", Icon::SteamFrame) && has("MetaRight", Icon::SteamOS);
+    };
+    check(standard_meta_keys(), "PC startup must use the standard Meta key pair");
+    app.reload();
+    app.tick(1);
+    check(standard_meta_keys(), "reloading configs must keep the standard Meta key pair");
     pc::StatusWindow window(pc::InputStatus::WaitingForVR);
     pc::ModeOverrides stored{{"Other", pc::UnicodeMode::Direct}};
     bool global_mode = true;
@@ -582,6 +595,22 @@ while data:=peer.recv(65536):
         }
         throw std::runtime_error("missing desktop field");
     };
+    auto dictation = [&]() -> const SettingField& {
+        for (const auto& card : app.settings_fields().cards()) {
+            for (const auto& f : card.fields) {
+                if (f.id == "dictation") {
+                    return f;
+                }
+            }
+        }
+        throw std::runtime_error("missing dictation options");
+    };
+    const auto& options = dictation().choices;
+    check(options.size() == 3 && options[1].id == "device" &&
+              options[1].name == app.localization().text("setting.dictation.pc") &&
+              options[2].id == "server" &&
+              options[2].name == app.localization().text("setting.dictation.server"),
+          "PC labels must preserve the saved dictation modes");
     using Page = App::DesktopPage;
     click(760, 125);
     check(app.desktop_page() == Page::Fields, "dropdown navigated away");

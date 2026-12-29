@@ -74,7 +74,7 @@ enum class Icon {
     Clear,
     // Empties a text field: a circled cross.
     ClearText,
-    // Dictation icons distinguish the headset from the user's own server.
+    // Dictation distinguishes local headset or PC recognition from a server.
     Mic,
     Undo,
     // The Japanese flick ↶ (Gboard's 逆トグル／戻す), which acts on the reading,
@@ -88,6 +88,7 @@ enum class Icon {
     ChevronUp,
     Headset,
     Computer,
+    Server,
     Eraser,
     Reset,
     Swipe,

@@ -745,7 +745,7 @@ void SettingsWindow::navigation(cairo_t* cr) {
             fields(cr, *card);
         }
     }
-    button(cr, {257, 591, 118, 40}, "Reload", "reload", {ControlKind::Reload});
+    button(cr, {257, 591, 155, 40}, "Reload configs", "reload", {ControlKind::Reload});
     button(cr, {683, 591, 118, 40}, "Cancel", "close");
     button(cr, {813, 591, 118, 40}, "Apply", "apply", {ControlKind::Apply}, true,
            app_.desktop_apply_enabled());

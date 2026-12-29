@@ -246,6 +246,7 @@ class App {
     // target: presses end, but text and keys already accepted still arrive,
     // and a held tap or flick types as if let go.
     void release_input(bool discard_composition = true);
+    void desktop_pointer_changed();
     // Sleep ends active delivery and capture, but keeps editor/configuration
     // drafts. No Send or queued key may continue merely because input resumes.
     // `asleep`: the system slept; otherwise the headset was taken off.

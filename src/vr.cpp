@@ -4092,7 +4092,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
             // text already accepted for the same target.
             stop_drag();
             if (app.options().input == InputBackend::DesktopPortal) {
-                app.cancel(true, "desktop pointer mode changed");
+                app.desktop_pointer_changed();
             } else {
                 app.release_input(false);
             }

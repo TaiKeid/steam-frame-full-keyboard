@@ -12,6 +12,10 @@ Launch **FullKeyboard** to type into the focused PC application through KDE Plas
 
 The top-level `FullKeyboard` points to the keyboard executable in `bin`. Keep it together with `bin`, `lib`, `share` and the manifest. The background guard runs as a separate process of the same executable.
 
+### Meta keys
+
+The standard layouts use the same Meta keys on every system. The left key shows the Steam Frame symbol and the right key shows the SteamOS symbol. Both keep their usual key actions.
+
 ### PC data
 
 | Data | Location |
@@ -33,7 +37,7 @@ Choose **Settings** in the PC window. The PC and VR views open independently and
 - You can also click **+** to add a language, the arrows to reorder, **×** to remove, or a name in the cycle to swap it with the main language.
 - In **General → Theme**, click a preview to select it. The gallery stays open so you can compare themes. Go back to keep editing or choose **Apply** to save.
 - In **Typing**, turn on **Haptic sounds** to choose the effect and volume on the two segmented controls. The PC mixer lists clicks and previews as **Full Keyboard** application audio. They follow the selected playback device, including VR Link, independently of notification sounds.
-- In **Dictation**, review the model size before confirming a download. The model row shows its progress and lets you cancel it.
+- In **Dictation**, choose **This PC** for local recognition or **Self-hosted** for a speech server. A monitor identifies local recognition and a server icon identifies self-hosted recognition. Review the model size before confirming a download. The model row shows its progress and lets you cancel it.
 
 With **Grab to move** enabled, point at the panel before squeezing the grip. The movement line stays available on PC, including when the dashboard reserves a controller's grip.
 

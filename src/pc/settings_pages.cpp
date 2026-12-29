@@ -395,7 +395,7 @@ void SettingsWindow::modes(cairo_t* cr) {
     }
     end_list(cr, body_);
     if (save_error_) {
-        label(cr, "Could not save this mode.", {396, 590, 268, 42}, 13, warning);
+        label(cr, "Could not save this mode.", {425, 590, 244, 42}, 13, warning);
     }
 }
 void SettingsWindow::dialog(cairo_t* cr) {

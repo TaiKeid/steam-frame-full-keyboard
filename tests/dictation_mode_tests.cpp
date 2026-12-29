@@ -1405,6 +1405,52 @@ void direction_tests() {
 
 // Type as I speak: phrases go straight to the target from the normal keyboard.
 void direct_tests() {
+    for (bool switch_window : {false, true}) {
+        TemporaryDirectory temp;
+        Options opts;
+        opts.config_dir = temp.path;
+        opts.mode = Mode::Vr;
+        opts.input = InputBackend::DesktopPortal;
+        opts.steamvr_desktop = opts.start_enabled = true;
+        use_fake_helper(opts, temp.path, "long");
+        write_config(temp.path,
+                     R"(,"dictation":"server","dictation_server":"127.0.0.1","dictation_direct":true)");
+        struct Desktop : Sink {
+            std::uint64_t serial{1};
+            bool reset{};
+            std::uint64_t focus_serial() const override { return serial; }
+            bool take_input_reset() override { return std::exchange(reset, false); }
+        } sink;
+        sink.window = 1;
+        App app(opts, sink);
+        sink.busy = sink.between_characters = true;
+        press(app, "Dictation");
+        press(app, "Dictation");
+        wait_until(app, [&] { return sink.commit_attempts > 0; });
+        if (switch_window) {
+            sink.acknowledged = 5;
+            ++sink.serial;
+            sink.reset = true;
+            settle(app);
+            require(app.view().status_card && sink.text.empty(),
+                    "activation must retain speech for retry");
+        } else {
+            app.desktop_pointer_changed();
+        }
+        sink.busy = false;
+        if (switch_window) {
+            press(app, "Enter");
+        }
+        settle(app);
+        std::string joined;
+        for (const auto& piece : sink.text) {
+            joined += piece;
+        }
+        const std::string phrase =
+            "This phrase is much longer than thirty-two characters, so it goes out in pieces.";
+        require(joined == phrase.substr(switch_window ? 5 : 0) && sink.keys.empty(),
+                "portal handoff must recover speech without replaying Enter or the prefix");
+    }
     TemporaryDirectory directory;
     Options options;
     options.config_dir = directory.path;
@@ -4077,6 +4123,39 @@ void device_tests() {
 
 // The server's fallback to the device: offered as a switch, it needs the
 // model, configures the helper with both, and marks fallback text quietly.
+void pc_dictation_badges() {
+    TemporaryDirectory directory;
+    Options options;
+    options.config_dir = directory.path;
+    options.models_dir = directory.path / "models";
+    options.mode = Mode::Vr;
+    options.input = InputBackend::DesktopPortal;
+    options.steamvr_desktop = true;
+    options.start_enabled = true;
+    fs::create_directories(options.models_dir);
+    installed_model(options.models_dir / "ggml-small-q8_0.bin");
+    use_fake_helper(options, directory.path, "fallback");
+    Sink sink;
+    write_config(directory.path, R"(,"dictation":"device")");
+    {
+        App app(options, sink);
+        require(app.view().dictation_where == Icon::Computer, "This PC shows a monitor");
+    }
+    write_config(directory.path,
+                 R"(,"dictation":"server","dictation_server":"127.0.0.1","dictation_fallback":true)");
+    App app(options, sink);
+    require(app.view().dictation_where == Icon::Server,
+            "PC self-hosting uses the same server badge as Frame");
+    open_editor(app);
+    wait_until(app, [&] { return !editor_text(app).empty(); });
+    require(app.view().dictation_where == Icon::Computer &&
+                app.view().dictation->where == Icon::Computer,
+            "local fallback uses a monitor on both PC surfaces");
+    app.tick(10000000001.0);
+    require(app.view().dictation_where == Icon::Server && app.view().dictation->where == Icon::Server,
+            "after retry both PC surfaces return to the server");
+}
+
 void fallback_tests() {
     TemporaryDirectory directory;
     Options options;
@@ -4135,7 +4214,7 @@ void fallback_tests() {
     click(app, "confirm-cancel");
     click(app, "apply");
     require(!app.view().confirm, "a model already there needs no download");
-    require(app.view().dictation_where == Icon::Computer, "self-hosted, the mic key shows the computer");
+    require(app.view().dictation_where == Icon::Server, "self-hosted, the mic key shows the server");
     open_editor(app);
     wait_until(app, [&] { return !editor_text(app).empty(); });
     require(configures(directory.path).find(R"("fallback": true)") != std::string::npos &&
@@ -4146,11 +4225,10 @@ void fallback_tests() {
     open_settings(app);
     click(app, "dictation-fallback");
     click(app, "apply");
-    require(app.view().dictation_where == Icon::Computer &&
-                app.view().dictation->where == Icon::Computer,
+    require(app.view().dictation_where == Icon::Server && app.view().dictation->where == Icon::Server,
             "disabling fallback restores both server indicators before the next phrase");
     press(app, "Dictation");
-    require(app.listening() && app.view().dictation->where == Icon::Computer,
+    require(app.listening() && app.view().dictation->where == Icon::Server,
             "resumed server-only recording never advertises local recognition");
 }
 
@@ -4188,8 +4266,8 @@ void fallback_route_tests() {
             require(app.view().dictation_where == Icon::Headset, "active retry reports the headset");
             app.tick(10000000001.0);
         }
-        require(app.view().dictation_where == Icon::Computer &&
-                    app.view().dictation->where == Icon::Computer,
+        require(app.view().dictation_where == Icon::Server &&
+                    app.view().dictation->where == Icon::Server,
                 "an expired or superseded route cannot label a remote capture as local");
     }
 }
@@ -7225,7 +7303,7 @@ void reload_tests() {
     app.tick(clock += .02);
     require(app.dictation_open() && label() == "Quit",
             "after Reload the open editor's keys follow the edited layout");
-    require(app.view().dictation->where == Icon::Computer,
+    require(app.view().dictation->where == Icon::Server,
             "the self-hosted server indicator stays visible");
 }
 
@@ -7626,6 +7704,7 @@ int main(int argc, char** argv) {
         dropped_phrase_repaint_test();
         upgrade_during_capture_test();
         partial_model_test();
+        pc_dictation_badges();
         fallback_tests();
         fallback_route_tests();
         microphone_tests();

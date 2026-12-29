@@ -897,10 +897,11 @@ void App::update_settings_ui() {
         !address.empty() && !server_test_.pending() && (!dictation_ || dictation_->ready_to_start());
     // On device (docs/dictation.md, On-device recognition): the model's row
     // and its development format.
+    const auto local_label = pc_desktop() ? tr("setting.dictation.pc") : tr("setting.dictation.device");
     std::vector<SettingField> dictation_fields{field(
         ControlKind::ChooseDictation, dropdown("dictation", tr("setting.dictation"), pending_dictation_,
                                                {{"off", tr("setting.dictation.off")},
-                                                {"device", tr("setting.dictation.device")},
+                                                {"device", local_label},
                                                 {"server", tr("setting.dictation.server")}}))};
     const bool device = pending_dictation_ == "device", server_mode = pending_dictation_ == "server";
     if (server_mode) {
@@ -908,7 +909,9 @@ void App::update_settings_ui() {
         dictation_fields.push_back(test);
         dictation_fields.push_back(
             field(ControlKind::DictationFallback,
-                  checkbox("dictation-fallback", tr("setting.dictation-fallback"),
+                  checkbox("dictation-fallback",
+                           pc_desktop() ? tr("setting.dictation-fallback-pc")
+                                        : tr("setting.dictation-fallback"),
                            pending_dictation_fallback_, runners_.whisper || pending_dictation_fallback_,
                            tr("setting.dictation-fallback.note"))));
     }
@@ -2893,6 +2896,21 @@ void App::cancel(bool discard_composition, const char* run_end) {
 }
 void App::release_input(bool discard_composition) {
     end_input(discard_composition, false);
+}
+void App::desktop_pointer_changed() {
+    // Switching between SteamVR's laser and the scene does not itself change
+    // the speech destination. Revalidate it before releasing any taps.
+    refresh_typing();
+    if (output_.enabled() && output_.focus().window &&
+        ((direct_active() && direct_destination_ && *direct_destination_ == output_.focus()) ||
+         (sending_ && sending_->destination == output_.focus()))) {
+        release_input(false);
+    } else {
+        if (direct_active()) {
+            pause_direct_for_target(window_status);
+        }
+        cancel(true, "desktop pointer mode changed");
+    }
 }
 void App::finish_held_taps(std::optional<unsigned> keep, bool undo) {
     if (key_flick_ && key_flick_->pointer != keep) {
@@ -5141,6 +5159,12 @@ void App::refresh_typing() {
     const bool can_resume = output_.can_resume();
     if (reset || (backend_ready_ && !ready)) {
         native_num_requested_.reset();
+        // The portal reports window activations as resets. Collect the
+        // delivered prefix before cancel() clears the output queue.
+        if (options_.input == InputBackend::DesktopPortal && direct_active() &&
+            direct_destination_ && destination_moved(*direct_destination_)) {
+            pause_direct_for_target(window_status);
+        }
         // Clear UI holds even if input was already disabled by a hidden dashboard.
         // The backend has released its keys; never replay those holds on resume.
         cancel();
@@ -10643,16 +10667,12 @@ void App::invalidate_dictation_route() {
 }
 
 Icon App::recognition_place() const {
-    if (settings_.dictation == "device") {
-        return Icon::Headset;
+    const bool server = settings_.dictation == "server";
+    if (settings_.dictation == "device" ||
+        (server && settings_.dictation_fallback && fallback_until_ > 0)) {
+        return pc_desktop() ? Icon::Computer : Icon::Headset;
     }
-    if (settings_.dictation != "server") {
-        return Icon::None;
-    }
-    if (settings_.dictation_fallback && fallback_until_ > 0) {
-        return Icon::Headset;
-    }
-    return Icon::Computer;
+    return server ? Icon::Server : Icon::None;
 }
 
 bool App::recognizing() const {

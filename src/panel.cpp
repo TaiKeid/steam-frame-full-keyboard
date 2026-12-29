@@ -1086,6 +1086,16 @@ void draw_icon(cairo_t* cr, Icon icon, Rect bounds, Color color, double size = 2
         line(10, -1, 12.5, -1);
         break;
     }
+    case Icon::Server:
+        // Two drive bays with a status light, still distinct on the small mic badge.
+        cairo_set_line_width(cr, 2);
+        for (double y : {-9., 2.}) {
+            rounded(cr, {-10, y, 20, 7}, 1.7);
+            cairo_stroke(cr);
+            cairo_arc(cr, -5.7, y + 3.5, 1.4, 0, 2 * pi);
+            cairo_fill(cr);
+        }
+        break;
     case Icon::Computer:
         // A monitor on a stand.
         rounded(cr, {-10, -8, 20, 13}, 2);
