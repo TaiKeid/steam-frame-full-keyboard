@@ -297,36 +297,7 @@ App::App(const Options& options, KeySink& sink, SettingsWriter::Write write_pref
     rebuild_cycle_entries();
     pending_favorites_ = settings_.favorites;
     remember_languages();
-    pending_hide_numpad_ = settings_.hide_numpad;
-    pending_background_surface_ = settings_.background_surface;
-    pending_hover_fade_ = settings_.hover_fade;
-    pending_curved_keyboard_ = settings_.curved_keyboard;
-    pending_haptic_sounds_ = settings_.haptic_sounds;
-    pending_haptic_effect_ = settings_.haptic_effect;
-    pending_haptic_volume_ = settings_.haptic_volume;
-    pending_use_drag_to_move_ = settings_.use_drag_to_move;
-    pending_auto_leveling_ = settings_.auto_leveling;
-    pending_vibration_ = settings_.vibration;
-    pending_replace_native_keyboard_ = settings_.replace_native_keyboard;
-    pending_start_with_steamos_ = settings_.start_with_steamos;
-    pending_streaming_support_ = settings_.streaming_support && settings_.replace_native_keyboard;
-    streaming_touched_ = false;
-    pending_remember_last_language_ = settings_.remember_last_language;
-    pending_swipe_typing_ = settings_.swipe_typing;
-    pending_typing_suggestions_ = settings_.typing_suggestions;
-    pending_key_flicks_ = settings_.key_flicks;
-    pending_key_flick_distance_ = settings_.key_flick_distance;
-    pending_swipe_auto_space_ = settings_.swipe_auto_space;
-    pending_swipe_backspace_word_ = settings_.swipe_backspace_word;
-    pending_emoji_close_on_select_ = settings_.emoji_close_on_select;
-    pending_flick_only_ = settings_.flick_only;
-    pending_flick_katakana_ = settings_.flick_katakana;
-    pending_extended_key_collision_ = settings_.extended_key_collision;
-    pending_shortcuts_ = settings_.shortcuts;
-    pending_hide_empty_profiles_ = settings_.hide_empty_profiles;
-    pending_debug_mark_anthy_ = debug_mark_anthy_;
-    pending_debug_key_outlines_ = debug_key_outlines_;
-    pending_debug_interface_language_ = debug_interface_language_;
+    reset_draft_values();
     // Emoji from the system's IBus dictionary, as phones offer them (ねこ → 🐈).
     composition_.set_emoji([](const std::vector<std::string>& words) { return emoji_for(words, 4); });
     japanese_words_ = JapaneseWords(data_resource(options_.data_dir, "japanese/words.tsv"));
@@ -364,15 +335,6 @@ App::App(const Options& options, KeySink& sink, SettingsWriter::Write write_pref
     }
     sync_mozc();
     sync_chinese();
-    pending_focus_tooltip_ = settings_.focus_tooltip;
-    pending_desktop_unicode_paste_ = settings_.desktop_unicode_paste;
-    pending_dictation_send_gap_ = dictation_gap();
-    pending_dictation_send_paste_ = settings_.dictation_send_paste;
-    pending_dictation_direct_ = settings_.dictation_direct;
-    pending_dictation_ = settings_.dictation;
-    pending_dictation_server_ = settings_.dictation_server;
-    pending_dictation_fallback_ = settings_.dictation_fallback;
-    pending_dictation_device_model_ = settings_.dictation_device_model;
     emoji_preferences_ = emoji_saved_ = load_emoji_preferences(options_.config_dir / "emoji.json");
     load_shortcuts();
     configure_bar();
@@ -1828,8 +1790,8 @@ const std::vector<KeyArea>& App::all_key_areas(const PanelView& view) const {
     return key_areas_->areas;
 }
 bool App::scroll(unsigned pointer, double dx, double dy) {
-    if (address_ || confirm_ != Confirm::None) {
-        return false; // nothing under a popup scrolls
+    if (settings_open_ && (address_ || confirm_ != Confirm::None)) {
+        return false; // Only a dialog visible on this surface owns its scroll.
     }
     if (editor_screen()) {
         return editor_scroll(pointer, dx, dy);
@@ -3650,8 +3612,63 @@ void App::desktop_settings_action(const ControlAction& command) {
     }
     dirty = true;
 }
+// Initialize and compare the same controls. Navigation, canceled dialogs and
+// toggling a switch back to its saved value leave no draft for sync to protect.
+template <class Self, class Visit> void App::visit_draft_values(Self& app, Visit visit) {
+    const auto& s = app.settings_;
+    visit(app.pending_hide_numpad_, s.hide_numpad);
+    visit(app.pending_background_surface_, s.background_surface);
+    visit(app.pending_hover_fade_, s.hover_fade);
+    visit(app.pending_curved_keyboard_, s.curved_keyboard);
+    visit(app.pending_haptic_sounds_, s.haptic_sounds);
+    visit(app.pending_haptic_effect_, s.haptic_effect);
+    visit(app.pending_haptic_volume_, s.haptic_volume);
+    visit(app.pending_use_drag_to_move_, s.use_drag_to_move);
+    visit(app.pending_auto_leveling_, s.auto_leveling);
+    visit(app.pending_vibration_, s.vibration);
+    visit(app.pending_replace_native_keyboard_, s.replace_native_keyboard);
+    visit(app.pending_start_with_steamos_, s.start_with_steamos);
+    visit(app.pending_streaming_support_, s.streaming_support && s.replace_native_keyboard);
+    visit(app.pending_remember_last_language_, s.remember_last_language);
+    visit(app.pending_swipe_typing_, s.swipe_typing);
+    visit(app.pending_typing_suggestions_, s.typing_suggestions);
+    visit(app.pending_key_flicks_, s.key_flicks);
+    visit(app.pending_key_flick_distance_, s.key_flick_distance);
+    visit(app.pending_swipe_auto_space_, s.swipe_auto_space);
+    visit(app.pending_swipe_backspace_word_, s.swipe_backspace_word);
+    visit(app.pending_emoji_close_on_select_, s.emoji_close_on_select);
+    visit(app.pending_flick_only_, s.flick_only);
+    visit(app.pending_flick_katakana_, s.flick_katakana);
+    visit(app.pending_extended_key_collision_, s.extended_key_collision);
+    visit(app.pending_shortcuts_, s.shortcuts);
+    visit(app.pending_hide_empty_profiles_, s.hide_empty_profiles);
+    visit(app.pending_debug_mark_anthy_, app.debug_mark_anthy_);
+    visit(app.pending_debug_key_outlines_, app.debug_key_outlines_);
+    visit(app.pending_debug_interface_language_, app.debug_interface_language_);
+    visit(app.pending_focus_tooltip_, s.focus_tooltip);
+    visit(app.pending_desktop_unicode_paste_, s.desktop_unicode_paste);
+    visit(app.pending_dictation_send_gap_, app.dictation_gap());
+    visit(app.pending_dictation_send_paste_, s.dictation_send_paste);
+    visit(app.pending_dictation_direct_, s.dictation_direct);
+    visit(app.pending_dictation_, s.dictation);
+    visit(app.pending_dictation_server_, s.dictation_server);
+    visit(app.pending_dictation_fallback_, s.dictation_fallback);
+    visit(app.pending_dictation_device_model_, s.dictation_device_model);
+}
+void App::reset_draft_values() {
+    visit_draft_values(*this, [](auto& pending, const auto& saved) { pending = saved; });
+    streaming_touched_ = false;
+}
+bool App::settings_draft_changed() const {
+    if (pending_ != saved_main_ || (languages_edited_ && languages_changed())) {
+        return true;
+    }
+    bool changed = false;
+    visit_draft_values(
+        *this, [&](const auto& pending, const auto& saved) { changed = changed || pending != saved; });
+    return changed;
+}
 void App::begin_settings_draft() {
-    settings_edited_ = false;
     address_.reset();
     confirm_ = Confirm::None;
     leave_saves_languages_.reset();
@@ -3662,48 +3679,10 @@ void App::begin_settings_draft() {
     pending_ = main_selection();
     pending_favorites_ = settings_.favorites;
     remember_languages();
-    pending_hide_numpad_ = settings_.hide_numpad;
-    pending_background_surface_ = settings_.background_surface;
-    pending_hover_fade_ = settings_.hover_fade;
-    pending_curved_keyboard_ = settings_.curved_keyboard;
-    pending_haptic_sounds_ = settings_.haptic_sounds;
-    pending_haptic_effect_ = settings_.haptic_effect;
-    pending_haptic_volume_ = settings_.haptic_volume;
-    pending_use_drag_to_move_ = settings_.use_drag_to_move;
-    pending_auto_leveling_ = settings_.auto_leveling;
-    pending_vibration_ = settings_.vibration;
-    pending_replace_native_keyboard_ = settings_.replace_native_keyboard;
-    pending_start_with_steamos_ = settings_.start_with_steamos;
-    pending_streaming_support_ = settings_.streaming_support && settings_.replace_native_keyboard;
-    streaming_touched_ = false;
-    pending_remember_last_language_ = settings_.remember_last_language;
-    pending_swipe_typing_ = settings_.swipe_typing;
-    pending_typing_suggestions_ = settings_.typing_suggestions;
-    pending_key_flicks_ = settings_.key_flicks;
-    pending_key_flick_distance_ = settings_.key_flick_distance;
-    pending_swipe_auto_space_ = settings_.swipe_auto_space;
-    pending_swipe_backspace_word_ = settings_.swipe_backspace_word;
-    pending_emoji_close_on_select_ = settings_.emoji_close_on_select;
-    pending_flick_only_ = settings_.flick_only;
-    pending_flick_katakana_ = settings_.flick_katakana;
-    pending_extended_key_collision_ = settings_.extended_key_collision;
-    pending_shortcuts_ = settings_.shortcuts;
-    pending_hide_empty_profiles_ = settings_.hide_empty_profiles;
-    pending_debug_mark_anthy_ = debug_mark_anthy_;
-    pending_debug_key_outlines_ = debug_key_outlines_;
-    pending_debug_interface_language_ = debug_interface_language_;
+    reset_draft_values();
     learned_ = anthy_learned() || !next_words_.empty() || !japanese_choices_.empty() ||
                !japanese_completions_.empty() ||
                (!mozc_server_.empty() && mozc_learned(options_.config_dir));
-    pending_focus_tooltip_ = settings_.focus_tooltip;
-    pending_desktop_unicode_paste_ = settings_.desktop_unicode_paste;
-    pending_dictation_send_gap_ = dictation_gap();
-    pending_dictation_send_paste_ = settings_.dictation_send_paste;
-    pending_dictation_direct_ = settings_.dictation_direct;
-    pending_dictation_ = settings_.dictation;
-    pending_dictation_server_ = settings_.dictation_server;
-    pending_dictation_fallback_ = settings_.dictation_fallback;
-    pending_dictation_device_model_ = settings_.dictation_device_model;
     follow_interface_language(); // Steam's language may have changed meanwhile.
     update_settings_ui();
     settings_ui_.reset();
@@ -4256,45 +4235,7 @@ void App::reload() {
     pending_ = main_selection();
     pending_favorites_ = settings_.favorites;
     remember_languages();
-    pending_hide_numpad_ = settings_.hide_numpad;
-    pending_background_surface_ = settings_.background_surface;
-    pending_hover_fade_ = settings_.hover_fade;
-    pending_curved_keyboard_ = settings_.curved_keyboard;
-    pending_haptic_sounds_ = settings_.haptic_sounds;
-    pending_haptic_effect_ = settings_.haptic_effect;
-    pending_haptic_volume_ = settings_.haptic_volume;
-    pending_use_drag_to_move_ = settings_.use_drag_to_move;
-    pending_auto_leveling_ = settings_.auto_leveling;
-    pending_vibration_ = settings_.vibration;
-    pending_replace_native_keyboard_ = settings_.replace_native_keyboard;
-    pending_start_with_steamos_ = settings_.start_with_steamos;
-    pending_streaming_support_ = settings_.streaming_support && settings_.replace_native_keyboard;
-    streaming_touched_ = false;
-    pending_remember_last_language_ = settings_.remember_last_language;
-    pending_swipe_typing_ = settings_.swipe_typing;
-    pending_typing_suggestions_ = settings_.typing_suggestions;
-    pending_key_flicks_ = settings_.key_flicks;
-    pending_key_flick_distance_ = settings_.key_flick_distance;
-    pending_swipe_auto_space_ = settings_.swipe_auto_space;
-    pending_swipe_backspace_word_ = settings_.swipe_backspace_word;
-    pending_emoji_close_on_select_ = settings_.emoji_close_on_select;
-    pending_flick_only_ = settings_.flick_only;
-    pending_flick_katakana_ = settings_.flick_katakana;
-    pending_extended_key_collision_ = settings_.extended_key_collision;
-    pending_shortcuts_ = settings_.shortcuts;
-    pending_hide_empty_profiles_ = settings_.hide_empty_profiles;
-    pending_debug_mark_anthy_ = debug_mark_anthy_;
-    pending_debug_key_outlines_ = debug_key_outlines_;
-    pending_debug_interface_language_ = debug_interface_language_;
-    pending_focus_tooltip_ = settings_.focus_tooltip;
-    pending_desktop_unicode_paste_ = settings_.desktop_unicode_paste;
-    pending_dictation_send_gap_ = dictation_gap();
-    pending_dictation_send_paste_ = settings_.dictation_send_paste;
-    pending_dictation_direct_ = settings_.dictation_direct;
-    pending_dictation_ = settings_.dictation;
-    pending_dictation_server_ = settings_.dictation_server;
-    pending_dictation_fallback_ = settings_.dictation_fallback;
-    pending_dictation_device_model_ = settings_.dictation_device_model;
+    reset_draft_values();
     // Settings is rebuilt in the language now, so after the pending choices,
     // or one naming a removed language file would be looked up.
     interface_shown_.clear();
@@ -6921,12 +6862,6 @@ void App::action(const ControlAction& command) {
         }
         return;
     }
-    // A sync may refresh an open, untouched Settings view. Never replace
-    // an edit, a dialog or a language-management gesture on either surface.
-    if ((settings_open_ || desktop_settings_) && command.kind != ControlKind::Settings &&
-        command.kind != ControlKind::ToggleDropdown && command.kind != ControlKind::MoveHandle) {
-        settings_edited_ = true;
-    }
     // Dialogs reuse the same button IDs. A release or deferred click may
     // answer only the question and model that were displayed on press.
     if ((command.kind == ControlKind::ConfirmAccept || command.kind == ControlKind::ConfirmCancel) &&
@@ -9494,12 +9429,17 @@ void App::close_panel() {
     close_emoji();
     set_interaction_active(false);
     if (resident_replacement()) {
-        desktop_settings_ = false;
-        settings_open_ = false;
-        address_.reset();
-        confirm_ = Confirm::None;
-        languages_.reset();
-        themes_.reset();
+        // Closing VR Settings discards the shared draft. Dismissing the
+        // typing panel leaves an independent desktop editor and its dialog.
+        if (settings_open_ || !desktop_settings_) {
+            desktop_settings_ = false;
+            settings_open_ = false;
+            address_.reset();
+            confirm_ = Confirm::None;
+            leave_saves_languages_.reset();
+            languages_.reset();
+            themes_.reset();
+        }
         dismiss_requested_ = true;
         host_.user_hide = hosted(); // the shell decides whether it shows again
     } else {
@@ -9666,11 +9606,14 @@ std::optional<ScrollRoom> App::scroll_room(unsigned pointer) const {
     if (editor_screen()) {
         return editor_scroll_room(x, y);
     }
+    if (settings_open_ && (address_ || confirm_ != Confirm::None)) {
+        return {};
+    }
     if (settings_open_ && languages_) {
-        return address_ || confirm_ != Confirm::None ? std::nullopt : languages_scroll_room(x, y);
+        return languages_scroll_room(x, y);
     }
     if (settings_open_ && themes_) {
-        return address_ || confirm_ != Confirm::None ? std::nullopt : themes_scroll_room(x, y);
+        return themes_scroll_room(x, y);
     }
     if (settings_open_) {
         // Settings rarely overflows; its ends are not worth tracking.

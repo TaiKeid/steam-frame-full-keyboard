@@ -345,16 +345,18 @@ void receiver() {
         pc::StatusWindow host;
         pc::SettingsWindow editor(app);
         check(!app.view().settings && app.desktop_settings_open(), "opening desktop settings opened VR");
-        const auto click = [&](int x, int y) {
+        const auto mouse = [&](int x, int y, Uint32 type) {
             SDL_Event e{};
             e.button.windowID = SDL_GetWindowID(editor.handle());
             e.button.button = SDL_BUTTON_LEFT;
             e.button.x = x;
             e.button.y = y;
-            for (auto type : {SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP}) {
-                e.type = type;
-                editor.event(e);
-            }
+            e.type = type;
+            editor.event(e);
+        };
+        const auto click = [&](int x, int y) {
+            mouse(x, y, SDL_MOUSEBUTTONDOWN);
+            mouse(x, y, SDL_MOUSEBUTTONUP);
             editor.tick();
         };
         click(78, 167);  // General
@@ -374,8 +376,11 @@ void receiver() {
         };
         check(field("use-drag-to-move") && !field("hover-fade"), "opening VR lost the desktop draft");
         view = app.view();
+        mouse(827, 280, SDL_MOUSEBUTTONDOWN);
         toggle("hover-fade", 2.56);
         check(field("hover-fade"), "VR edits missing from desktop");
+        mouse(827, 280, SDL_MOUSEBUTTONUP);
+        check(field("hover-fade"), "desktop release reversed a concurrent VR edit");
         editor.tick();
         click(875, 612);
         check(!editor.tick() && !app.view().settings && app.use_drag_to_move(),
@@ -439,8 +444,22 @@ void receiver() {
     };
     check(has("quit") && has("native-fallback") && !has("updates"), "PC settings controls");
     app.back();
+    app.show_desktop_settings();
+    const auto original_drag = app.use_drag_to_move();
+    app.desktop_settings_action({ControlKind::UseDragToMove});
+    app.desktop_settings_action({ControlKind::DictationServer});
+    app.desktop_settings_action({ControlKind::AddressKey, 0, "clear"});
+    app.desktop_address_text("localhost:8123");
+    check(!app.view().settings, "desktop editor opened VR Settings");
     app.close_with_x();
     check(app.take_dismissal() && !app.quitting(), "PC close should only dismiss");
+    check(app.desktop_settings_open() && app.desktop_page() == App::DesktopPage::Address &&
+              app.desktop_dialog().address->text == "localhost:8123",
+          "panel dismissal lost the desktop dialog");
+    app.back();
+    app.desktop_settings_action({ControlKind::Apply});
+    check(app.use_drag_to_move() != original_drag && !app.desktop_settings_open(),
+          "panel dismissal lost the pending toggle");
     app.set_native_request(0);
     app.tick(3);
     app.flush_settings();

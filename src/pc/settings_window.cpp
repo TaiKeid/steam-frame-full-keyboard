@@ -441,7 +441,7 @@ void SettingsWindow::activate(const Hit& item) {
         }
     }
 }
-bool SettingsWindow::hit(Rect r, std::string id, ControlAction action, bool enabled) {
+bool SettingsWindow::hit(Rect r, std::string id, ControlAction action, bool enabled, bool checked) {
     if (!enabled) {
         return false;
     }
@@ -453,7 +453,7 @@ bool SettingsWindow::hit(Rect r, std::string id, ControlAction action, bool enab
         }
         r.y = top_edge;
     }
-    hits_.push_back({r, std::move(id), std::move(action)});
+    hits_.push_back({r, std::move(id), std::move(action), checked});
     return hits_.back().id == hover_;
 }
 void SettingsWindow::button(cairo_t* cr, Rect r, const std::string& name, std::string id,
@@ -640,7 +640,7 @@ void SettingsWindow::fields(cairo_t* cr, const SettingsCard& card) {
         bool check = f.style == ControlStyle::Checkbox;
         bool single =
             check || f.style == ControlStyle::Button || f.style == ControlStyle::TextField || f.pops;
-        bool over = single && hit(r, "field/" + f.id, f.action, f.enabled);
+        bool over = single && hit(r, "field/" + f.id, f.action, f.enabled, check && f.checked);
         fill(cr, r, over ? hover : box, 10);
         if (f.child) {
             fill(cr, {259, r.y + 8, 2, r.height - 16}, line, 1);

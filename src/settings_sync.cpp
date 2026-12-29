@@ -431,9 +431,9 @@ void SettingsSync::command(const std::string& op) {
 }
 bool SettingsSync::can_apply(App& app) const {
     const bool editing = app.settings_open_ || app.desktop_settings_;
-    const bool draft = editing && (app.settings_edited_ || app.address_ ||
-                                   app.confirm_ != App::Confirm::None || app.languages_ || app.themes_ ||
-                                   app.settings_ui_.popup_open() || !app.pressed_controls_.empty());
+    const bool draft = editing && (app.address_ || app.confirm_ != App::Confirm::None ||
+                                   app.languages_ || app.themes_ || app.settings_ui_.popup_open() ||
+                                   !app.pressed_controls_.empty() || app.settings_draft_changed());
     return writing_.empty() && !draft && !app.shortcut_editor_ && !app.dictation_open_ &&
            !app.dragging_ && app.idle_for_update() && app.settings_writer_.idle();
 }

@@ -257,7 +257,6 @@ void App::desktop_drop_language(const std::string& id, bool from_cycle, bool mai
         }
     }
     pressed_controls_.clear();
-    settings_edited_ = true;
     apply_language_drop(drag);
 }
 

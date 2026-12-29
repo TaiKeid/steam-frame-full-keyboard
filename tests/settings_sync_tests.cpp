@@ -370,7 +370,18 @@ void session(const fs::path& worker, bool from_frame) {
         (*opening.offset)[1][3] = .09; // This reconnect needs a new viewer sample.
         sample_opening();
         wait([&] { return client->streaming() && server.streaming(); }, "lost pending pairing");
+        // Looking at the language and theme pickers does not edit the
+        // draft. A real pending edit must still block the incoming copy.
+        for (auto kind : {ControlKind::OpenLanguages, ControlKind::OpenThemes}) {
+            a.desktop_settings_action({kind});
+            a.back();
+        }
+        a.desktop_settings_action({ControlKind::Vibration});
         client->command("frame");
+        wait([&] { return client->notice() == "Finish editing to sync"; },
+             "incoming copy ignored a real desktop edit");
+        check(a.use_drag_to_move() != b.use_drag_to_move(), "sync overwrote pending changes");
+        a.desktop_settings_action({ControlKind::Vibration});
     }
     wait([&] { return server.notice() == "Connected" && client->notice() == "Connected"; },
          "first copy failed");

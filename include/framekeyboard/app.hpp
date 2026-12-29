@@ -1670,10 +1670,13 @@ class App {
     };
     std::map<unsigned, PressedControl> pressed_controls_;
     std::string status_;
+    template <class Self, class Visit> static void visit_draft_values(Self& app, Visit visit);
+    void reset_draft_values();
+    bool settings_draft_changed() const;
     void begin_settings_draft();
     friend class SettingsSync;
     std::unique_ptr<SettingsSync> device_sync_;
-    bool desktop_settings_{}, settings_edited_{};
+    bool desktop_settings_{};
     std::uint64_t desktop_revision_{};
     bool settings_open_{false}, quit_{false}, recenter_{false};
     std::map<unsigned, std::pair<double, double>> pointer_positions_;

@@ -8174,6 +8174,46 @@ void carry_buttons() {
     require(!popover() && labels(1).size() == 3,
             "another laser's press elsewhere closes it, nothing carried");
 }
+void desktop_dialog_and_vr_scroll() {
+    TemporaryDirectory directory;
+    Settings settings;
+    settings.shortcuts = true;
+    save_settings(directory.path, settings);
+    ShortcutModel model;
+    model.profiles.push_back({"tools", "Tools", {}});
+    for (int i = 0; i < 24; ++i) {
+        model.profiles.front().buttons.push_back(shortcut_button(std::to_string(i), {{{}, "KeyA"}}));
+    }
+    model.free_profile = "tools";
+    write_shortcuts(directory.path, model);
+    Options options;
+    options.mode = Mode::Vr;
+    options.steamvr_desktop = true;
+    options.input = InputBackend::DesktopPortal;
+    options.config_dir = directory.path;
+    NullSink sink;
+    App app(options, sink);
+    app.set_native_session(true);
+    app.set_native_request(1);
+    app.set_interaction_active(true);
+    app.show_desktop_settings();
+    app.desktop_settings_action({ControlKind::DictationServer});
+    auto scroll_bar = [&] {
+        require(!app.view().settings && app.desktop_page() == App::DesktopPage::Address,
+                "address dialog should be desktop only");
+        const auto at = middle(app.view().shortcut_bar.value().plate);
+        app.move(1, at.x, at.y);
+        require(app.scroll_room(1) && app.scroll(1, 1, 0), "desktop dialog blocked VR scrolling");
+    };
+    scroll_bar();
+    app.close_with_x();
+    app.summon();
+    app.set_interaction_active(true);
+    scroll_bar();
+    app.show_settings();
+    app.move(1, 500, 250);
+    require(!app.scroll_room(1) && !app.scroll(1, 1, 0), "scrolled under the visible VR dialog");
+}
 void shortened_bar_scroll() {
     TemporaryDirectory directory;
     Settings settings;
@@ -8718,6 +8758,7 @@ int main() {
         shortcut_editor_settings();
         remote_only_profile();
         hide_empty_profiles();
+        desktop_dialog_and_vr_scroll();
         shortened_bar_scroll();
         shortcut_popup_flick();
         long_combinations();

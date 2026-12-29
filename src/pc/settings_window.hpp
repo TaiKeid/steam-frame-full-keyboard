@@ -21,6 +21,8 @@ class SettingsWindow {
         Rect rect;
         std::string id;
         ControlAction action{};
+        // Releasing a checkbox must not toggle a value changed since press.
+        bool checked{};
         bool operator==(const Hit&) const = default;
     };
     struct Scroll {
@@ -64,7 +66,8 @@ class SettingsWindow {
     void end_list(cairo_t*, Scroll&);
     void activate(const Hit& hit);
     std::optional<Hit> at(double x, double y) const;
-    bool hit(Rect r, std::string id, ControlAction action = {}, bool enabled = true);
+    bool hit(Rect r, std::string id, ControlAction action = {}, bool enabled = true,
+             bool checked = false);
     void button(cairo_t*, Rect, const std::string& label, std::string id, ControlAction action = {},
                 bool primary = false, bool enabled = true);
     void text_input(bool enabled);
