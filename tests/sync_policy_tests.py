@@ -70,7 +70,7 @@ class TestPolicy(unittest.TestCase):
             config, bars = r.local()
             docs = [{**config, "vibration": bool(failed)},
                     {**bars, "profiles": [{"id": "p", "name": "Local", "buttons": []}]}]
-            self.assertTrue(r.begin_import(incoming))
+            self.assertTrue(r.begin_import(incoming, docs))
             sync.write(r.files[1 - failed], docs[1 - failed])
             r.rejected(False)
             restarted = sync.Replica(r.config, r.models, r.role)
@@ -85,7 +85,7 @@ class TestPolicy(unittest.TestCase):
     def test_busy_import_does_not_mask_local_edits(self):
         r = self.replica
         original = r.version()
-        r.begin_import([original[0] + 1, "frame"])
+        r.begin_import([original[0] + 1, "frame"], r.local())
         sync.write(r.files[0], {**r.local()[0], "vibration": False})
         r.rejected(True)
         self.assertGreater(r.version(), original)
@@ -95,8 +95,8 @@ class TestPolicy(unittest.TestCase):
         for when in ("clean", "before", "after"):
             original = r.version()
             incoming = [original[0] + 100, "frame"]
-            r.begin_import(incoming)
             expected = [{**r.local()[0], "vibration": True}, r.local()[1]]
+            r.begin_import(incoming, expected)
             sync.write(r.files[0], expected[0])
             marks = r.stamps()
             if when != "clean":
@@ -109,6 +109,34 @@ class TestPolicy(unittest.TestCase):
             else:
                 self.assertGreater(r.version(), incoming)
             self.assertFalse(r.recovering())
+
+    def test_lost_receipt_preserves_new_edits_but_repairs_the_other_file(self):
+        for changed in (0, 1):
+            for written in (None, 0, 1):
+                root = self.replica.config.parent / f"case-{changed}-{written}"
+                r = sync.Replica(root, root / "models", "pc")
+                before = r.version()
+                revision = [before[0] + 1, "frame"]
+                config, bars = r.local()
+                remote = [{**config, "vibration": True},
+                          {**bars, "profiles": [{"id": "p", "name": "Other", "buttons": []}]}]
+                r.begin_import(revision, remote)
+                if written is not None:
+                    sync.write(r.files[written], remote[written])
+                # No reply. A later user save changes one document.
+                edit = [{**config, "hide_numpad": True},
+                        {**bars, "profiles": [{"id": "q", "name": "Local", "buttons": []}]}][changed]
+                sync.write(r.files[changed], edit)
+                r = sync.Replica(root, root / "models", "pc")
+                self.assertEqual(r.version(), before)
+                repaired = r.retry_data(remote, revision)
+                self.assertEqual(repaired[changed], edit)
+                self.assertEqual(repaired[1 - changed], remote[1 - changed])
+                for path, doc in zip(r.files, repaired):
+                    sync.write(path, doc)
+                r.finish_import(revision, remote, ["clean", *r.stamps()], repaired != remote)
+                self.assertGreater(r.version(), revision)
+                self.assertFalse(r.recovering())
 
     def test_speech_is_local_except_for_explicit_setup(self):
         for role in ("pc", "frame"):
@@ -134,7 +162,7 @@ class TestPolicy(unittest.TestCase):
         r = self.replica
         packet = {"version": [r.version()[0] + 1, "frame"], "data": r.local(),
                   "setup_device": True}
-        svc.ui.wait = AsyncMock(return_value="saved 1 clean 0 0")
+        svc.ui.wait = AsyncMock(side_effect=["accept 1", "saved 1 clean 0 0"])
         self.assertTrue(asyncio.run(svc.import_data(packet, r.version(), "frame")))
         svc.offer_setup_download()
         self.assertEqual(self.events.messages[-1], "setup-download 0 one")
@@ -149,6 +177,21 @@ class TestPolicy(unittest.TestCase):
         self.assertEqual(self.events.messages, ["setup-download 0 one"])
         svc.command("download-accepted 0 one")
         self.assertNotIn("setup_download", sync.Links(r, self.events).saved["one"])
+
+    def test_busy_drafts_never_stage_or_flush(self):
+        svc = self.service
+        svc.headset = svc.active = "one"
+        svc.links.saved = {"one": {"name": "First"}}
+        r = self.replica
+        original = r.version()
+        packet = {"version": [original[0] + 1, "frame"], "data": r.local()}
+        svc.ui.wait = AsyncMock(side_effect=["busy 1", "busy 2", "busy 3"])
+        with patch.object(sync.os, "replace") as replace, patch.object(sync.os, "fsync") as fsync:
+            for _ in range(3):
+                self.assertFalse(asyncio.run(svc.import_data(packet, original)))
+            replace.assert_not_called()
+            fsync.assert_not_called()
+        self.assertFalse(r.recovering())
 
     def test_independent_saved_links(self):
         links = self.service.links

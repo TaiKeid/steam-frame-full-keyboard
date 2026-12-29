@@ -45,6 +45,7 @@ class SettingsSync {
     void start();
     void stop();
     void send(const std::string& command);
+    bool can_apply(App& app) const;
     void apply(App& app, const std::string& id);
     std::filesystem::path worker_, config_, models_;
     const Localization& locale_;

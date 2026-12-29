@@ -157,11 +157,33 @@ class Replica:
             os.close(directory)
         self.meta = meta
 
-    def begin_import(self, revision):
+    def begin_import(self, revision, data):
         if not self.recovering():
-            self.checkpoint({**self.meta, "pending": revision})
+            # A missing reply is ambiguous. Keep per-document fingerprints
+            # of both versions until the app confirms a complete save.
+            pending = {"revision": revision,
+                       "before": [digest(encode(x)) for x in self.local()],
+                       "incoming": [digest(encode(x)) for x in data]}
+            self.checkpoint({**self.meta, "pending": pending})
             return True
         return False
+
+    def retry_data(self, data, revision):
+        pending = self.meta.get("pending")
+        if not isinstance(pending, dict):
+            return data  # First attempt, or a legacy marker without fingerprints.
+        result = list(data)
+        for index, current in enumerate(self.local()):
+            fingerprint = digest(encode(current))
+            if fingerprint in (pending["before"][index], pending["incoming"][index]):
+                # Unwritten or partially imported. Complete it from the peer,
+                # never promote the untouched sibling to a new local revision.
+                continue
+            if revision == pending["revision"] or self.cache[0][index] > revision[0]:
+                # A separate edit landed while the receipt was missing. Keep
+                # that document and publish only after BOTH saves succeed.
+                result[index] = current
+        return result
 
     def rejected(self, busy):
         # Busy means the app refused before making any changes. An invalid
@@ -169,13 +191,13 @@ class Replica:
         if busy or digest(encode(self.local())) == self.meta["hash"]:
             self.checkpoint({k: v for k, v in self.meta.items() if k != "pending"})
 
-    def finish_import(self, incoming, data, receipt):
+    def finish_import(self, incoming, data, receipt, recovered_edit=False):
         # A later App save can coalesce with the import. Another edit can
         # also land between the acknowledgment and the worker's file read.
         current = self.local()
         marks = self.cache[0]
         edited = receipt[0] == "edited" or marks != list(map(int, receipt[1:]))
-        if edited and current != data:
+        if (edited or recovered_edit) and current != data:
             incoming = [max(incoming[0] + 1, *marks), self.role]
         self.checkpoint({"hash": digest(encode(current)), "version": incoming})
 
@@ -428,6 +450,7 @@ class Service:
         self.desktop = self.pc_owns = True
         self.pages = False
         self.page_id = 0
+        self.awaiting_panel = False
         self.links.publish()
 
     def command(self, message):
@@ -676,10 +699,20 @@ class Service:
             raise ValueError
         self.serial += 1
         key = str(self.serial)
+        # Most refusals last as long as an editor or composition is open.
+        # Do not rewrite staging files and the recovery journal every poll.
+        self.ui.state(f"check {self.generation} {key}")
+        ready = await self.ui.wait({"accept " + key, "busy " + key}, 6)
+        self.check_route()
+        if ready != "accept " + key or self.r.version() != original:
+            self.ui.state("finish")
+            return False
         setup_device = (self.r.role == "pc" and initial == "frame" and
                         packet.get("setup_device") is True)
-        self.r.stage(packet["data"], self.r.cache[0], key, setup_device)
-        started = self.r.begin_import(incoming)
+        data = [preferences(packet["data"][0]), profiles(packet["data"][1])]
+        retry = self.r.retry_data(data, incoming)
+        self.r.stage(retry, self.r.cache[0], key, setup_device)
+        started = self.r.begin_import(incoming, data)
         self.ui.state(f"apply {self.generation} {key}")
         reply = await self.ui.wait(lambda msg: msg in ("busy " + key, "invalid " + key) or
                                    msg.startswith("saved " + key + " "), 12)
@@ -691,7 +724,7 @@ class Service:
         if not reply.startswith("saved"):
             self.ui.state("invalid")
             return False
-        self.r.finish_import(incoming, packet["data"], reply.split()[2:])
+        self.r.finish_import(incoming, data, reply.split()[2:], retry != data)
         if setup_device:
             # Persist consent before retiring the first-copy decision. An
             # interrupted queue can then resume on this link only.
@@ -710,13 +743,18 @@ class Service:
         # Only the PC observes SteamVR Desktop selection. An outgoing page
         # sends its last visible snapshot before any guard-driven dismissal.
         writer = self.panel_writer
-        if not self.pages or not writer or writer.is_closing() or self.desktop == self.pc_owns:
+        if (not self.pages or not writer or writer.is_closing() or self.awaiting_panel or
+                self.desktop == self.pc_owns):
             return
         self.page_id += 1
-        self.pc_owns = self.desktop
         if self.desktop:
+            # Until arrival only Steam Frame knows the departing pose. Fold
+            # further page changes into the desired destination, not a stale
+            # return of the PC's previous panel.
+            self.awaiting_panel = True
             write_packet(writer, page="pc", sequence=self.page_id)
         else:
+            self.pc_owns = False
             write_packet(writer, page="frame", sequence=self.page_id, panel=self.local_panel)
             self.transfer("away")
 
@@ -814,10 +852,14 @@ class Service:
                         raise ValueError
                 elif pc and "arrival" in packet:
                     self.check_route()
-                    # A rapid switch back can overtake the response.
-                    if self.pc_owns and self.page_id == packet["sequence"]:
+                    if self.awaiting_panel and self.page_id == packet["sequence"]:
                         self.local_panel = panel_value(packet["arrival"])
-                        self.transfer("home " + self.local_panel)
+                        self.awaiting_panel = False
+                        self.pc_owns = True
+                        if self.desktop:
+                            self.transfer("home " + self.local_panel)
+                        else:
+                            self.switch_page()
                 elif not pc and "panel" in packet:
                     if self.pc_owns:
                         self.remote_panel = panel_value(packet["panel"])
@@ -1057,6 +1099,7 @@ class Service:
             return
         self.pages = panels and reply.get("pages") is True
         self.page_id = 0
+        self.awaiting_panel = False
         self.pc_owns = self.desktop or not self.pages
         await send(writer, direction=initial, panels=panels, desktop=self.pc_owns)
         if panels:

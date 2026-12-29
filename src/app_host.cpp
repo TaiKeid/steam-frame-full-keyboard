@@ -878,11 +878,13 @@ JsonPtr App::host_state() const {
 
 bool App::idle_for_update() const {
     // Between taps a dead accent or sticky modifier still owns the next key.
-    return !keyboard_.active() && keyboard_.modifiers().empty() && !(keymap_ && keymap_->composing()) &&
-           !shortcut_runner_.running() && !composing_text() && editor_.empty() && !capturing_ &&
-           !phrases_pending() && !recognizing() && !swipe_waiting_ && !swipe_track_ && !sending_ &&
-           !output_.text_pending() && !output_.retry_available() && !direct_pending() &&
-           (!options_.shell_router || options_.shell_router->settled());
+    // Bar targets (including assignment rows) index the current model. Never
+    // replace it between down and up, even under the same profile ID.
+    return !bar_press_ && !keyboard_.active() && keyboard_.modifiers().empty() &&
+           !(keymap_ && keymap_->composing()) && !shortcut_runner_.running() && !composing_text() &&
+           editor_.empty() && !capturing_ && !phrases_pending() && !recognizing() && !swipe_waiting_ &&
+           !swipe_track_ && !sending_ && !output_.text_pending() && !output_.retry_available() &&
+           !direct_pending() && (!options_.shell_router || options_.shell_router->settled());
 }
 
 void App::activate_update() {

@@ -70,6 +70,9 @@ void session(const fs::path& worker, bool from_frame) {
         o.models_dir = o.config_dir / "models";
         o.theme_previews_dir = o.config_dir / "themes";
         Settings s;
+        s.favorites = {{"ru", "Russian", {"en-us-full", "ru-ru", "graphite"}}};
+        s.remember_last_language = true;
+        s.remembered_language = LanguagePair{"en-us-full", "ru-ru"};
         s.use_drag_to_move = pc;
         s.pinned = pc;
         s.dictation = pc ? "server" : "off";
@@ -224,6 +227,19 @@ void session(const fs::path& worker, bool from_frame) {
             },
             "in-stream handoff to Gamescope");
         check(server.take_panel() == desktop, "lost open PC state or scale when Desktop deselected");
+        for (bool open : {false, true}) {
+            auto changed = desktop;
+            changed.open = open;
+            changed.width = open ? .94 : 1.17;
+            server.publish_panel(changed);
+            client->desktop_page(true);
+            wait([&] { return server.away(); }, "missing delayed departure");
+            client->desktop_page(false);
+            server.depart(changed);
+            wait([&] { return !server.away(); }, "rapid reversal did not restore Steam Frame");
+            check(client->away() && !client->take_panel() && server.take_panel() == changed,
+                  "reversed handoff used a stale PC snapshot");
+        }
         auto local = cached;
         local.width = .93;
         local.curvature = .14;
@@ -288,6 +304,9 @@ void session(const fs::path& worker, bool from_frame) {
     check(a.pinned() && !b.pinned(), "device-local option changed");
     std::vector<std::string> errors;
     auto saved = load_settings(dest.config_dir, errors);
+    check(a.selection().language == "ru-ru" && b.selection().language == "ru-ru" &&
+              saved.active.language == "en-us",
+          "sync must preserve the active favorite separately from the saved main keyboard");
     check(errors.empty() && saved.dictation_server == (from_frame ? "localhost:9001" : "localhost:9002"),
           "server destination crossed link");
     check(saved.dictation == (from_frame ? "server" : "off") && saved.dictation_direct == from_frame &&
@@ -304,6 +323,7 @@ void session(const fs::path& worker, bool from_frame) {
     a.desktop_settings_action({ControlKind::Apply});
     wait([&] { return a.use_drag_to_move() == from_frame && b.use_drag_to_move() == from_frame; },
          "later desktop edit did not reach Frame");
+    check(b.selection().language == "ru-ru", "an unrelated edit reset the typing language");
     client->headset({});
     // SteamVR can close the PC process before VR Link drops its socket.
     std::this_thread::sleep_for(220ms);

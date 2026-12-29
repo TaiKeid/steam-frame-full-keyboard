@@ -328,15 +328,19 @@ void SettingsSync::command(const std::string& op) {
         }
     }
 }
-void SettingsSync::apply(App& app, const std::string& id) {
-    bool setup_device = false;
+bool SettingsSync::can_apply(App& app) const {
     const bool editing = app.settings_open_ || app.desktop_settings_;
     const bool draft = editing && (app.settings_edited_ || app.address_ ||
                                    app.confirm_ != App::Confirm::None || app.languages_ || app.themes_ ||
                                    app.settings_ui_.popup_open() || !app.pressed_controls_.empty());
-    if (!writing_.empty() || draft || app.shortcut_editor_ || app.dictation_open_ || app.dragging_ ||
-        !app.idle_for_update() || !app.settings_writer_.idle() ||
-        !same_files(config_, id, setup_device)) {
+    return writing_.empty() && !draft && !app.shortcut_editor_ && !app.dictation_open_ &&
+           !app.dragging_ && app.idle_for_update() && app.settings_writer_.idle();
+}
+void SettingsSync::apply(App& app, const std::string& id) {
+    const bool editing = app.settings_open_ || app.desktop_settings_;
+    bool setup_device = false;
+    // A gesture or edit can start between the readiness check and staging.
+    if (!can_apply(app) || !same_files(config_, id, setup_device)) {
         send("busy " + id);
         return;
     }
@@ -378,12 +382,21 @@ void SettingsSync::apply(App& app, const std::string& id) {
         incoming.dictation_server_by_shell = current.dictation_server_by_shell;
         incoming.dictation_model = current.dictation_model;
         incoming.developer_options = current.developer_options;
+        // The file describes the main keyboard. A local toolbar selection
+        // remains the typing keyboard while the same main and favorite exist.
+        const auto main = incoming.active;
+        const LanguagePair typing{current.active.layout, current.active.language};
+        if (LanguagePair{main.layout, main.language}.matches(app.default_) &&
+            std::any_of(incoming.favorites.begin(), incoming.favorites.end(),
+                        [&](const Favorite& f) { return typing.matches(f.selection); })) {
+            incoming.active = {typing.layout, typing.language, main.theme};
+        }
         app.allow_slow_work();
         if (incoming.active != current.active) {
             app.activate(incoming.active);
         }
         app.settings_ = incoming;
-        app.default_ = app.persisted_active_ = incoming.active;
+        app.default_ = app.persisted_active_ = main;
         app.main_unavailable_ = false;
         app.rebuild_cycle_entries();
         app.prepare_swipe();
@@ -481,14 +494,19 @@ void SettingsSync::poll(App& app, double now) {
             if (pc_ && enabled_ && !headset_.empty() && event.starts_with(prefix)) {
                 setup_link_ = event.substr(prefix.size());
             }
-        } else if (event.starts_with("apply ")) {
+        } else if (event.starts_with("apply ") || event.starts_with("check ")) {
             // Reject work still in the pipe from a previous VR connection.
             const auto end = event.find(' ', 6);
             if (!enabled_ || headset_.empty() || end == std::string::npos ||
                 event.substr(6, end - 6) != std::to_string(route_)) {
                 continue;
             }
-            apply(app, event.substr(end + 1));
+            const auto id = event.substr(end + 1);
+            if (event.starts_with("check ")) {
+                send((can_apply(app) ? "accept " : "busy ") + id);
+            } else {
+                apply(app, id);
+            }
         } else {
             if (event == "ready" || event == "idle" || event == "looking" || event == "discover") {
                 setup_link_.clear();
