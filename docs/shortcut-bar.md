@@ -1,6 +1,6 @@
 # Shortcut bar
 
-The shortcut bar is a row of your own buttons above the keyboard, like a dock. A button sends a shortcut, runs a macro of keys and waits, or starts a script or command on the headset. Buttons are grouped into profiles; the bar shows one profile at a time, chosen by hand or because the app it is assigned to is in front.
+The shortcut bar puts your own buttons above the keyboard. A button can send a shortcut, play a sequence of keys and waits, or run a command or script. Group buttons into profiles, then pick a profile by hand or assign it to an app.
 
 ## Turning it on
 
@@ -34,6 +34,8 @@ Choosing a profile while an app with its own profile is in front shows it only u
 
 ### What counts as one app
 
+Steam Frame uses the following rules when it handles input. In [SteamVR Desktop or Companion mode](#streams-from-your-pc), the PC uses the focused app reported by KWin. Each PC keeps its own assignments.
+
 | In front | One app is |
 | --- | --- |
 | A Steam game, or a non-Steam shortcut, on the headset | The game, by its Steam ID. The same game streamed from your PC with Streaming support is the same app, so one assignment covers both |
@@ -53,7 +55,7 @@ Buttons look and act like keys: they light up under the laser and press with the
 | --- | --- |
 | **Shortcut** | Sends one to four key combinations in order, such as Ctrl+K, then S |
 | **Macro** | Runs up to 32 steps in order: **Keys**, one or more key combinations recorded in a row, and **Wait**, 0.1 to 10 seconds. It presses keys; it never types text |
-| **Run** | Starts a script from your scripts folder, or a command line, on the headset |
+| **Run** | Starts a script or command on the device where you created the button |
 
 A Run button has a small `>_` mark in its top right corner, so it is told apart from buttons that press keys.
 
@@ -102,18 +104,26 @@ Labels, profile names and commands are typed, and keys recorded, on a small US k
 
 ## Scripts and commands
 
-A Run button starts a program on the device that owns the button. In a flatscreen stream, the Steam Frame keyboard runs its own programs locally. In SteamVR, the [PC keyboard](pc-linux.md#sync-with-steam-frame) runs the programs configured on that PC.
+A **Run** button starts a program on the device where you created the button. During SteamVR Desktop or a connected Companion session, you see the active PC's buttons. For ordinary Remote Play and Moonlight, you see Steam Frame's buttons.
 
-- **Script**: a file in `~/.config/framekeyboard/scripts/`. The keyboard makes the folder when its list first opens. The list shows the folder's regular files by name, up to 64: no folders, links or hidden files. An executable file is run directly; one the system can't run by itself, such as a script without an interpreter line, and a file that isn't executable run with `/bin/sh`. The name is checked again at each press.
-- **Command**: one line, at most 512 bytes, run with `/bin/sh -c`.
+- **Script** runs a file from `~/.config/framekeyboard/scripts/` on Steam Frame or the `scripts/` directory in the [PC configuration folder](pc-linux.md#pc-data). Full Keyboard creates the folder when you first open the list. It shows up to 64 regular files and skips folders, links and hidden files. It checks the filename again on each press. Executable files run directly. Other scripts, including files without an interpreter line, run through `/bin/sh`.
+- **Command** runs one line of up to 512 bytes through `/bin/sh -c`.
 
 The program starts in your home folder, with nothing for input or output, in a session of its own, and keeps running after the keyboard quits, restarts or updates. Its environment is the keyboard's, without what starting the keyboard added. A press starts one program; more presses on the button are ignored until that start is reported. If a script is missing or can't be run, a message names the button. A command always starts its shell; what the command then does is not reported.
 
 ## Streams from your PC
 
-With [Streaming support](streamed-games.md#through-steams-own-streaming-streaming-support), shortcut and macro keys go to the PC as key presses, with their modifiers, and through Moonlight as keys; the PC reads them with its own keyboard layout. A game streamed from your PC can have its own profile, as above. Run buttons start their programs on the headset. See [streamed games](streamed-games.md#shortcuts-and-macros-in-a-stream).
+In SteamVR Desktop and [Steam Frame Companion mode](pc-linux.md#flatscreen-steam-remote-play), the bar follows the app in focus on the PC. A profile assigned on one PC has no effect on other PCs or Steam Frame. **Manage** on the headset edits the headset's profiles. To change a PC command, edit it on that PC.
 
-In **Manage**, a headset or monitor marks a Run button from another device. Select it to see its owner. Only the owning device can edit the button. You can delete a remote button after confirming a warning. Saving removes it from its original device on the next sync. Script files stay on disk. **Hide empty profiles** affects the keyboard picker and leaves all profiles in **Manage**.
+Without the companion, [Streaming support](streamed-games.md#through-steams-own-streaming-streaming-support) and Moonlight pass shortcuts and macros to the PC as key presses. See [shortcuts and macros in a stream](streamed-games.md#shortcuts-and-macros-in-a-stream).
+
+### Sharing profiles
+
+[Device sync](pc-linux.md#sync-with-steam-frame) shares profile names, shortcuts and macros. For a Run button, other devices receive its label, owner and identifiers. Commands, scripts and app assignments stay local. Renaming a profile preserves its assignments on each device.
+
+In **Manage**, a headset or monitor marks a Run button from another device. Select it to see the owner. You can delete it after confirming the warning. Saving removes it from the owning device the next time the devices sync. Deleting a shared profile also deletes that profile on paired devices. Neither action deletes a script file.
+
+A profile containing only another device's Run buttons appears as an empty bar. Turn on **Settings → General → Hide empty profiles** to skip it in the picker and automatic selection on this device. You can always find it in **Manage**.
 
 ## Privacy
 
@@ -128,7 +138,6 @@ In **Manage**, a headset or monitor marks a Run button from another device. Sele
 - The recorder offers no F13 to F24: on the headset most of them are system keys, such as System Settings and microphone mute. A hand-written file can still use them.
 - There is no list of installed apps or Steam games to start; Run starts a script or a command.
 - No icons on buttons, no keys held down by a button, no macro steps that type text, and no endless repeat.
-- [Device sync](pc-linux.md#sync-with-steam-frame) shares profiles with a paired PC. Older Steam Frame profile IDs such as `p1` are upgraded to a shared GUID during sync. Renaming the profile preserves the app assignments and remembered choices on each device.
 
 The file's format, limits and backups are in [configuration](configuration.md#shortcut-bar).
 

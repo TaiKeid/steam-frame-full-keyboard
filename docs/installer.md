@@ -1,6 +1,6 @@
 # Installer
 
-A window that installs, updates, downgrades, reinstalls or removes Full Keyboard without a terminal, and sets it up on a first install. It first installed 0.16.0 on a Steam Frame, through its wizard, on 2026-11-10.
+Use the ARM64 installer to set up, update, reinstall, downgrade or remove Full Keyboard on Steam Frame without a terminal. On a first installation it also walks you through setup. For SteamVR on a Linux computer, use the separate [PC build](pc-linux.md#launch).
 
 The installer carries no package. It lists the stable releases from 0.16.0 on, the first that understands every wizard choice, newest first and the newest chosen. It downloads the chosen one with `update_helper.py --installer-fetch`, which checks it the way the [in-app updater](updates.md#verification-and-installation) does: HTTPS to the project's GitHub releases only, the exact `SHA256SUMS` entry and GitHub's digest, a safe unpack and the package's own checks. The release's `install.sh` then installs it, and `uninstall.sh` removes it.
 

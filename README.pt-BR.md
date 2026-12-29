@@ -11,6 +11,8 @@ Uma alternativa em tamanho completo ao teclado virtual integrado do Steam Frame,
 <p align="center"><a href="https://github.com/TaiKeid/steam-frame-full-keyboard/releases/latest/download/Full_Keyboard_installer-aarch64.AppImage"><img src="docs/images/install-button.pt-BR.svg" alt="Baixar o instalador do Full Keyboard"></a></p>
 <p align="center"><sub>Este instalador é para o Steam Frame, não para PC.</sub></p>
 
+[SteamVR no Linux (experimental)](docs/pc-linux.md)
+
 1. Abra esta página no navegador do Steam Frame e baixe o instalador com o botão acima.
 2. Abra a pasta onde ele foi salvo, normalmente **Downloads**, e clique duas vezes no instalador. O navegador não consegue abri-lo.
 3. Quando perguntar se você quer abrir o arquivo, escolha sim, e quando perguntar se você confia nele, escolha sim também. Isso só acontece na primeira vez.
@@ -30,8 +32,8 @@ Para instalar pelo terminal, veja [Instalação manual](#instalação-manual).
 - Um seletor de emojis com Recentes, Favoritos organizados arrastando, categorias e tons de pele.
 - **Manter aberto sobre apps** (Stay open over apps): o teclado fica no lugar quando o painel fecha, para digitar em janelas flutuando no mundo; aponte para uma janela flutuante para clicar nela com o laser do SteamVR.
 - **Modo de foco** (Focus mode): com a substituição nativa, o teclado continua aberto quando um campo de texto fecha, pronto para o próximo campo ou app, e avisa quando digitaria em uma janela que você não está vendo.
-- **Suporte a streaming** (Streaming support): digita em jogos e apps que o Steam transmite do seu PC, com atalhos e qualquer tecla, e de um PC com Windows, texto em qualquer idioma. Veja [jogos por streaming](docs/streamed-games.md#through-steams-own-streaming-streaming-support).
-- **Barra de atalhos** (Shortcut bar): seus próprios botões acima do teclado, agrupados em perfis. Um botão envia um atalho, executa uma macro de teclas e esperas, ou inicia um script ou comando no headset, e um perfil pode aparecer sozinho quando o aplicativo dele está em primeiro plano. Veja [a barra de atalhos](docs/shortcut-bar.md).
+- Ative **Suporte a streaming** para digitar em jogos e aplicativos sem RV pelo Steam Remote Play. Veja o guia de [jogos por streaming](docs/streamed-games.md#through-steams-own-streaming-streaming-support).
+- A **Barra de atalhos** coloca atalhos, macros e comandos acima do teclado. Você pode atribuir um perfil a cada aplicativo. Veja [a barra de atalhos](docs/shortcut-bar.md).
 - Digitação com o laser do controle, com cliques hápticos e retorno ao passar o laser, além de sons de tecla opcionais com seis efeitos.
 - Mova o teclado pela alça abaixo dele ou agarrando-o, redimensione-o por qualquer canto inferior, curve-o ao seu redor, fixe-o no lugar e deixe o nivelamento automático endireitá-lo depois de mover.
 - Acompanhamento do painel, posição salva e recuperação abrindo o app de novo para recentralizar.
@@ -44,27 +46,29 @@ Para instalar pelo terminal, veja [Instalação manual](#instalação-manual).
 
 *Digitação por deslize, entrada em japonês, ditado, o seletor de emojis e Configurações, gravados no Steam Frame com uma versão anterior do Full Keyboard.*
 
-## Instala como usuário, sem passos extras
+## Instalação no Steam Frame
 
-- **Sem sudo, acesso root ou senha de administrador.** O Full Keyboard é instalado na sua pasta pessoal, com o seu próprio usuário. Você nunca precisa definir uma senha no Frame nem ativar o Modo Desenvolvedor.
+- **Sem sudo, acesso root ou senha de administrador.** O Full Keyboard é instalado na sua pasta pessoal, com o seu próprio usuário. Você nunca precisa definir uma senha no Steam Frame nem ativar o Modo Desenvolvedor.
 - **Uma instalação, depois atualizações de dentro do app.** Após a primeira instalação, as Configurações encontram novas versões e as instalam com um botão, e voltam para a versão anterior se uma nova não conseguir iniciar.
-- **Simplesmente funciona.** A digitação funciona assim que ele é instalado, e **Substituir teclado nativo** também não precisa de configuração: usa uma conexão local que o SteamOS já oferece ao Steam em todo Frame.
 - **Sobrevive a reinicializações e atualizações do SteamOS.** Com **Iniciar com o SteamOS** ativado, ele inicia oculto em segundo plano após cada inicialização. As atualizações do SteamOS não mexem na sua pasta pessoal, então o teclado e suas configurações continuam lá.
-- **Não é invasivo.** Ele não altera nenhum arquivo, serviço do sistema ou permissão de dispositivo do Steam ou do SteamOS. A substituição intercepta o teclado do Steam só enquanto o Full Keyboard está em execução e, se ele parar, o teclado do próprio Steam volta sozinho. Com o Suporte a streaming ativado, uma configuração na sua própria pasta de configuração faz o início do Steam carregar a biblioteca dele, depois de uma verificação que deixa o Steam como está se a biblioteca falhar.
+- O Full Keyboard mantém os arquivos do Steam e do SteamOS intactos. Com **Suporte a streaming** ativo, uma configuração na sua pasta pessoal carrega uma biblioteca ao iniciar o Steam. Se a verificação falhar, o Steam inicia sem ela.
 - **Uso de memória.** O headset carrega um modelo de voz por vez e o libera após cerca de 60 segundos sem reconhecimento local. A conversão de japonês e chinês só funciona enquanto o idioma está adicionado. Desativar a digitação por deslize libera o modelo correspondente. As sugestões liberam a lista de palavras após cinco minutos sem digitar e o seletor de emojis libera as imagens ao fechar. O teclado redesenha apenas as teclas que mudam e passa a quatro atualizações por segundo quando está oculto ou você tira o headset.
-- **Nunca lê sua área de transferência.** Recortar, Copiar e Colar só pressionam seus atalhos, e o texto chega aos apps como texto. O Full Keyboard só escreve na área de transferência quando você escolhe Colar para o ditado ou para Unicode no KDE, e para digitar no Moonlight caracteres além do ASCII.
 
 ## Onde funciona
 
-O Full Keyboard é feito para a **experiência no próprio dispositivo**: o painel do Frame, os campos de texto do Steam e os apps rodando no Frame, incluindo apps de desktop e janelas flutuando no mundo. Selecione um campo de texto e digite com o laser do controle.
+No Steam Frame, selecione um campo de texto no painel, em um aplicativo de desktop ou em uma janela flutuante e digite com o laser do controle.
 
-**O Full Keyboard pode substituir o teclado nativo; o instalador pergunta se ele deve fazer isso.** Com **Substituir teclado nativo** (Replace native keyboard) ativado em Configurações → Integração, as solicitações de teclado compatíveis abrem o Full Keyboard enquanto ele está em execução. Não é preciso configurar nada: ela usa uma conexão local que o SteamOS já oferece ao Steam em todo Frame e volta ao teclado original se ela ficar indisponível. **Iniciar com o SteamOS** (Start with SteamOS), no mesmo cartão, o inicia em segundo plano ao entrar no sistema, oculto até ser chamado; o instalador o ativa junto com a substituição. Veja [substituição do teclado nativo](docs/native-replacement.md).
+O instalador oferece **Substituir teclado nativo** e **Iniciar com o SteamOS**. Com as duas opções ativadas, o Full Keyboard inicia em segundo plano quando você entra na sessão e aparece nos campos compatíveis. Se ele não estiver disponível, o teclado do Steam assume. Veja [substituição do teclado nativo](docs/native-replacement.md).
 
 Normalmente o teclado vive no painel: fechar o painel oculta o teclado e libera sua entrada, e reabrir o traz de volta. Ative **Manter aberto sobre apps**, ao lado do alfinete, para mantê-lo no mundo depois que o painel fecha. Aponte qualquer um dos controles para uma tecla e puxe o gatilho; um ponto mostra para onde cada um está mirando. Com Substituir teclado nativo ativado, uma solicitação de teclado vinda de uma janela fixada no mundo abre o Full Keyboard ali mesmo.
 
-Ele digita em apps rodando no Frame e em apps e jogos de PC transmitidos pelo Moonlight. Com **Suporte a streaming** (Streaming support) ativado em Configurações → Integração, ele também digita em jogos e apps que o próprio Steam transmite do seu PC: atalhos e qualquer tecla, e de um PC com Windows, texto em qualquer idioma. Ele precisa de Substituir teclado nativo, instala uma biblioteca adicional sem alterar nenhum arquivo do Steam ou do SteamOS, e começa a funcionar depois de reiniciar o SteamOS uma vez ([jogos por streaming](docs/streamed-games.md)). Ele **não é um teclado para apps de RV transmitidos de um PC pelo Steam Link**.
+O [aplicativo experimental para PC com Linux](docs/pc-linux.md#launch) digita na janela ativa do KDE Plasma com Wayland. Abra a área de trabalho do SteamVR e pressione o botão do teclado. Também funciona com outros headsets. O Steam cuida da busca e das solicitações de teclado dos demais aplicativos de RV.
 
-Cada versão passa por conjuntos de testes automáticos no computador de desenvolvimento e no Frame, e seus recursos são verificados no headset no painel, nos campos de texto do Steam, em apps de desktop e em janelas flutuantes. Ainda assim, os apps podem diferir em como recebem o foco, em mapas de teclado fora do padrão americano e em métodos de entrada; veja [limitações conhecidas e solução de problemas](docs/runtime.md). Comentários de usuários fluentes em japonês, chinês e coreano são especialmente bem-vindos. Sem um Steam Frame, você pode experimentar o teclado em um PC com Linux no [simulador de desktop](docs/simulator.md).
+[Pareie os dispositivos](docs/pc-linux.md#sync-with-steam-frame) para alternar entre as janelas do Steam Frame e a área de trabalho do PC com o teclado aberto. O teclado mantém o tamanho e a posição. Os dois dispositivos precisam de versões compatíveis. A versão 0.22.1 para Steam Frame ainda não oferece pareamento.
+
+Para jogos sem RV pelo Steam Remote Play, ative **Substituir teclado nativo** e **Suporte a streaming** no Steam Frame. Reinicie o SteamOS se solicitado. Em um PC com Linux pareado, o [**Modo auxiliar do Steam Frame**](docs/pc-linux.md#flatscreen-steam-remote-play) permite que o próprio PC insira o texto. O Moonlight usa seu próprio método de entrada. Veja o guia de [jogos por streaming](docs/streamed-games.md).
+
+Se tiver dificuldade com o foco ou com os métodos de entrada, consulte a [solução de problemas](docs/runtime.md). Para experimentar o teclado no Linux sem headset, use o [simulador de desktop](docs/simulator.md), que tem seu próprio campo de texto.
 
 ## Instalação manual
 
@@ -73,7 +77,7 @@ O pacote da versão não precisa de ferramentas de IA, compilação, `sudo` nem 
 Nos pacotes posteriores à versão 0.22.0, a primeira instalação usa as opções padrão do AppImage e abre o **Full Keyboard**. Isso ativa a substituição do teclado nativo, a inicialização com o SteamOS e o suporte a streaming, quando disponível. Para instalar sem configurar nem abrir o aplicativo, use `bash install.sh --no-defaults`. A versão 0.22.0 e as anteriores já funcionavam assim e não aceitam essa opção.
 
 1. No **Steam Frame**, abra a [página de versões no GitHub](https://github.com/TaiKeid/steam-frame-full-keyboard/releases) em um navegador. Baixe `framekeyboard-0.22.1-aarch64.tar.gz` e `SHA256SUMS` dos arquivos da versão para **Downloads**. Não baixe o arquivo de código-fonte gerado automaticamente pelo GitHub para esta instalação.
-2. Abra um terminal no ambiente de desktop do Frame e execute:
+2. Abra um terminal no ambiente de desktop do Steam Frame e execute:
 
    ```sh
    cd ~/Downloads
@@ -84,7 +88,7 @@ Nos pacotes posteriores à versão 0.22.0, a primeira instalação usa as opçõ
    ```
 
    Continue somente se a soma de verificação informar `OK`. Para uma versão mais nova, use os nomes do arquivo e do diretório extraído dela.
-3. Volte ao painel do Frame. Se o **Full Keyboard** estiver fechado, abra-o pelo inicializador de apps ou execute o comando a seguir.
+3. Volte ao painel do Steam Frame. Se o **Full Keyboard** estiver fechado, abra-o pelo inicializador de apps ou execute o comando a seguir.
 
    ```sh
    ~/.local/bin/framekeyboard
@@ -106,10 +110,10 @@ Para uma atualização manual, feche primeiro o Full Keyboard. Com a substituiç
 | --- | --- |
 | Digitar | Aponte para uma tecla e pressione o gatilho do controle |
 | Usar um atalho | Toque em Ctrl, Alt ou Shift e depois em outra tecla; ou segure o modificador com um controle e pressione teclas com o outro: Ctrl, Alt e Super ficam pressionados até você soltar, então Alt+Tab percorre as janelas |
-| Atalhos com Super | Toque no ícone do Frame à esquerda e depois em uma tecla, ou segure-o com o outro controle |
+| Atalhos com Super | Toque no ícone do Steam Frame à esquerda e depois em uma tecla, ou segure-o com o outro controle |
 | Menu de aplicativos do desktop | Toque no ícone do SteamOS à direita para um pressionar e soltar nativo do Super direito; o desktop decide a ação |
 | Cancelar um modificador tocado | Toque nele de novo |
-| Travar um modificador | Segure Shift, Ctrl, Alt ou o ícone do Frame à esquerda por meio segundo, ou toque nele duas vezes rápido; uma borda mostra que está travado. Dá para travar vários ao mesmo tempo; toque em qualquer tecla travada para destravar todas |
+| Travar um modificador | Segure Shift, Ctrl, Alt ou o ícone do Steam Frame à esquerda por meio segundo, ou toque nele duas vezes rápido; uma borda mostra que está travado. Dá para travar vários ao mesmo tempo; toque em qualquer tecla travada para destravar todas |
 | Deslizar uma palavra | Ative **Digitação por deslize** no cartão de configurações Idiomas e layouts, depois segure o gatilho e desenhe sobre as letras. Outras sugestões aparecem na barra de ferramentas |
 | Completar uma palavra | Digite o começo; até cinco opções aparecem na barra de ferramentas. Escolha uma para digitar o resto e um espaço |
 | Puxar para caracteres com Shift | Ative **Puxar para Shift** no cartão de configurações Idiomas e layouts, depois puxe uma tecla para baixo antes de soltar: 6 dá ^, e com a digitação por deslize desativada k dá K |
@@ -146,8 +150,8 @@ Fechar e reabrir restaura a última posição, rotação, tamanho e estado do Nu
 Ative **Barra de atalhos** (Shortcut bar) em Configurações → **Geral** e aplique, ou responda Sim no instalador; senão ela fica desativada, pois a pergunta do instalador começa em Não. Uma barra com seus próprios botões aparece acima do teclado; toque em um botão para usá-lo. O botão da barra de atalhos na barra de ferramentas oculta a barra e a mostra de novo.
 
 - A aba na ponta direita da barra abre o menu **Perfis** (Profiles): escolha um perfil para mostrá-lo. **Gerenciar** (Manage) abre o editor, onde você cria perfis e seus botões.
-- Um botão é um **Atalho** (Shortcut), até quatro combinações de teclas enviadas em ordem, como Ctrl+K e depois S; uma **Macro**, etapas de teclas e esperas repetidas **Uma vez**, **Várias** vezes ou enquanto **Segurado**; ou **Executar** (Run), que inicia um script da sua pasta de scripts ou um comando no headset.
-- O botão ao lado de um perfil no menu o atribui ao aplicativo em primeiro plano. A partir daí a barra mostra esse perfil sempre que esse aplicativo estiver em primeiro plano, incluindo jogos que o Steam transmite do seu PC com o Suporte a streaming; a área de trabalho do seu PC e tudo mais transmitido dele contam como um único aplicativo, **Área de trabalho do PC (stream)** (PC desktop stream). O editor os lista em **Usado para** (Used for).
+- Um botão é um **Atalho** (Shortcut), até quatro combinações de teclas enviadas em ordem, como Ctrl+K e depois S; uma **Macro**, etapas de teclas e esperas repetidas **Uma vez**, **Várias** vezes ou enquanto **Segurado**; ou **Executar** (Run), que inicia um script ou comando no dispositivo em que você criou o botão.
+- Use o botão ao lado do nome do perfil para atribuí-lo ao aplicativo ativo. O Steam Frame agrupa as transmissões comuns da área de trabalho em uma única entrada. No SteamVR e no modo auxiliar, a barra acompanha o aplicativo ativo do PC. Cada dispositivo mantém suas próprias atribuições e comandos de **Executar**.
 
 [A barra de atalhos](docs/shortcut-bar.md) explica o editor, o que interrompe uma macro, os scripts e o streaming.
 
@@ -179,12 +183,12 @@ Escolha um modo em Configurações → **Ditado** (Dictation) e pressione **Apli
 - **Servidor próprio** (Self-hosted) envia a voz para um servidor Whisper que você roda em um computador da sua rede. A [configuração do servidor de voz](docs/speech-server.md) cobre Linux, macOS e Windows; só os passos do Linux e do macOS foram verificados. **Testar** verifica a conexão, e **Usar o dispositivo se falhar** (Fall back to on device) usa o headset quando o servidor não pode ser alcançado.
 - **Desativado** oculta a tecla do microfone.
 
-O ditado funciona em todos os idiomas incluídos, exceto japonês JIS. Na tecla do microfone, um headset indica reconhecimento local e um computador indica seu servidor. O controle dá um clique quando a escuta começa e pulsa quando ela termina.
+O ditado funciona em todos os idiomas incluídos, exceto japonês JIS. O ícone na tecla do microfone e no editor indica onde a voz é reconhecida. O headset representa o Steam Frame, o monitor representa o PC e o servidor indica que você usa seu próprio servidor. O controle dá um clique quando a escuta começa e pulsa quando ela termina.
 
 Privacidade:
 
-- No reconhecimento local, o áudio fica no Frame. No modo **Servidor próprio**, o servidor configurado pode receber áudio, frases pendentes e parte do texto anterior como contexto. **Testar** envia silêncio. Se o servidor parar de responder e a opção **Usar o dispositivo se falhar** estiver ativada, o headset assume o reconhecimento por 30 segundos. O áudio gravado nesse intervalo fica no headset mesmo depois que o servidor volta a responder. Com `host:port`, o teclado tenta primeiro HTTPS e pode recorrer a HTTP sem criptografia. Use `https://` para exigir criptografia.
-- Áudio e texto ficam só na memória. Nada do que você fala ou digita é registrado ou salvo, exceto as frases em japonês que o [aprendizado](docs/japanese.md#learning) guarda, as conversões que o [aprendizado do chinês](docs/languages.md#chinese-engines) guarda as palavras que as [sugestões de digitação](docs/configuration.md#typing-suggestions) contam e os rótulos, nomes e comandos que você digita no editor da barra de atalhos, salvos em `shortcuts.json`, e nunca de campos marcados como senha, PIN ou terminal nem de terminais que o teclado reconhece.
+- No reconhecimento local, o áudio fica no Steam Frame. No modo **Servidor próprio**, o servidor configurado pode receber áudio, frases pendentes e parte do texto anterior como contexto. **Testar** envia silêncio. Se o servidor parar de responder e a opção **Usar o dispositivo se falhar** estiver ativada, o headset assume o reconhecimento por 30 segundos. O áudio gravado nesse intervalo fica no headset mesmo depois que o servidor volta a responder. Com `host:port`, o teclado tenta primeiro HTTPS e pode recorrer a HTTP sem criptografia. Use `https://` para exigir criptografia.
+- O Full Keyboard mantém gravações e rascunhos na memória e não registra o que você digita. O [aprendizado](docs/japanese.md#learning) de japonês, o [aprendizado do chinês](docs/languages.md#chinese-engines) e as [sugestões de digitação](docs/configuration.md#typing-suggestions) podem guardar palavras e conversões no dispositivo. O editor de atalhos salva rótulos e comandos em `shortcuts.json`.
 - O Steam usa o próprio teclado nos campos de senha que reconhece. Quando um shell identifica um campo como senha ou PIN, o Full Keyboard aceita apenas toques diretos nas teclas. A composição, as sugestões e o aprendizado ficam desativados, e os caracteres digitados não passam pela área de transferência.
 - A escuta para assim que você tira o headset ou quando ele acorda do modo de suspensão, e após 60 s de silêncio.
 - O microfone ouve todos que estão por perto. Enquanto um jogo está rodando, o som dele também pode ser captado, e uma mensagem avisa isso durante a escuta.
@@ -193,9 +197,13 @@ Veja [ditado](docs/dictation.md) para os detalhes.
 
 ## Como funciona
 
-O teclado é um app nativo em C++20. Cairo/Pango desenham as teclas, Vulkan/OpenVR exibem o painel e a libei envia controles nativos ao compositor Gamescope local do Frame. Um protocolo de entrada de texto do Gamescope, cuja disponibilidade é verificada, envia os caracteres obtidos a partir do layout selecionado, incluindo a composição em japonês, chinês e coreano. Com o Suporte a streaming, as teclas e o texto para um jogo que o Steam transmite de um PC vão por um socket privado para uma pequena biblioteca que o cliente de streaming do Steam carrega. Ele não roda um navegador. Ele só se conecta à internet para procurar atualizações a cada poucas horas e instalar uma quando você pede, para baixar os modelos de voz do dispositivo e para alcançar um servidor de voz que você configurou.
+O Full Keyboard desenha as teclas com Cairo e Pango e as exibe com Vulkan e OpenVR. No Steam Frame, a entrada passa pelo Gamescope. No PC com Linux, o aplicativo usa a permissão de digitação do KDE. O headset procura atualizações on-line e baixa os modelos de voz separadamente. O ditado com servidor próprio se conecta ao servidor que você escolher.
 
-Recortar, Copiar e Colar enviam atalhos; o app nunca lê o conteúdo da área de transferência. Ele só escreve na área de transferência quando **Enviar** do ditado ou Digitação → **Unicode no KDE** (KDE Desktop Unicode) está em **Colar**, e então cola com Ctrl+V, ou com a tecla de colar própria de um terminal, e quando digita no Moonlight caracteres além do ASCII, que o Moonlight cola no PC. Ele não registra o texto digitado nem salva um histórico de composição, exceto o que o [aprendizado](docs/japanese.md#learning) do japonês, o [aprendizado do chinês](docs/languages.md#chinese-engines) e as [sugestões de digitação](docs/configuration.md#typing-suggestions) guardam; o seletor de emojis guarda seus emojis Recentes e Favoritos localmente, e Limpar esvazia Recentes. As preferências de posição e de perfil são armazenadas localmente.
+**Configurações → Sincronização de dispositivos** vem ativada por padrão. O Steam Frame escuta na porta 48732 por UDP e TCP. No PC, selecione **Iniciar pareamento** e digite o código de seis dígitos exibido no Steam Frame. Só a conexão ativa do SteamVR entre dispositivos pareados sincroniza configurações e perfis. Scripts, comandos e endereços de servidor ficam em cada dispositivo. Desative a sincronização no Steam Frame para interromper a escuta.
+
+O Full Keyboard nunca lê a área de transferência. No Steam Frame, ele grava nela quando você escolhe colar no ditado ou na área de trabalho e ao digitar caracteres fora do conjunto ASCII no Moonlight. No PC, **Métodos de entrada → Colar da área de transferência** substitui o conteúdo da área de transferência pela frase inteira se houver caracteres fora do conjunto ASCII.
+
+Durante a digitação no PC, o [aprendizado](docs/japanese.md#learning) de japonês e o [aprendizado do chinês](docs/languages.md#chinese-engines) ficam em pausa. As [sugestões de digitação](docs/configuration.md#typing-suggestions) também deixam de aprender palavras novas. Os emojis recentes e favoritos ficam no dispositivo onde você os escolheu.
 
 O painel visível consulta a entrada e acompanha o painel do Steam com uma meta de 60 Hz. Enquanto está oculto ou com o headset desligado, a consulta cai para 4 Hz. Ele só redesenha a textura quando o que exibe muda ou quando uma animação de tecla está em andamento. Com a substituição ativada, fechar o painel mantém o app residente para a próxima solicitação nativa; Configurações → Sair do Full Keyboard o encerra. Com a substituição desativada, fechar o teclado encerra o processo. O impacto na bateria não foi medido.
 

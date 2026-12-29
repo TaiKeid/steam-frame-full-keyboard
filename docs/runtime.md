@@ -1,5 +1,7 @@
 # Runtime and troubleshooting
 
+For the experimental Linux PC app, see [SteamVR and Remote Play troubleshooting](pc-linux.md#checks). The steps below apply to Steam Frame. If the SteamVR Desktop window is transparent, check desktop capture before troubleshooting key delivery.
+
 ## Launch and dashboard behavior
 
 The installed **Full Keyboard** launcher uses:
@@ -79,7 +81,7 @@ Cut, Copy and Paste send Ctrl+X, Ctrl+C and Ctrl+V. In a terminal opened from th
 | `install.sh` says Full Keyboard is running | Quit Full Keyboard in Settings, then run it again. The [installer](installer.md) closes a running keyboard itself |
 | New name is absent in Steam Library | A manually added shortcut has its own title; rename it to Full Keyboard in its Properties |
 
-No input is sent with the dashboard closed unless Stay open over apps keeps the keyboard up, which a request outside the dashboard turns on by itself with Replace native keyboard on. VR applications streamed from a PC are outside the supported scope; flat games and applications that Steam streams from a PC need Streaming support ([streamed games](streamed-games.md)). Focus behavior in nested desktops and floating apps needs testing per application. Do not assume success in a dedicated receiver proves every app works.
+No input is sent with the dashboard closed unless Stay open over apps keeps the keyboard up, which a request outside the dashboard turns on by itself with Replace native keyboard on. For flat games and apps over Steam Remote Play, enable [Streaming support](streamed-games.md). For SteamVR Desktop, use the [PC keyboard](pc-linux.md#launch) to type into the focused PC app. A VR app's own keyboard requests stay with Steam. Focus behavior in nested desktops and floating apps needs testing per application. Do not assume success in a dedicated receiver proves every app works.
 
 ## Update, rollback, and removal
 

@@ -1,42 +1,60 @@
 # Streamed PC games and apps
 
+How you open the stream determines which keyboard handles input.
+
+| Where you are typing | What to use |
+| --- | --- |
+| A PC window on SteamVR Desktop | Run [Full Keyboard on the Linux PC](pc-linux.md#launch) and press the Desktop keyboard button. This also works in Steam Frame's streamed Desktop window. |
+| A flatscreen game or app in Steam Remote Play | Enable [Streaming support](#through-steams-own-streaming-streaming-support) on Steam Frame. For native input on a paired Linux PC, add [Steam Frame Companion mode](pc-linux.md#flatscreen-steam-remote-play). |
+| A window streamed through Moonlight | Use the [Steam Frame keyboard with Moonlight](#through-moonlight). Companion mode only handles Steam Remote Play. |
+| Steam's streamed Search field or a VR app's own keyboard request | Steam or the app handles the request. Full Keyboard on the PC can still type into a focused window that accepts desktop input. |
+
+## Steam Frame Companion mode
+
+With a paired Linux PC, the keyboard on Steam Frame can send text, held keys and shortcuts directly to the focused PC window during flatscreen Steam Remote Play. This lets you use the PC's [typing methods](pc-linux.md#pc-input-and-privacy) for characters that Steam's Linux client drops.
+
+Complete [pairing and the first settings copy](pc-linux.md#sync-with-steam-frame) in SteamVR, then follow the [Remote Play setup](pc-linux.md#flatscreen-steam-remote-play). You can exit SteamVR after setup. Leave **Streaming support** on. If you close the companion, lose the connection or switch it off mid-stream, the keyboard goes back to ordinary Steam Remote Play input. You can reconnect without starting another stream.
+
 ## Through Moonlight
 
-Moonlight runs on the Frame as an ordinary window and sends the keys it gets to the PC that Sunshine streams, so Full Keyboard types into PC apps and games through it. Install Moonlight on the Frame from Flathub (`com.moonlight_stream.Moonlight`) and Sunshine on the PC.
+Install Moonlight on Steam Frame from Flathub (`com.moonlight_stream.Moonlight`) and Sunshine on the PC. Open the Moonlight window on Steam Frame, connect to the PC and use Full Keyboard as you would in a local app.
 
-Moonlight passes on keys, as the physical keys they are, and no text. So the keyboard sends:
-- letters, digits and symbols, Enter, Backspace, the arrows and shortcuts as keys, as anywhere else. The PC reads them with its own layout, so symbols match when both use the same one; only US layouts on both were measured. Gamescope types them with the layout Steam gives it, US by default, and doesn't tell the keyboard which: a symbol that needs AltGr there goes through Gamescope's temporary keymap and arrives as digits;
-- other text, such as é, Cyrillic, emoji, and Japanese, Chinese and Korean, a character at a time through the Frame's clipboard and Moonlight's own Ctrl+Alt+Shift+V, which types the clipboard's text on the PC. Typed through Gamescope's keys, it arrived as digits, and a whole word pasted at once lost characters on a Linux PC. ASCII between such characters still goes as keys. The keyboard writes Gamescope's clipboard and never reads it; the last character stays there afterwards, and SteamOS's Desktop keeps its own clipboard. Gamescope reads every new clipboard itself, so the shortcut waits until no read has come for 30 ms, and only a reader that hadn't read before it counts: Moonlight. Moonlight reads twice, so the next character waits until its reads stop. A character takes under 0.1 s. One that no one reads within 2 s, as in Moonlight's own menus, which ignore the shortcut, goes through Gamescope's keys instead; one that only something else read is reported as not sent;
-- a swipe alternative as Backspace taps, 20 ms apart, and then the word: Moonlight never sees Gamescope's own deletions, and takes a key pressed again at once for its repeat, which it drops;
-- dictation's Send and Type as I speak's phrases typed, as above, even with Send set to Paste, since the PC types a paste itself.
+Moonlight forwards physical key presses. Full Keyboard handles other characters through Moonlight's paste shortcut.
+
+- Letters, digits, common symbols, Enter, Backspace, arrows and shortcuts travel as keys. The PC interprets them using its own layout. The tests used US layouts on both devices. Symbols that require AltGr on Steam Frame may arrive as digits.
+- For accented letters, Cyrillic, emoji and other non-ASCII text, Full Keyboard writes one character at a time to the Steam Frame clipboard and presses Moonlight's Ctrl+Alt+Shift+V shortcut. Whole words sometimes lost characters on Linux hosts. The last character remains on the clipboard. SteamOS Desktop has a separate clipboard.
+- Gamescope reads new clipboard contents immediately. Full Keyboard waits for a 30 ms gap and looks for a new reader before continuing. Moonlight reads twice. Full Keyboard waits for those reads to finish before sending another character. If nobody reads it within two seconds, as in Moonlight's own menus, Full Keyboard tries physical keys. If only an unrelated reader accessed it, Full Keyboard reports that it couldn't send the character.
+- Choosing a different swipe candidate sends Backspaces 20 ms apart, then the replacement word. Moonlight drops faster repeats.
+- Dictation uses the same character delivery, even when **Send** is set to **Paste**.
 
 When the keyboard has a password or PIN hint, it refuses characters that would require Moonlight's clipboard route. Direct ASCII keys still work.
 
 Cut, Copy and Paste press Ctrl+X, Ctrl+C and Ctrl+V on the PC, so Paste pastes the PC's own clipboard. Moonlight keeps its own shortcuts, Ctrl+Alt+Shift with Q, Z, X and other letters, for itself.
 
-The PC types pasted text itself. Sunshine on Windows types Unicode with the system's own Unicode input, which is expected to take whole words but wasn't tested. Sunshine on Linux types each character as Ctrl+Shift+U, its code and Enter, which GTK apps and Chromium-based browsers take, and which lost characters in a long paste into Firefox. Qt and KDE apps, such as Kate, show the code instead (`1f605` for 😅) unless an input method such as IBus or Fcitx5 runs on the PC. Measured in November 2026 with Moonlight 6.2 on the Frame and Sunshine 2026.1103 on a Linux PC, with US layouts on both.
+The PC types pasted text itself. Sunshine on Windows types Unicode with the system's own Unicode input, which is expected to take whole words but wasn't tested. Sunshine on Linux types each character as Ctrl+Shift+U, its code and Enter, which GTK apps and Chromium-based browsers take, and which lost characters in a long paste into Firefox. Qt and KDE apps, such as Kate, show the code instead (`1f605` for 😅) unless an input method such as IBus or Fcitx5 runs on the PC. Measured in November 2026 with Moonlight 6.2 on Steam Frame and Sunshine 2026.1103 on a Linux PC, with US layouts on both.
 
 A click with the laser reaches Moonlight as a touch, and Sunshine passes it to the PC as one. On a Linux PC with more than one display the desktop decides which display Sunshine's touchscreen belongs to, and it can pick another one than the display being streamed. A click then lands there, so the field you aimed at doesn't get the focus, while typing works once the field has it. In KDE Plasma, connect Moonlight and then give Sunshine's touchscreen the streamed display in System Settings → Touchscreen; the choice is kept. On a Windows PC clicks focused as they should. Seen in November 2026 with Sunshine 2026.1103 and KDE Plasma 6.8 on Wayland.
 
 ## Through Steam's own streaming: Streaming support
 
-Steam can stream what runs on your PC to the Frame: a game, or any application left open there. That streaming is built into the Frame; elsewhere it is known from the Steam Link app. Such a stream takes Full Keyboard with **Streaming support** on, in Settings → Integration. It needs Replace native keyboard. The [installer](installer.md) preselects Yes on its last page. A fresh manual install enables it when available unless you use `--no-defaults`. It also needs Full Keyboard's own library and gate in an installed release, and Steam's own OpenVR library where Steam keeps it: without them the switch is dimmed, and one that was on still shows on, with a line saying it is not available in this installation, and can be turned off but not on. Without it, a stream keeps Steam's own keyboard, which types only basic Latin text into it.
+To type into a flatscreen Steam Remote Play stream, enable **Replace native keyboard** and **Streaming support** under **Settings → Integration** on Steam Frame. The [installer](installer.md) selects Yes by default. A fresh manual installation also enables Streaming support when available unless you pass `--no-defaults`. If the installed streaming library, its startup check or Steam's OpenVR library is missing, Settings explains why the switch is unavailable. You can still turn it off. With Streaming support off, Steam handles the stream's keyboard requests.
 
-Turning it on asks first, because it is the one feature that changes how Steam starts. It takes effect after SteamOS restarts once: Steam reads the setting only when it starts. Settings says so under the switch, and the installer offers the restart on its Finish page. Turning it off needs no restart and applies to the next stream; off, a stream that is running goes back to Steam's keyboard at once. If it cannot be turned off, as when its drop-in can't be removed, it stays on and Settings says why. Turning it back on needs no restart either until SteamOS restarts; after that, it takes one restart again.
+The first time you turn it on, confirm the change and restart SteamOS once so Steam loads the library. The installer offers this restart on its last page. Switching it off returns the current stream to Steam's keyboard immediately. You can turn it back on without a restart until the next SteamOS boot.
 
-With it on:
-- press SteamOS's keyboard button with the stream in front, as for any other window. With Full Keyboard already showing, click the game: Steam sends no keyboard request for a click on a stream, so the click itself moves typing there;
-- letters, digits and symbols arrive as the keys a US layout types them with, and the PC reads them with its own layout;
-- every key and shortcut goes through as a real press and release with its modifiers: Ctrl+C, Shift with the arrows, Esc, the function keys, and Ctrl or Alt held for a game's own bindings. Paste presses Ctrl+V on the PC, so it pastes the PC's clipboard. A key held on the keyboard is sent again as a release and a new press, because the streaming client drops a second press of a key it holds;
-- other text, such as é, Cyrillic or Japanese, is sent as text. **A Windows PC types it**: Russian and whole Japanese phrases were measured. **A Linux PC does not**: there Steam ignores text sent to it, also from the Steam Link app on a phone, so only what keys type arrives. A Mac was not measured.
+### Ordinary Steam Remote Play input
 
-Outside a game, Steam on the PC treats the headset's controllers as a mouse: the right trigger is a left click. So that a key press on Full Keyboard is not also a click on the PC, Full Keyboard holds SteamVR's laser mode for the whole time it types into a stream, also while the laser points away from the panel, so a trigger pull never reaches the PC as a click; the panel takes the laser as Steam's keyboard does.
+- With the stream in front, press the SteamOS keyboard button. If Full Keyboard is already open, click in the game to direct input there.
+- Steam sends letters, digits and symbols as key presses in US layout positions. The PC interprets them with its active layout.
+- Shortcuts, arrow keys and game controls arrive as key presses and releases. **Paste** presses Ctrl+V on the PC. For repeat, Full Keyboard releases the key before pressing it again because the streaming client ignores duplicate presses.
+- Steam sends other characters, including é, Cyrillic and Japanese, as text. Windows hosts accepted Russian and whole Japanese phrases in testing. On Linux, Steam ignored these text events. The [companion](#steam-frame-companion-mode) can enter them on a supported PC. macOS hasn't been tested.
 
-VR apps streamed from a PC stay outside: their link has no keyboard channel at all.
+Outside a game, Steam maps the right trigger to a left mouse click. Full Keyboard keeps the SteamVR laser active while you type so a trigger pull on a key doesn't also click the PC window.
+
+For PC VR, use the [SteamVR Desktop keyboard](pc-linux.md#launch). The headset's Streaming support setting only applies to flatscreen streams.
 
 ### Why Steam's keyboard types only Latin there
 
-Steam's streaming client on the Frame is an SDL program that shows the stream through SDL's OpenVR video driver. For a character from SteamVR's keyboard that driver passes on only its first byte, as a key. The client itself and the Remote Play protocol carry any text; the PC never gets to see it. Measured in November 2026 with Steam's SDL 3.4.0 builds 1576 and 1616; SDL's own source had the same line.
+Steam's streaming client on Steam Frame is an SDL program that shows the stream through SDL's OpenVR video driver. For a character from SteamVR's keyboard that driver passes on only its first byte, as a key. The client itself and the Remote Play protocol carry any text; the PC never gets to see it. Measured in November 2026 with Steam's SDL 3.4.0 builds 1576 and 1616; SDL's own source had the same line.
 
 ### What Streaming support adds
 
@@ -71,11 +89,13 @@ Measured on a Steam Frame in November 2026 with a Windows PC and a Linux PC as h
 
 ## Shortcuts and macros in a stream
 
-The [shortcut bar](shortcut-bar.md) works in both kinds of stream. Its shortcuts and macros are keys, which is what streams carry best: with Streaming support each combination goes to the PC as a real press and release with its modifiers, and through Moonlight as keys, as the keyboard's own keys do. The PC reads them with its own layout, so a shortcut recorded as Ctrl+Z is the key at Z's place on a US keyboard. Between two combinations the bar waits until the first has been delivered: with Streaming support until it is estimated through to the PC, by the library's own pacing (75 ms a key, 140 ms for the same key again, and a text's characters as the keys it types them with), so a run stopped there leaves at most one combination on its way; through Moonlight at least as long as the stream needs between keys. Run buttons start their programs on the headset, not on the PC.
+The [shortcut bar](shortcut-bar.md#streams-from-your-pc) uses the controls available on the device handling input. With Companion mode connected, the PC selects the profile for its focused app and runs its own **Run** buttons. A macro waits for the PC to accept each step. A rejected shortcut stops the rest of the macro.
 
-With Streaming support a game keeps its own identity, its Steam app ID, so a profile assigned to it shows both when it runs on the headset and when it is streamed from your PC. Your PC's desktop, and whatever is streamed from it that isn't a Steam game, counts as one app, **PC desktop stream**: which program the PC has in front can't be seen from the headset. Through Moonlight, Moonlight itself is the app.
+Without the companion, Steam Frame sends key combinations through Steam Remote Play or Moonlight. The PC interprets the physical keys with its own layout. For example, a Ctrl+Z shortcut uses the Z position on a US keyboard. The headset runs its own commands and scripts locally.
 
-With Streaming support, a text that follows keys, such as a swiped word after a Backspace, or a word chosen from the candidates after the Space before it, waits until those keys are through to the PC, and then another 150 ms. The stream sends text and keys separately, and a text that overtook a key still on its way could arrive in the wrong place, or leave a mouse button held down on a Windows PC so that clicks stopped working there. The library estimates when the keys are through from what it sent: 75 ms for each key, and 140 ms for the same key pressed again while the last press may still be on its way. Another stream, or the streaming client gone, starts that estimate again: nothing of an earlier stream's keys is still on its way to it. Text with no keys before it goes at once. A held Backspace, Delete or navigation key (the arrows, Home, End, Page Up and Page Down, and the numpad's arrows, Home, End, Page Up, Page Down and Delete with Num Lock off) repeats into such a stream every 140 ms instead of every 40 ms, as fast as the stream passes the same key again: the stream takes every key it was handed, so faster repeats would pile up there and go on after the key is let go, unseen until they have done their work. Keys that type a character, Enter and Tab keep 40 ms, as what they type shows. Through Moonlight, held keys repeat as everywhere else.
+In ordinary Steam Remote Play, Steam Frame identifies a streamed Steam game by its Steam app ID. Local and streamed copies use the same assignment. Other Remote Play windows share the **PC desktop stream** profile. Moonlight uses the profile assigned to Moonlight itself.
+
+Steam Remote Play sends text and keys separately. On the ordinary streaming path, Full Keyboard allows 75 ms per key, or 140 ms for an immediate repeat, plus 150 ms before sending text that follows a key. This keeps a replacement word from overtaking the Backspaces that remove the old one. Held Backspace, Delete and navigation keys repeat every 140 ms to avoid a backlog after release. Character keys, Enter and Tab keep their 40 ms repeat interval. Moonlight uses the ordinary keyboard repeat rate.
 
 ## Steam's own keyboard route
 
@@ -83,8 +103,8 @@ The rest of this page records why Full Keyboard does not type into a stream the 
 
 ## How Steam's keyboard reaches a streamed game
 
-- The game runs on the PC. Libei and Gamescope input on the Frame never reach it.
-- Its keyboard request arrives in Steam's VR keyboard status with overlay key `steamlink_openvr-overlay`, `bDispatchEventsToSteamVR` set and flags 13 (minimal, arrow keys, no Done key). Steam Link's client on the Frame owns that overlay and forwards keyboard events to the PC.
+- The game runs on the PC. Libei and Gamescope input on Steam Frame never reach it.
+- Its keyboard request arrives in Steam's VR keyboard status with overlay key `steamlink_openvr-overlay`, `bDispatchEventsToSteamVR` set and flags 13 (minimal, arrow keys, no Done key). Steam Link's client on Steam Frame owns that overlay and forwards keyboard events to the PC.
 - For such a request, Steam's keyboard sends each key with `SteamClient.OpenVR.Keyboard.SendText`. It maps Backspace to `\b`, Enter to `\n`, Tab to `\t` and the arrows to `ESC[D`, `ESC[C`, `ESC[A`, `ESC[B`. Requests for Gamescope windows instead use `SteamClient.Input.ControllerKeyboardSendText`.
 - Steam's UI exposes no other way to address the stream: `Keyboard.Show()` takes no target, and there is no public OpenVR call that sends events to another client's overlay.
 
@@ -92,7 +112,7 @@ The rest of this page records why Full Keyboard does not type into a stream the 
 
 `SendText` can only be used through SteamVR's single keyboard session, and both states of that session break a separate keyboard. A dedicated test overlay opened Steam's keyboard for itself to measure them.
 
-| Session | Where `SendText` text goes | Effect on the Frame |
+| Session | Where `SendText` text goes | Effect on Steam Frame |
 | --- | --- | --- |
 | Open | Only to the overlay that requested it | Correct, but any SteamVR laser click on another overlay moves the session to that overlay |
 | Closed (after `Keyboard.Hide`) | To the last requesting overlay, and also as a global `VREvent_KeyboardCharInput` | Gamescope types every such event into its focused window |

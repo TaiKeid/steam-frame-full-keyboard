@@ -1,5 +1,7 @@
 # Updates from Settings
 
+The in-app updater installs Steam Frame releases. To update the experimental [Linux PC app](pc-linux.md#pc-data), quit it and replace the AppImage or the entire unpacked folder. Your PC settings and models live outside the program folder.
+
 The centered **Check for updates** button in the Settings header checks the newest stable release from [this project's GitHub releases](https://github.com/TaiKeid/steam-frame-full-keyboard/releases). It also [checks by itself](#automatic-checks) every few hours. Python 3.12 or newer, HTTPS access and a normal versioned ARM64 installation are required to install. The feature uses Python's standard library and adds no service or listening port.
 
 If the published version is equal to or older than the running version, the button says **You are on latest version** for five seconds, then returns to **Check for updates**. Versions are compared numerically, so 0.10.0 is newer than 0.9.0. Drafts and prereleases are excluded.
@@ -54,7 +56,7 @@ When running under the optional startup service, cleanup still releases VR, inpu
 
 ## Validation
 
-In-app updates preserve the existing launcher and desktop entry and restart with the current launch arguments. They do not apply changes in a newer install script. Release preparation must verify compatibility with older launchers; see the [release checklist](releasing.md#prepare). Manual installation refreshes the generated launcher and desktop entry.
+In-app updates restart with the current launch arguments and preserve the launcher. At startup, Full Keyboard recognizes the original generated desktop entry and updates its icon to the blue keyboard in `~/.local/share/framekeyboard/launcher.png`. It leaves custom desktop entries alone. They do not apply changes in a newer install script. Release preparation must verify compatibility with older launchers; see the [release checklist](releasing.md#prepare). Manual installation refreshes the generated launcher and desktop entry.
 
 Offline tests use fake release metadata, capture channels and disposable installs. They cover numeric comparison, exact checksum matching, hostile archives, architecture/profile rejection, install locking, cancellation, restart acknowledgement, startup failure/rollback and button timing. Real download checks and ARM64 runtime validation are separate from those offline fixtures; in-headset update checks belong to the [release checklist](releasing.md#prepare). Changing the version is reserved for the project owner.
 

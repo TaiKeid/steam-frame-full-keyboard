@@ -1,10 +1,18 @@
 # Configuration and VR switching
 
-File-based layouts, language support and editable themes are core requirements. Users must be able to add profiles, then select them inside VR without recompiling or restarting the keyboard.
+Choose a layout, language and theme in Settings. You can add your own JSON profiles and reload them while Full Keyboard runs. For the Linux PC window, see [Editing settings on the PC](pc-linux.md#editing-settings-on-the-pc).
 
 The app implements runtime profiles, VR selectors, reload and persistent selection. The bundled resources are also embedded for fallback. Bundled XKB profiles cover English, the major European languages, Turkish, Greek, Arabic, Persian, Hebrew, Hindi, Thai, Vietnamese, Indonesian, Malay, Filipino, Georgian, Armenian, Kazakh and Azerbaijani; [languages and system settings](languages.md) lists them. The normal libei/Gamescope path resolves characters locally and sends Unicode, independently of system layouts. Physical uinput and external JIS still require a matching `--target-language` declaration; application coverage varies. Integrated Japanese, Chinese and Korean composition is available; see [languages and system settings](languages.md).
 
 The configuration defaults below apply when no setting has been saved. On a fresh install, `install.sh` saves the [installer’s default answers](installer.md#manual-installation) and starts Full Keyboard. Use `--no-defaults` for manual launch without that setup.
+
+## Device sync
+
+Open **Settings → Device sync** in the PC window to [pair a Steam Frame](pc-linux.md#sync-with-steam-frame). Turning sync on allows discovery. It never starts pairing by itself. Both devices keep pairings under `.sync/` and use a `sync-disabled` file to remember when you turn sync off. Keep pairing data and desktop permissions private to their original device.
+
+A paired SteamVR session shares the main layout, language and theme IDs, additional languages and selected preferences. If **Remember last language** is on, the saved language is included. Install custom files on each device, then use **Reload configs** on the PC if an import couldn't find a matching ID. To keep different settings, switch off sync before editing.
+
+The PC and VR settings views on the same computer share one draft even without Device sync. **Apply** saves changes in both. Cancelling the draft closes both views. Changes under [Typing methods](pc-linux.md#pc-input-and-privacy) take effect immediately. Full Keyboard saves per-app choices in `input-modes.json` on that PC.
 
 ## Independent profiles
 
@@ -23,7 +31,9 @@ A layout may name its usual `language`. Settings dims languages the pending layo
 
 ## File locations and discovery
 
-Packaged defaults live in the versioned installation's `share/framekeyboard/layouts/`, `share/framekeyboard/languages/`, and `share/framekeyboard/themes/` directories. User files live under `$XDG_CONFIG_HOME/framekeyboard`, defaulting to `~/.config/framekeyboard`:
+Steam Frame and the [Linux PC app](pc-linux.md#pc-data) keep separate configuration folders. Paths below use `~/.config/framekeyboard/` on Steam Frame. On the PC use `~/.config/framekeyboard-pc/` instead. If you set an absolute `XDG_CONFIG_HOME`, it replaces `~/.config` in both paths.
+
+Packaged defaults live in the versioned installation's `share/framekeyboard/layouts/`, `share/framekeyboard/languages/`, and `share/framekeyboard/themes/` directories. Full Keyboard looks for these files in your configuration folder.
 
 ```text
 config.json
@@ -187,7 +197,9 @@ The small emoji key at the top of the left column (😊 beside the kana on the J
 
 ## Dictation
 
-Dictation was released in 0.11.0; the design is in [dictation](dictation.md). The Settings → Dictation card covers the common choices; all of it is stored in `config.json`:
+Steam Frame and the PC keep their own recognition and delivery settings. The [first settings copy](pc-linux.md#sync-with-steam-frame) is the only time a choice of **On device** on Steam Frame can enable **This PC** and start model downloads on the PC. Neither device copies a server address or deletes models from the other.
+
+The **Dictation** card saves these preferences in `config.json`.
 
 - `dictation` selects `"device"` (the default), `"server"` or `"off"`. For offline use, press **Download** beside **Model**. This installs Whisper small and Cohere Transcribe 2.0 Nano in one step. An existing Whisper installation still works while you decide whether to add Nano.
 - `dictation_device_model`: the Whisper format used alongside Cohere Nano, `"small-q8_0"` (the default); `"small-q5_1"` and `"small-q4_0"` exist for comparison.
@@ -196,12 +208,13 @@ Dictation was released in 0.11.0; the design is in [dictation](dictation.md). Th
 - `dictation_server`: a [self-hosted address](dictation.md#entering-the-server-address) with an optional port and path. A bare host tries HTTPS first, then HTTP on the same port (default 8031). Explicit `https://` or `http://` fixes the protocol (default port 443 or 80). Enter all four IPv4 octets in decimal without leading zeros. Server addresses accept bracketed IPv6 with an optional interface name or index, for example `[fe80::1%wlan0]:8031`. The interface is local to the headset and is omitted from the HTTP Host header and certificate check.
 - `dictation_server_source`: `"shell"` when a shell set the server over the [integration protocol](integration.md#dictation), which keeps the editor's text out of its prompts; absent when the user chose it. Choosing or testing a server in the Dictation card removes it.
 - `dictation_model`: the optional model name for a self-hosted server that requires it, up to 256 UTF-8 bytes.
-- `dictation_send_gap_ms`: how many milliseconds Send waits between characters, `10`, `20` (the default), `30` or `40`. Slower keeps characters in order when the Frame is busy.
-- `dictation_send_paste`: `true` makes Send, and Type as I speak for each phrase, paste through the clipboard instead of typing; the keyboard writes the clipboard but never reads it.
+- On Steam Frame, `dictation_send_gap_ms` sets the delay between characters to 10, 20, 30 or 40 ms. The default is 20 ms.
+- On Linux PCs, `pc_dictation_gap_ms` defaults to 0 for **Fast**. The other choices are 10, 20, 30 or 40 ms. Choose **Clipboard paste** per application in **Typing methods** if needed.
+- On Steam Frame, setting `dictation_send_paste` to `true` makes Send, and Type as I speak for each phrase, paste through the clipboard instead of typing; the keyboard writes the clipboard but never reads it.
 - `dictation_direct`: `true` turns on Type as I speak: the mic key listens on the normal keyboard, and each phrase is typed into the focused application as soon as it is recognized, without the editor.
 - `dictation_recent_servers`: up to five server addresses that passed the Dictation card's Test, newest first, offered when entering the address. Unusable entries are skipped.
 
-The **Send** row sets `dictation_send_gap_ms` and `dictation_send_paste`. The card also lets you choose the mode, test a server address and toggle **Type as I speak**. Invalid values fall back independently. A bad send gap uses 20 ms. An invalid Paste or Type as I speak value disables only that option.
+On Steam Frame, **Send** controls `dictation_send_gap_ms` and `dictation_send_paste`. An invalid delay falls back to 20 ms. On PC, an invalid delay falls back to **Fast**. An invalid **Paste** or **Type as I speak** value disables only that option.
 
 The keyboard supports on-device and self-hosted recognition. If an older profile used `dictation_url`, the keyboard leaves the Server field empty to prevent speech from going to an unintended destination. Choose **Self-hosted**, enter your own server address, press **Test**, then **Apply and save**. This replaces the old override. Existing self-hosted profiles without an override keep their address. The keyboard does not read saved API keys.
 
@@ -225,7 +238,9 @@ The General card has **Grab to move**, saved as the optional boolean `use_drag_t
 
 ## Saved VR placement
 
-`placement.json` is separate from profile selection and honors `--config-dir`. Schema 1 stores `space: "standing"`, a decimal-string `universe` ID, a three-by-four rigid `transform`, and `width_m` between 0.45 and 2.0. An optional `curvature` between 0 and 0.25 stores the Curved keyboard's bend as the share of a full circle the keyboard's width spans; files without it are flat. An optional `dashboard_anchor` stores the last rigid bottom-center dashboard pose. On reopen the saved relative offset is applied to the current dashboard. The `dashboard_full_rotation` flag distinguishes full-orientation bar poses from older yaw-only saves, which migrate without an initial tilt jump. An optional `dashboard_bar` stores the matching bar pose so the bottom-center anchor can follow app tabs while the main tab is hidden. Legacy files without this field remain valid and use their world-space pose until reset. The app writes it atomically, on a thread of its own, two seconds after the placement last changed (a move, resize, bend, recenter or the dashboard carrying it), and again on orderly close, including SIGTERM. It stores position, orientation and size, with no key input data. A missing or invalid file recenters on first launch. A relaunch of an already running instance always requests recentering, without reloading this file. The new position is saved once it settles. A crash or forced termination loses only a change made in the last two seconds or still in progress. A keyboard hosted by a shell keeps its own `placement-hosted.json` in the same format, so neither mode moves the other's keyboard (see [shell integration](integration.md#placement-and-geometry)).
+Steam Frame and the PC each keep their own tracking coordinates. In a [paired SteamVR stream](pc-linux.md#switch-between-dashboards) they exchange relative offsets, width and curvature. The PC can store `desktop_mount` and `steam_mount` in `placement.json`. These rigid transforms account for the different bottom edges of the two dashboard tabs. Relaunching the PC app brings its window forward. The recenter-on-relaunch behavior below applies to Steam Frame.
+
+`placement.json` is separate from profile selection and honors `--config-dir`. Schema 1 stores `space: "standing"`, a decimal-string `universe` ID, a three-by-four rigid `transform`, and `width_m` between 0.45 and 2.0. An optional `curvature` between 0 and 0.25 stores the Curved keyboard's bend as the share of a full circle the keyboard's width spans; files without it are flat. An optional `dashboard_anchor` stores the last rigid bottom-center dashboard pose. On reopen the saved relative offset is applied to the current dashboard. The `dashboard_full_rotation` flag distinguishes full-orientation bar poses from older yaw-only saves, which migrate without an initial tilt jump. An optional `dashboard_bar` stores the matching bar pose so the bottom-center anchor can follow app tabs while the main tab is hidden. Legacy files without this field remain valid and use their world-space pose until reset. The app writes it atomically, on a thread of its own, two seconds after the placement last changed (a move, resize, bend, recenter or the dashboard carrying it), and again on orderly close, including SIGTERM. It stores position, orientation and size, with no key input data. A missing or invalid file recenters on first launch. On Steam Frame, relaunching a running instance requests recentering, without reloading this file. The new position is saved once it settles. A crash or forced termination loses only a change made in the last two seconds or still in progress. A keyboard hosted by a shell keeps its own `placement-hosted.json` in the same format, so neither mode moves the other's keyboard (see [shell integration](integration.md#placement-and-geometry)).
 
 The Typing card also has **KDE Desktop Unicode**, saved as the optional boolean `desktop_unicode_paste` and defaulting to false (Type). It applies only while SteamOS's Desktop has focus, to text with a character beyond printable ASCII, such as emoji, kana or accented letters (see [nested desktops](architecture.md#nested-desktops)):
 - **Type** enters each character through the Desktop's IBus as Ctrl+Shift+U, its hex code and Space. The codes are visible at the cursor until each character is complete; slow.
@@ -263,6 +278,10 @@ The pairs are saved as the optional `favorites` array in `config.json`. Legacy r
 Like every Settings change, these edits are saved by Apply and discarded by Back. The back arrow only returns to Settings. If the popup changed anything, leaving Settings asks whether to save or discard; Save does what Apply does. Dropdown changes alone don't ask.
 
 ## Shortcut bar
+
+**General → Hide empty profiles** saves `hide_empty_profiles` locally, off by default. When enabled, the picker and automatic selection skip profiles that have no usable buttons on this device. **Manage** still shows all profiles. See [sharing profiles](shortcut-bar.md#sharing-profiles).
+
+New profiles have stable IDs. Sync upgrades older IDs such as `p1` and preserves local assignments and earlier picks. If you edit the file by hand, preserve generated IDs and sync metadata, including `created_on`, `legacy_id`, `remote_runs` and `remote_buttons` when present. A remote Run reference carries its label and owner. The executable command or script remains on the originating device.
 
 General → Shortcut bar is saved as the optional boolean `shortcuts`, defaulting to false; on a first install the [installer](installer.md) asks, No preselected. The toolbar's shortcut bar button is saved at once as `shortcuts_switch`, defaulting to true; while it is false the bar stays hidden. See [the shortcut bar](shortcut-bar.md) for using it.
 
@@ -306,7 +325,7 @@ Profiles, buttons and app assignments are in `shortcuts.json` beside `config.jso
 - An action's `kind` is `keys` (a shortcut: `chords`), `macro` (`steps` and `repeat`) or `run` (`script` or `command`). A chord is a `key` with optional `modifiers`, or `modifiers` alone. Key and modifier names are the layouts' physical key names, such as `KeyK`, `Enter`, `F5`, `Numpad7`, `ControlLeft` and `MetaLeft`; `F13` to `F24` are accepted here, though the recorder doesn't offer them. `NumLock` and `CapsLock` can't be a chord's `key`, and a modifier goes in `modifiers`, never in `key`; either makes the file invalid.
 - A macro step is `{"keys": [chords]}` or `{"wait_ms": N}`. `repeat` has `mode` `once`, `times` with a `count`, or `while_held`.
 - An action may be empty: a shortcut without chords, a macro without steps, or a Run button with neither a script nor a command. The editor saves an unfinished button that way, and a press on it does nothing.
-- `apps` ties an app to a profile. `kind` is `steam` (a nonzero 32-bit Steam app ID, as text), `program` (a program's file name, without a folder), `desktop` (a SteamOS Desktop app ID) or `stream` (ID `pc`, every stream from your PC that isn't a Steam game); `name` is what the editor and tooltips show. An app has at most one tie.
+- `apps` ties an app to a profile. `kind` is `steam` (a nonzero 32-bit Steam app ID, as text), `program` (a program's file name, without a folder), `desktop` (a desktop application ID) or `stream` (ID `pc`, every stream from your PC that isn't a Steam game); `name` is what the editor and tooltips show. An app has at most one tie.
 - `free_profile` is the profile picked last in the menu for apps without one, and `earlier_picks` those picked before it, newest first. A pick must name an existing profile, once.
 - Labels, names and commands are UTF-8 without control characters; a label may hold one line break.
 
@@ -330,7 +349,7 @@ Every other limit allows more than the file's: the editor's ✓ refuses a save t
 
 A file that breaks any of these rules, has an unknown name, kind or field value, or an unknown `schema_version`, loads nothing. Settings says so under the Shortcut bar switch, naming where the fault is (profile 2, button 5) without quoting your text, and the keyboard never overwrites it: the next save moves it to `shortcuts.json.bad` first. When Reload config finds the file invalid, the profiles already loaded stay. A valid file that changed behind the keyboard's back, edited by hand while it ran, is kept as `shortcuts.json.old` when the keyboard next saves. So is one with members this version doesn't know, as a newer version's file may have: they are ignored, and the next save keeps the file beside rather than dropping them. Updates and the installer leave the file alone.
 
-Scripts for Run buttons go in `scripts/` in the same folder, `~/.config/framekeyboard/scripts/`. The editor lists its regular files, up to 64, without folders, links or hidden files.
+Put Run scripts in the `scripts/` subdirectory of the device's configuration folder. The editor lists its regular files, up to 64, without folders, links or hidden files.
 
 Names found for Steam games and Desktop apps are kept in `~/.cache/framekeyboard/app-names.json` (under `$XDG_CACHE_HOME` when set), at most 256, the oldest dropped first, so a game streamed from your PC keeps its name. A damaged file reads as empty. It holds only IDs and names and can be deleted at any time; an uninstall removes it.
 

@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### SteamVR on Linux
+
+- The experimental [PC app](docs/pc-linux.md) lets you type into the focused window on KDE Plasma with Wayland. Press the keyboard button in SteamVR Desktop. Steam Frame is optional.
+- The keyboard follows the dashboard as you move it or switch tabs. Edit settings on your monitor or in VR and see changes in both views.
+- Choose a [typing method](docs/pc-linux.md#pc-input-and-privacy) per app for Unicode and emoji. **Automatic** checks for native text input. If you choose **Clipboard paste**, phrases containing non-ASCII text replace the PC clipboard.
+- Dictate on **This PC** or use a **Self-hosted** server. Choose a slower **Send** speed if an app misses characters.
+
+### Pairing and Steam Remote Play
+
+- [Pair Steam Frame with a PC](docs/pc-linux.md#sync-with-steam-frame) using a six-digit code. An open keyboard follows you between headset windows and the PC desktop, keeping its position, size and curvature.
+- **Device sync** shares preferences and [shortcut profiles](docs/shortcut-bar.md#sharing-profiles) during a paired SteamVR stream. If you copy settings from Steam Frame during setup with **On device** dictation selected, the PC downloads missing speech models.
+- Each device keeps its own app assignments, commands and scripts. **Manage** shows which device owns each **Run** button. **Hide empty profiles** skips profiles with no usable buttons on this device.
+- [Steam Frame Companion mode](docs/pc-linux.md#flatscreen-steam-remote-play) lets a paired Linux PC handle typing in flatscreen Steam Remote Play. The app can stay in the tray between streams. If it disconnects, Steam Remote Play takes over.
+
+### On Steam Frame
+
+- The microphone key and dictation editor show where speech recognition runs. Dictation now times out if the speech engine stops accepting audio.
+- The new blue keyboard icon appears on Steam Frame and the PC. Updates preserve custom launchers.
+
 ## 0.22.1 — Smoother updates and simpler manual installation
 
 - Fixed an [in-app update](docs/updates.md) issue that could leave Steam’s invisible keyboard and grab handle blocking the laser. If both keyboards appear when upgrading from 0.22.0 or earlier, dismiss Steam’s keyboard and summon it again.

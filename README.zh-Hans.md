@@ -11,6 +11,8 @@
 <p align="center"><a href="https://github.com/TaiKeid/steam-frame-full-keyboard/releases/latest/download/Full_Keyboard_installer-aarch64.AppImage"><img src="docs/images/install-button.zh-Hans.svg" alt="下载 Full Keyboard 安装程序"></a></p>
 <p align="center"><sub>此安装程序仅适用于 Steam Frame，不能在 PC 上使用。</sub></p>
 
+[Linux 上的 SteamVR（实验版）](docs/pc-linux.md)
+
 1. 在 Steam Frame 的浏览器中打开本页面，用上方的按钮下载安装程序。
 2. 打开它的保存位置（通常是 **Downloads** 文件夹），双击安装程序。浏览器无法直接启动它。
 3. 询问是否启动该文件时选择“是”，询问是否信任它时也选择“是”。这只在第一次出现。
@@ -30,8 +32,8 @@
 - 表情面板，包含“最近使用”、可拖放的收藏、分类和肤色。
 - **在应用上方保持打开**（Stay open over apps）：仪表板关闭时键盘留在原处，可向漂浮在空间中的窗口输入；指向漂浮窗口即可用 SteamVR 的激光点击它。
 - **焦点模式**（Focus mode）：开启原生键盘替换后，文本框关闭时键盘仍保持显示，随时可用于下一个文本框或应用；如果它将要输入的窗口不在您的视野中，还会发出提醒。
-- **串流支持**（Streaming support）：向 Steam 从您的 PC 串流的游戏和应用输入，快捷键和所有按键都能用，从 Windows PC 还能输入任何语言的文字。参见 [串流游戏](docs/streamed-games.md#through-steams-own-streaming-streaming-support)。
-- **快捷键栏**（Shortcut bar）：键盘上方您自己的按钮，按方案分组。按钮可以发送快捷键、运行由按键和等待组成的宏，或在头显上启动脚本或命令；方案可在指定的应用位于前台时自动显示。参见 [快捷键栏](docs/shortcut-bar.md)。
+- 启用 **串流支持** 后，即可在通过 Steam 远程畅玩串流的非 VR 游戏和应用中输入。详见[串流游戏](docs/streamed-games.md#through-steams-own-streaming-streaming-support)。
+- **快捷键栏** 在键盘上方显示快捷键、宏和命令。您可以为每个应用指定单独的配置。详见[快捷键栏](docs/shortcut-bar.md)。
 - 使用手柄激光输入，带触觉点击和悬停反馈，还可选用六种效果的按键音效。
 - 可通过键盘下方的手柄条或直接抓取来移动键盘，从任一下角调整大小，让它弯曲环绕在你周围，固定位置，并在移动后由自动调平将其摆正。
 - 跟随仪表板、保存位置，以及通过重新启动来重新居中。
@@ -44,27 +46,29 @@
 
 *滑动输入、日语输入、语音输入、表情面板和设置，使用早期版本的 Full Keyboard 在 Steam Frame 上录制。*
 
-## 以普通用户安装，无需额外步骤
+## 在 Steam Frame 上安装
 
-- **无需 sudo、root 权限或管理员密码。** Full Keyboard 以您自己的用户身份安装到主文件夹中。您无需在 Frame 上设置密码，也无需开启开发者模式。
+- **无需 sudo、root 权限或管理员密码。** Full Keyboard 以您自己的用户身份安装到主文件夹中。您无需在 Steam Frame 上设置密码，也无需开启开发者模式。
 - **安装一次，之后在应用内更新。** 首次安装后，“设置”会发现新版本并一键安装；如果新版本无法启动，则会回到上一个版本。
-- **开箱即用。** 安装后即可输入，**替换原生键盘** 也无需任何设置：它使用 SteamOS 在每台 Frame 上本来就提供给 Steam 的本地连接。
 - **重启和 SteamOS 更新后依然保留。** 开启 **随 SteamOS 启动** 后，每次开机它都会在后台隐藏启动。SteamOS 更新不会改动您的主文件夹，因此键盘和您的设置都会保留。
-- **无侵入性。** 它不修改 Steam 或 SteamOS 的任何文件、系统服务或设备权限。替换功能仅在 Full Keyboard 运行时接管 Steam 的键盘；一旦它停止，Steam 自己的键盘会自动恢复。开启串流支持后，您自己的配置文件夹中会有一项设置让 Steam 启动时加载它的库，加载前会先检查；如果库未通过检查，Steam 会照常启动。
+- Full Keyboard 不会修改 Steam 或 SteamOS 的文件。启用 **串流支持** 后，Steam 会根据主目录中的设置在启动时加载辅助库。如果检查失败，Steam 会跳过该库并照常启动。
 - **内存使用。** 头显一次只加载一个语音识别模型，约 60 秒未在本机识别语音后就会释放该模型。日语和中文转换仅在添加相应语言后运行。关闭滑动输入时会释放滑动模型，五分钟不打字后会释放输入建议的词表，关闭表情面板时会释放图片。键盘只重绘发生变化的按键，隐藏键盘或摘下头显时每秒只更新四次。
-- **从不读取您的剪贴板。** 剪切、复制和粘贴只会按下对应的快捷键，文本以文本形式送达应用。只有当您为语音输入或 KDE 桌面 Unicode 选择“粘贴”时，以及向 Moonlight 输入 ASCII 以外的字符时，Full Keyboard 才会写入剪贴板。
 
 ## 适用范围
 
-Full Keyboard 专为 **设备端体验** 而设计：Frame 仪表板、Steam 自己的文本框，以及在 Frame 上运行的应用，包括桌面应用和漂浮在空间中的窗口。先让文本框获得焦点，然后用手柄激光输入。
+在 Steam Frame 的仪表板、桌面应用或悬浮窗口中选中输入框，然后用手柄的激光指针打字。
 
-**Full Keyboard 可以替换原生键盘；安装程序会询问是否替换。** 在“设置”→“系统集成”中开启 **替换原生键盘**（Replace native keyboard）后，Full Keyboard 运行期间会接管受支持的键盘请求。此功能无需任何设置：它使用 SteamOS 在每台 Frame 上本来就提供给 Steam 的本地连接，一旦该连接不可用，就会回退到原来的键盘。同一卡片中的 **随 SteamOS 启动**（Start with SteamOS）会在登录时于后台启动键盘，直到被调出前一直隐藏；安装程序会在开启替换时一并开启它。参见 [原生键盘替换](docs/native-replacement.md)。
+安装时可选择 **替换原生键盘** 和 **随 SteamOS 启动**。两项都启用后，Full Keyboard 会在登录时在后台启动，选中支持的输入框时自动显示。应用不可用时会打开 Steam 键盘。详见[原生键盘替换](docs/native-replacement.md)。
 
 通常，键盘位于仪表板中：关闭仪表板会将其隐藏并释放其输入，重新打开则会恢复。开启固定按钮旁边的 **在应用上方保持打开**，即可在仪表板关闭后将键盘留在空间中。用任一手柄指向按键并扣动扳机；一个圆点会显示每个手柄的瞄准位置。开启替换原生键盘后，固定在空间中的窗口发出键盘请求时，Full Keyboard 会自动在那里打开。
 
-它可以向在 Frame 上运行的应用输入，也可以向通过 Moonlight 串流的 PC 应用和游戏输入。在“设置”→“系统集成”中开启 **串流支持**（Streaming support）后，它还可以向 Steam 自身从 PC 串流的游戏和应用输入：快捷键和所有按键都能用，从 Windows PC 还能输入任何语言的文字。它需要开启“替换原生键盘”，会安装一个额外的库，但不会更改 Steam 或 SteamOS 的任何文件，并在重启一次 SteamOS 后开始工作（[串流游戏](docs/streamed-games.md)）。它 **不适用于通过 Steam Link 从 PC 串流的 VR 应用**。
+[Linux PC 实验版](docs/pc-linux.md#launch) 可以在使用 Wayland 的 KDE Plasma 中向当前窗口输入文字。打开 SteamVR 桌面，按下键盘按钮即可。其他头显也能使用。Steam 搜索框和其他 VR 应用自行请求的键盘仍由 Steam 处理。
 
-每个版本都会在开发电脑和 Frame 上通过自动化测试套件，其功能也会在头显中针对仪表板、Steam 的文本框、桌面应用和漂浮窗口进行检查。不过，各应用在获取焦点、非美式键盘映射和输入法方面仍可能有所不同；参见 [已知限制与故障排除](docs/runtime.md)。特别欢迎熟练使用日语、中文和韩语的用户提供反馈。如果没有 Steam Frame，也可以在 Linux PC 上通过 [桌面模拟器](docs/simulator.md) 试用键盘。
+[配对设备](docs/pc-linux.md#sync-with-steam-frame)后，在 Steam Frame 窗口和 PC 桌面之间切换时，已打开的键盘会保持原来的大小和位置。两台设备都需要安装支持配对的版本。Steam Frame 版 0.22.1 尚不支持配对。
+
+通过 Steam 远程畅玩串流非 VR 游戏时，请在 Steam Frame 上启用 **替换原生键盘** 和 **串流支持**。如有提示，请重启 SteamOS。在已配对的 Linux PC 上启用 [**Steam Frame 伴侣模式**](docs/pc-linux.md#flatscreen-steam-remote-play)，即可由 PC 直接输入文字。Moonlight 使用自己的输入方式。详见[串流游戏](docs/streamed-games.md)。
+
+如果遇到焦点或输入法问题，请参阅[故障排除](docs/runtime.md)。没有头显也可以在 Linux 上使用[桌面模拟器](docs/simulator.md)试用键盘。模拟器有自己的输入框。
 
 ## 手动安装
 
@@ -73,7 +77,7 @@ Full Keyboard 专为 **设备端体验** 而设计：Frame 仪表板、Steam 自
 对于 0.22.0 之后的版本，首次安装会采用与 AppImage 相同的默认设置并打开 **Full Keyboard**。这会启用原生键盘替换、随 SteamOS 启动以及串流支持（若可用）。如果只想安装，跳过设置和启动，请改用 `bash install.sh --no-defaults`。0.22.0 及更早版本默认只安装，不支持此选项。
 
 1. 在 **Steam Frame** 上，用浏览器打开 [GitHub 发布页面](https://github.com/TaiKeid/steam-frame-full-keyboard/releases)。从发布资源中将 `framekeyboard-0.22.1-aarch64.tar.gz` 和 `SHA256SUMS` 下载到 **Downloads**。本次安装请勿下载 GitHub 自动生成的源代码压缩包。
-2. 在 Frame 的桌面环境中打开终端并运行：
+2. 在 Steam Frame 的桌面环境中打开终端并运行：
 
    ```sh
    cd ~/Downloads
@@ -84,7 +88,7 @@ Full Keyboard 专为 **设备端体验** 而设计：Frame 仪表板、Steam 自
    ```
 
    只有在校验和显示 `OK` 时才继续。安装更新的版本时，请使用对应的压缩包和解压后的目录名称。
-3. 返回 Frame 的仪表板。如果 **Full Keyboard** 尚未打开，请从应用启动器打开它，或运行以下命令。
+3. 返回 Steam Frame 的仪表板。如果 **Full Keyboard** 尚未打开，请从应用启动器打开它，或运行以下命令。
 
    ```sh
    ~/.local/bin/framekeyboard
@@ -106,10 +110,10 @@ Full Keyboard 专为 **设备端体验** 而设计：Frame 仪表板、Steam 自
 | --- | --- |
 | 输入 | 指向按键并按下手柄扳机 |
 | 使用快捷键 | 点按 Ctrl、Alt 或 Shift，再按另一个键；或用一只手柄按住修饰键，用另一只手柄按键：Ctrl、Alt 和 Super 会一直保持按下，直到松开，因此 Alt+Tab 可以逐个切换窗口 |
-| Super 快捷键 | 点按左侧的 Frame 图标，再按一个键；或用另一只手柄按住它 |
+| Super 快捷键 | 点按左侧的 Steam Frame 图标，再按一个键；或用另一只手柄按住它 |
 | 桌面应用菜单 | 点按右侧的 SteamOS 图标，发送原生的右 Super 按下/松开；具体操作由桌面决定 |
 | 取消已点按的修饰键 | 再点按一次 |
-| 锁定修饰键 | 按住 Shift、Ctrl、Alt 或左侧的 Frame 图标半秒，或快速点按两次；边框表示已锁定。可同时锁定多个；点按任一已锁定的键即可全部解锁 |
+| 锁定修饰键 | 按住 Shift、Ctrl、Alt 或左侧的 Steam Frame 图标半秒，或快速点按两次；边框表示已锁定。可同时锁定多个；点按任一已锁定的键即可全部解锁 |
 | 滑动输入单词 | 在“语言和布局”设置卡片中开启 **滑动输入**，然后按住扳机划过各个字母。其他候选会显示在工具栏中 |
 | 补全单词 | 输入单词开头；工具栏中会显示最多五个补全。选择其中一个即可输入其余部分和一个空格 |
 | 下拉输入 Shift 字符 | 在“语言和布局”设置卡片中开启 **下拉输入 Shift 字符**，然后在松开前将按键向下拉：6 输入 ^；关闭滑动输入时，k 输入 K |
@@ -146,8 +150,8 @@ Full Keyboard 专为 **设备端体验** 而设计：Frame 仪表板、Steam 自
 在设置的 **常规**（General）中开启 **快捷键栏**（Shortcut bar）并应用，或在安装程序中回答“是”，键盘上方就会出现一排您自己的按钮；按下按钮即可使用。安装程序的这个问题默认为“否”，因此除非您选择“是”，它会保持关闭。工具栏中的快捷键栏按钮可以隐藏和重新显示该栏。
 
 - 栏右端的标签会打开 **方案**（Profiles）菜单：选择一个方案即可显示它。**管理**（Manage）会打开编辑器，可在其中创建方案和按钮。
-- 按钮分三种：**快捷键**（Shortcut）依次发送最多四个按键组合，例如 Ctrl+K 然后 S；**宏**（Macro）由按键和等待组成，可 **一次**、**多次** 或 **按住时** 重复；**运行**（Run）启动脚本文件夹中的脚本，或在头显上运行一条命令。
-- 菜单中方案旁边的按钮会把该方案指定给位于前台的应用。之后每当该应用位于前台，栏中就显示这个方案，Steam 通过串流支持从您的 PC 串流的游戏也包括在内；您 PC 的桌面以及从它串流的其他一切都算作一个应用，即 **电脑桌面串流**（PC desktop stream）。编辑器在 **用于**（Used for）下列出这些应用。
+- 按钮分三种：**快捷键**（Shortcut）依次发送最多四个按键组合，例如 Ctrl+K 然后 S；**宏**（Macro）由按键和等待组成，可 **一次**、**多次** 或 **按住时** 重复；**运行**（Run）在创建该按钮的设备上运行脚本或命令。
+- 点击配置名称旁的按钮即可将其分配给当前应用。Steam Frame 将普通桌面串流视为同一个应用。在 SteamVR 和伴侣模式中，快捷键栏会跟随 PC 上的当前应用切换。每台设备分别保存应用分配和 **运行** 命令。
 
 [快捷键栏](docs/shortcut-bar.md) 介绍了编辑器、宏何时停止、脚本和串流。
 
@@ -179,12 +183,12 @@ Full Keyboard 专为 **设备端体验** 而设计：Frame 仪表板、Steam 自
 - **自建服务器**（Self-hosted）将语音发送到您在网络中的电脑上运行的 Whisper 服务器。[语音服务器设置](docs/speech-server.md) 介绍了 Linux、macOS 和 Windows 的设置；其中只有 Linux 和 macOS 的步骤经过验证。**测试**（Test）用于检查连接，**回退到本机识别**（Fall back to on device）会在无法连接服务器时改用头显识别。
 - **关闭**（Off）会隐藏麦克风键。
 
-除日语 JIS 外，语音输入适用于所有自带语言。麦克风键上的头显图标表示本机识别，电脑图标表示由您的服务器识别。开始录音时手柄会轻响一下，停止时会振动一次。
+除日语 JIS 外，语音输入适用于所有自带语言。麦克风键和编辑器上的图标表示语音识别的位置。头显代表 Steam Frame，显示器代表 PC，服务器代表自托管的语音服务器。开始录音时手柄会轻响一下，停止时会振动一次。
 
 隐私：
 
-- 在本机识别时，音频始终保留在 Frame 上。在 **自建服务器** 模式下，您配置的服务器可能会收到语音、排队等待识别的语句以及用作上下文的部分前文。**测试** 会发送一段静音。如果服务器停止响应且已启用 **回退到本机识别**，头显会接手识别 30 秒。在此期间录制的音频即使在服务器恢复后也不会上传。如果仅输入 `host:port`，键盘会先尝试 HTTPS，也可能回退到未加密的 HTTP。如需强制加密，请加上 `https://`。
-- 音频和文本只保存在内存中。您说的话和输入的内容都不会被记录或保存，只有日语[学习](docs/japanese.md#learning)保留的短语、[中文学习](docs/languages.md#chinese-engines)保留的转换、[输入建议](docs/configuration.md#typing-suggestions)统计的词语，以及您在快捷键栏编辑器中输入、保存在 `shortcuts.json` 中的标签、名称和命令除外，而且这些从不来自标明为密码、PIN 或终端的输入框，也不来自键盘识别出的终端。
+- 在本机识别时，音频始终保留在 Steam Frame 上。在 **自建服务器** 模式下，您配置的服务器可能会收到语音、排队等待识别的语句以及用作上下文的部分前文。**测试** 会发送一段静音。如果服务器停止响应且已启用 **回退到本机识别**，头显会接手识别 30 秒。在此期间录制的音频即使在服务器恢复后也不会上传。如果仅输入 `host:port`，键盘会先尝试 HTTPS，也可能回退到未加密的 HTTP。如需强制加密，请加上 `https://`。
+- Full Keyboard 将录音和草稿保存在内存中，不会将输入内容写入日志。日语[学习](docs/japanese.md#learning)、[中文学习](docs/languages.md#chinese-engines)和[输入建议](docs/configuration.md#typing-suggestions)可以在本机保存词语和转换结果。快捷键编辑器将标签和命令保存在 `shortcuts.json` 中。
 - 能识别为 Steam 密码框时，会打开 Steam 自带的键盘。如果外壳程序将输入框标记为密码或 PIN 码，Full Keyboard 只接受直接按键输入，关闭组词转换、候选提示和学习功能，也不会把输入的字符写入剪贴板。
 - 摘下头显时，或头显从睡眠中唤醒时，录音会立即停止；静音 60 秒后也会停止。
 - 麦克风会听到附近所有人的声音。游戏运行时，也可能录入游戏声音，录音期间会显示相应提示。
@@ -193,9 +197,13 @@ Full Keyboard 专为 **设备端体验** 而设计：Frame 仪表板、Steam 自
 
 ## 工作原理
 
-键盘是一个原生 C++20 应用。Cairo/Pango 绘制按键，Vulkan/OpenVR 显示面板，libei 将原生控制发送到 Frame 本地的 Gamescope 合成器。一个经过功能检查的 Gamescope 文本输入协议负责发送按所选布局解析出的字符，包括日语、中文和韩语的组字。开启串流支持后，发给 Steam 从 PC 串流的游戏的按键和文字会通过一个私有套接字，送到 Steam 串流客户端加载的一个小型库。它不运行浏览器。它只在以下情况下联网：每隔几小时检查更新并在您要求时安装更新、下载本机语音识别模型，以及连接您设置的语音服务器。
+Full Keyboard 使用 Cairo 和 Pango 绘制按键，通过 Vulkan 和 OpenVR 显示键盘。Steam Frame 通过 Gamescope 输入，Linux PC 则使用 KDE 授予的键盘输入权限。头显会联网检查更新。语音识别模型需要单独下载。使用自托管语音识别时，应用会连接您指定的服务器。
 
-剪切、复制和粘贴只发送快捷键；应用从不读取剪贴板内容。只有当语音输入的 **发送** 或“输入”→ **KDE 桌面 Unicode**（KDE Desktop Unicode）设为 **粘贴** 时，它才会写入剪贴板，然后用 Ctrl+V 或终端自己的粘贴键粘贴；向 Moonlight 输入 ASCII 以外的字符时也会写入，由 Moonlight 在 PC 上粘贴。它不记录输入的文本，也不保存组字历史，只有日语[学习](docs/japanese.md#learning)、[中文学习](docs/languages.md#chinese-engines)和[输入建议](docs/configuration.md#typing-suggestions)保留的内容除外；表情面板会在本地保存您的“最近使用”和收藏表情，“清除”会清空“最近使用”。位置和配置偏好都保存在本地。
+**设置 → 设备同步** 默认开启。Steam Frame 会监听 UDP 和 TCP 的 48732 端口。在 PC 上选择 **开始配对**，然后输入 Steam Frame 上显示的六位数代码。只有正在进行 SteamVR 串流的配对设备才会同步设置和配置。脚本、命令和服务器地址都保留在各自的设备上。关闭 Steam Frame 上的同步即可停止监听。
+
+Full Keyboard 从不读取系统剪贴板。在 Steam Frame 上，只有在语音输入或桌面输入中选择粘贴，或在 Moonlight 中输入非 ASCII 字符时，才会写入剪贴板。在 PC 上，如果短语包含非 ASCII 字符，**输入方式 → 剪贴板粘贴** 会将整个短语写入剪贴板，覆盖原有内容。
+
+通过 PC 输入时，日语[学习](docs/japanese.md#learning)、[中文学习](docs/languages.md#chinese-engines)和[输入建议](docs/configuration.md#typing-suggestions)会暂停学习新词和转换结果。最近使用和收藏的表情符号保留在您选择它们的设备上。
 
 可见的面板以 60 Hz 为目标轮询输入并跟随仪表板。隐藏时或头显关闭时，轮询降至 4 Hz。只有当显示内容发生变化或按键动画运行时，它才会重绘纹理。开启替换后，关闭面板会让应用留在后台，等待下一个原生请求；“设置”→ **退出 Full Keyboard** 会退出应用。关闭替换时，关闭键盘会退出进程。电量影响尚未经过基准测试。
 

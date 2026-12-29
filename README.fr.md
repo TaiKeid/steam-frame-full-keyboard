@@ -11,6 +11,8 @@ Une alternative complète au clavier virtuel intégré de la Steam Frame, conçu
 <p align="center"><a href="https://github.com/TaiKeid/steam-frame-full-keyboard/releases/latest/download/Full_Keyboard_installer-aarch64.AppImage"><img src="docs/images/install-button.fr.svg" alt="Télécharger l'installateur de Full Keyboard"></a></p>
 <p align="center"><sub>Cet installateur est pour la Steam Frame, pas pour un PC.</sub></p>
 
+[SteamVR sous Linux (expérimental)](docs/pc-linux.md)
+
 1. Ouvrez cette page dans le navigateur de la Steam Frame et téléchargez l'installateur avec le bouton ci-dessus.
 2. Ouvrez le dossier où il a été enregistré, en général **Téléchargements**, et double-cliquez sur l'installateur. Le navigateur ne peut pas le lancer.
 3. Quand on vous demande si vous voulez lancer le fichier, répondez oui, et quand on vous demande si vous lui faites confiance, répondez oui aussi. Cela n'arrive que la première fois.
@@ -30,8 +32,8 @@ Pour installer depuis un terminal, voir [Installation manuelle](#installation-ma
 - Un sélecteur d'emoji avec Récents, des Favoris par glisser-déposer, des catégories et des teintes de peau.
 - **Rester ouvert sur les applis** (Stay open over apps) : le clavier reste en place quand le tableau de bord se ferme, pour taper dans des fenêtres qui flottent dans l'espace ; pointez une fenêtre flottante pour cliquer dessus avec le laser de SteamVR.
 - **Mode focus** (Focus mode) : avec le remplacement natif, le clavier reste affiché quand un champ de texte se ferme, prêt pour le champ ou l'appli suivants, et vous avertit quand il taperait dans une fenêtre que vous ne voyez pas.
-- **Prise en charge du streaming** (Streaming support) : tape dans les jeux et applis que Steam diffuse depuis votre PC, avec les raccourcis et chaque touche, et depuis un PC Windows du texte dans n'importe quelle langue. Voir [jeux en streaming](docs/streamed-games.md#through-steams-own-streaming-streaming-support).
-- **Barre de raccourcis** (Shortcut bar) : vos propres boutons au-dessus du clavier, regroupés en profils. Un bouton envoie un raccourci, exécute une macro de touches et d'attentes, ou lance un script ou une commande sur le casque, et un profil peut s'afficher de lui-même quand son application est au premier plan. Voir [la barre de raccourcis](docs/shortcut-bar.md).
+- Activez **Prise en charge du streaming** pour écrire dans les jeux et applications classiques via Steam Remote Play. Consultez le guide des [jeux en streaming](docs/streamed-games.md#through-steams-own-streaming-streaming-support).
+- La **Barre de raccourcis** place vos raccourcis, macros et commandes au-dessus du clavier. Vous pouvez attribuer un profil à chaque application. Voir [la barre de raccourcis](docs/shortcut-bar.md).
 - La frappe au laser de la manette, avec des clics haptiques et un retour au survol, et des sons de touches facultatifs avec six effets.
 - Déplacez-le avec la poignée sous le clavier ou en le saisissant, redimensionnez-le depuis l'un des coins inférieurs, incurvez-le autour de vous, épinglez-le, et laissez la mise à l'horizontale automatique le redresser après un déplacement.
 - Il suit le tableau de bord, mémorise sa position et se recentre en le relançant.
@@ -44,27 +46,29 @@ Pour installer depuis un terminal, voir [Installation manuelle](#installation-ma
 
 *La saisie gestuelle, la saisie japonaise, la dictée, le sélecteur d'emoji et les paramètres, enregistrés sur la Steam Frame avec une version antérieure de Full Keyboard.*
 
-## S'installe en tant qu'utilisateur, sans étape supplémentaire
+## Installation sur Steam Frame
 
-- **Ni sudo, ni accès root, ni mot de passe administrateur.** Full Keyboard s'installe dans votre dossier personnel, sous votre propre utilisateur. Vous n'avez jamais besoin de définir un mot de passe sur la Frame ni d'activer le mode développeur.
+- **Ni sudo, ni accès root, ni mot de passe administrateur.** Full Keyboard s'installe dans votre dossier personnel, sous votre propre utilisateur. Vous n'avez jamais besoin de définir un mot de passe sur la Steam Frame ni d'activer le mode développeur.
 - **Une installation, puis des mises à jour depuis l'appli.** Après la première installation, les paramètres trouvent les nouvelles versions et les installent d'un seul bouton, puis reviennent à la version précédente si une nouvelle ne démarre pas.
-- **Ça marche, tout simplement.** La frappe fonctionne dès l'installation, et **Remplacer le clavier natif** ne demande aucune configuration non plus : il utilise une connexion locale que SteamOS fournit déjà à Steam sur chaque Frame.
 - **Résiste aux redémarrages et aux mises à jour de SteamOS.** Avec **Lancer avec SteamOS**, il démarre masqué en arrière-plan après chaque démarrage. Les mises à jour de SteamOS ne touchent pas à votre dossier personnel : le clavier et vos paramètres restent.
-- **Non intrusif.** Il ne modifie aucun fichier, service système ni droit d'accès aux périphériques de Steam ou de SteamOS. Le remplacement n'intercepte le clavier de Steam que pendant que Full Keyboard tourne, et s'il s'arrête, le clavier de Steam revient de lui-même. Avec la Prise en charge du streaming activée, un réglage dans votre propre dossier de configuration fait charger sa bibliothèque au démarrage de Steam, après une vérification qui laisse Steam tel quel si la bibliothèque échoue.
+- Full Keyboard laisse les fichiers de Steam et de SteamOS intacts. Quand **Prise en charge du streaming** est activée, un réglage dans votre dossier personnel charge une bibliothèque au démarrage de Steam. Si la vérification échoue, Steam démarre sans elle.
 - **Utilisation de la mémoire.** Le casque charge un seul modèle de reconnaissance vocale à la fois et le libère après environ 60 secondes sans reconnaissance locale. Les conversions japonaise et chinoise ne fonctionnent que tant que la langue correspondante est ajoutée. Désactiver la saisie gestuelle libère son modèle. Les suggestions libèrent leur liste de mots après cinq minutes sans frappe et le sélecteur d’emoji libère ses images à la fermeture. Le clavier ne redessine que les touches qui changent et passe à quatre mises à jour par seconde quand il est masqué ou que vous retirez le casque.
-- **Ne lit jamais votre presse-papiers.** Couper, Copier et Coller ne font qu'appuyer sur leurs raccourcis, et le texte arrive dans les applis en tant que texte. Full Keyboard n'écrit dans le presse-papiers que lorsque vous choisissez Coller pour la dictée ou pour Unicode bureau KDE, et pour taper dans Moonlight des caractères au-delà de l'ASCII.
 
 ## Où il fonctionne
 
-Full Keyboard est conçu pour l'**usage sur l'appareil** : le tableau de bord de la Frame, les champs de texte de Steam et les applis qui tournent sur la Frame, y compris les applis de bureau et les fenêtres flottant dans l'espace. Sélectionnez un champ de texte, puis tapez avec le laser de la manette.
+Sur Steam Frame, sélectionnez un champ de texte dans le tableau de bord, une application de bureau ou une fenêtre flottante, puis tapez avec le laser de la manette.
 
-**Full Keyboard peut remplacer le clavier natif ; l'installateur demande s'il doit le faire.** Avec **Remplacer le clavier natif** (Replace native keyboard) activé dans Paramètres → Intégration, les demandes de clavier prises en charge ouvrent Full Keyboard tant qu'il est lancé. Rien à configurer : il utilise une connexion locale que SteamOS fournit déjà à Steam sur chaque Frame, et revient au clavier d'origine si celle-ci n'est pas disponible. **Lancer avec SteamOS** (Start with SteamOS), dans la même carte, le démarre en arrière-plan à l'ouverture de session, masqué jusqu'à ce qu'on l'appelle ; l'installateur l'active avec le remplacement. Voir [remplacement du clavier natif](docs/native-replacement.md).
+L'installateur propose **Remplacer le clavier natif** et **Lancer avec SteamOS**. Si les deux options sont activées, Full Keyboard démarre en arrière-plan à l'ouverture de session et s'affiche pour les champs compatibles. Si l'application est indisponible, le clavier de Steam prend le relais. Voir [remplacement du clavier natif](docs/native-replacement.md).
 
 Normalement, le clavier vit dans le tableau de bord : fermer le tableau de bord le masque et libère sa saisie, et le rouvrir le fait revenir. Activez **Rester ouvert sur les applis**, à côté de l'épingle, pour le garder dans l'espace après la fermeture du tableau de bord. Pointez une touche avec l'une ou l'autre manette et appuyez sur la gâchette ; un point montre où chacune vise. Avec **Remplacer le clavier natif** activé, une demande de clavier venant d'une fenêtre épinglée dans l'espace y ouvre Full Keyboard de lui-même.
 
-Il tape dans les applis qui tournent sur la Frame, et dans les applis et jeux PC diffusés via Moonlight. Avec **Prise en charge du streaming** (Streaming support) activé dans Paramètres → Intégration, il tape aussi dans les jeux et applis que Steam lui-même diffuse depuis votre PC : les raccourcis et chaque touche, et depuis un PC Windows du texte dans n'importe quelle langue. L'option a besoin de **Remplacer le clavier natif**, installe une bibliothèque supplémentaire sans modifier aucun fichier de Steam ou de SteamOS, et fonctionne après un redémarrage de SteamOS ([jeux en streaming](docs/streamed-games.md)). Ce **n'est pas un clavier pour les applis VR diffusées depuis un PC via Steam Link**.
+L'[application expérimentale pour PC Linux](docs/pc-linux.md#launch) écrit dans la fenêtre active de KDE Plasma sous Wayland. Ouvrez le bureau de SteamVR et appuyez sur le bouton du clavier. Vous pouvez aussi utiliser un autre casque. Steam gère son champ de recherche et les demandes de clavier des autres applications VR.
 
-Chaque version passe des séries de tests automatisés sur l'ordinateur de développement et sur la Frame, et ses fonctions sont vérifiées dans le casque dans le tableau de bord, les champs de texte de Steam, les applis de bureau et les fenêtres flottantes. Les applis peuvent toutefois différer dans leur façon de prendre le focus, avec les dispositions non américaines et avec les méthodes de saisie ; voir [limites connues et dépannage](docs/runtime.md). Les retours de personnes qui écrivent couramment le japonais, le chinois ou le coréen sont particulièrement bienvenus. Sans Steam Frame, vous pouvez essayer le clavier sur un PC Linux dans le [simulateur de bureau](docs/simulator.md).
+[Associez les appareils](docs/pc-linux.md#sync-with-steam-frame) pour passer des fenêtres de Steam Frame au bureau du PC en gardant le clavier ouvert. Il conserve sa taille et sa position. Il faut une version compatible sur chaque appareil. La version 0.22.1 pour Steam Frame ne propose pas encore cette fonction.
+
+Pour les jeux classiques via Steam Remote Play, activez **Remplacer le clavier natif** et **Prise en charge du streaming** sur Steam Frame. Redémarrez SteamOS si nécessaire. Sur un PC Linux associé, le [**Mode compagnon Steam Frame**](docs/pc-linux.md#flatscreen-steam-remote-play) permet au PC de saisir directement le texte. Moonlight utilise son propre système de saisie. Voir le guide des [jeux en streaming](docs/streamed-games.md).
+
+En cas de problème de focus ou de saisie, consultez le [guide de dépannage](docs/runtime.md). Pour essayer le clavier sous Linux sans casque, utilisez le [simulateur de bureau](docs/simulator.md) et son champ de texte.
 
 ## Installation manuelle
 
@@ -73,7 +77,7 @@ Le paquet de version ne demande ni outils d'IA, ni compilation, ni `sudo`, ni ac
 Dans les paquets postérieurs à la version 0.22.0, la première installation reprend les réglages par défaut de l’AppImage et ouvre **Full Keyboard**. Le remplacement du clavier natif et le lancement avec SteamOS sont activés, ainsi que la prise en charge du streaming si elle est disponible. Pour installer sans configurer ni lancer l’application, utilisez plutôt `bash install.sh --no-defaults`. La version 0.22.0 et les précédentes fonctionnaient déjà ainsi et n’acceptent pas cette option.
 
 1. Sur la **Steam Frame**, ouvrez la [page des versions GitHub](https://github.com/TaiKeid/steam-frame-full-keyboard/releases) dans un navigateur. Téléchargez `framekeyboard-0.22.1-aarch64.tar.gz` et `SHA256SUMS` depuis les fichiers de la version dans **Téléchargements**. Ne téléchargez pas l'archive automatique du code source de GitHub pour cette installation.
-2. Ouvrez un terminal dans l'environnement de bureau de la Frame et lancez :
+2. Ouvrez un terminal dans l'environnement de bureau de la Steam Frame et lancez :
 
    ```sh
    cd ~/Downloads
@@ -84,7 +88,7 @@ Dans les paquets postérieurs à la version 0.22.0, la première installation re
    ```
 
    Ne continuez que si la somme de contrôle indique `OK`. Pour une version plus récente, utilisez les noms de son archive et de son dossier extrait.
-3. Revenez au tableau de bord de la Frame. Si **Full Keyboard** est fermé, ouvrez-le depuis le lanceur d’applis ou exécutez la commande suivante.
+3. Revenez au tableau de bord de la Steam Frame. Si **Full Keyboard** est fermé, ouvrez-le depuis le lanceur d’applis ou exécutez la commande suivante.
 
    ```sh
    ~/.local/bin/framekeyboard
@@ -106,10 +110,10 @@ Pour une mise à jour manuelle, quittez d'abord Full Keyboard. Avec le remplacem
 | --- | --- |
 | Taper | Pointer une touche et appuyer sur la gâchette de la manette |
 | Utiliser un raccourci | Toucher Ctrl, Alt ou Shift, puis une autre touche ; ou maintenir le modificateur avec une manette et appuyer sur des touches avec l'autre : Ctrl, Alt et Super restent enfoncés jusqu'au relâchement, si bien qu'Alt+Tab parcourt les fenêtres |
-| Raccourcis Super | Toucher l'icône Frame de gauche, puis une touche, ou la maintenir avec l'autre manette |
+| Raccourcis Super | Toucher l'icône Steam Frame de gauche, puis une touche, ou la maintenir avec l'autre manette |
 | Menu des applications du bureau | Toucher l'icône SteamOS de droite pour un appui/relâchement natif de la touche Super droite ; le bureau décide de son action |
 | Annuler un modificateur touché | Le toucher à nouveau |
-| Verrouiller un modificateur | Maintenir Shift, Ctrl, Alt ou l'icône Frame de gauche une demi-seconde, ou le toucher deux fois rapidement ; une bordure indique qu'il est verrouillé. Plusieurs peuvent l'être à la fois ; toucher une touche verrouillée les déverrouille toutes |
+| Verrouiller un modificateur | Maintenir Shift, Ctrl, Alt ou l'icône Steam Frame de gauche une demi-seconde, ou le toucher deux fois rapidement ; une bordure indique qu'il est verrouillé. Plusieurs peuvent l'être à la fois ; toucher une touche verrouillée les déverrouille toutes |
 | Tracer un mot | Activer **Saisie gestuelle** dans la carte de paramètres **Langues et dispositions**, puis maintenir la gâchette et passer sur les lettres. D'autres propositions apparaissent dans la barre d'outils |
 | Compléter un mot | Taper son début ; jusqu'à cinq complétions apparaissent dans la barre d'outils. En choisir une pour taper la suite et une espace |
 | Tirer pour le caractère Maj | Activer **Tirer pour Maj** dans la carte de paramètres **Langues et dispositions**, puis tirer une touche vers le bas avant de la relâcher : 6 donne ^, et avec la saisie gestuelle désactivée k donne K |
@@ -146,8 +150,8 @@ Fermer et rouvrir restaure la dernière position, la rotation, la taille et l'é
 Activez **Barre de raccourcis** (Shortcut bar) dans Paramètres → **Général** (General) et appliquez, ou répondez Oui dans l'installateur ; sinon elle reste désactivée, car la question de l'installateur commence sur Non. Une barre de vos propres boutons s'affiche alors au-dessus du clavier ; appuyez sur un bouton pour l'utiliser. Le bouton de la barre de raccourcis dans la barre d'outils la masque et l'affiche à nouveau.
 
 - L'onglet au bout droit de la barre ouvre le menu **Profils** (Profiles) : choisissez un profil pour l'afficher. **Gérer** (Manage) ouvre l'éditeur, où vous créez les profils et leurs boutons.
-- Un bouton est un **Raccourci** (Shortcut), jusqu'à quatre combinaisons de touches envoyées dans l'ordre, comme Ctrl+K puis S ; une **Macro**, des étapes de touches et d'attentes répétées **Une fois**, **Plusieurs** fois ou tant qu'il est **Maintenu** ; ou **Exécuter** (Run), qui lance un script de votre dossier de scripts ou une commande sur le casque.
-- Le bouton à côté d'un profil dans le menu l'attribue à l'application au premier plan. La barre affiche ensuite ce profil chaque fois que cette application est au premier plan, y compris les jeux que Steam diffuse depuis votre PC avec la Prise en charge du streaming ; le bureau de votre PC et tout ce qui en est diffusé d'autre comptent comme une seule application, **Bureau du PC en streaming** (PC desktop stream). L'éditeur les liste sous **Utilisé pour** (Used for).
+- Un bouton est un **Raccourci** (Shortcut), jusqu'à quatre combinaisons de touches envoyées dans l'ordre, comme Ctrl+K puis S ; une **Macro**, des étapes de touches et d'attentes répétées **Une fois**, **Plusieurs** fois ou tant qu'il est **Maintenu** ; ou **Exécuter** (Run), qui lance un script ou une commande sur l'appareil où vous avez créé le bouton.
+- Le bouton à côté du nom du profil l'attribue à l'application active. Steam Frame regroupe les diffusions classiques du bureau sous une même entrée. Dans SteamVR ou en mode compagnon, la barre suit l'application active du PC. Chaque appareil conserve ses propres affectations et commandes **Exécuter**.
 
 [La barre de raccourcis](docs/shortcut-bar.md) décrit l'éditeur, ce qui arrête une macro, les scripts et le streaming.
 
@@ -179,12 +183,12 @@ Choisissez un mode dans Paramètres → **Dictée**, puis appuyez sur **Applique
 - **Auto-hébergé** (Self-hosted) envoie la parole à un serveur Whisper que vous faites tourner sur un ordinateur de votre réseau. [La configuration du serveur vocal](docs/speech-server.md) couvre Linux, macOS et Windows ; seules les étapes pour Linux et macOS ont été vérifiées. **Tester** vérifie la connexion, et **Repli sur l'appareil** (Fall back to on device) utilise le casque quand le serveur est injoignable.
 - **Désactivée** masque la touche micro.
 
-La dictée fonctionne dans toutes les langues fournies sauf le japonais JIS. Sur la touche micro, un casque indique une reconnaissance locale et un ordinateur indique votre serveur. La manette émet un tic au début de l’écoute et une pulsation à la fin.
+La dictée fonctionne dans toutes les langues fournies sauf le japonais JIS. L'icône de la touche micro et de l'éditeur indique où la voix est reconnue. Le casque représente Steam Frame, le moniteur représente le PC et le serveur indique que vous utilisez votre propre serveur. La manette émet un tic au début de l’écoute et une pulsation à la fin.
 
 Confidentialité :
 
-- En reconnaissance locale, le son reste sur la Frame. En mode **Auto-hébergé**, le serveur configuré peut recevoir la voix, les phrases en attente et une partie du texte précédent comme contexte. **Tester** envoie du silence. Si le serveur cesse de répondre et que **Repli sur l'appareil** est activé, le casque prend le relais pendant 30 secondes. Le son enregistré pendant cet intervalle reste sur le casque même quand le serveur répond de nouveau. Avec `host:port`, le clavier essaie d’abord HTTPS et peut se rabattre sur HTTP sans chiffrement. Utilisez `https://` pour imposer le chiffrement.
-- Le son et le texte restent uniquement en mémoire. Rien de ce que vous dites ou tapez n'est journalisé ni enregistré, à part les phrases japonaises que l'[apprentissage](docs/japanese.md#learning) conserve, les conversions que l'[apprentissage du chinois](docs/languages.md#chinese-engines) conserve les mots que les [suggestions de saisie](docs/configuration.md#typing-suggestions) comptent et les libellés, noms et commandes que vous tapez dans l'éditeur de la barre de raccourcis, enregistrés dans `shortcuts.json`, et jamais depuis des champs signalés comme mot de passe, code PIN ou terminal, ni depuis les terminaux que le clavier reconnaît.
+- En reconnaissance locale, le son reste sur la Steam Frame. En mode **Auto-hébergé**, le serveur configuré peut recevoir la voix, les phrases en attente et une partie du texte précédent comme contexte. **Tester** envoie du silence. Si le serveur cesse de répondre et que **Repli sur l'appareil** est activé, le casque prend le relais pendant 30 secondes. Le son enregistré pendant cet intervalle reste sur le casque même quand le serveur répond de nouveau. Avec `host:port`, le clavier essaie d’abord HTTPS et peut se rabattre sur HTTP sans chiffrement. Utilisez `https://` pour imposer le chiffrement.
+- Full Keyboard garde les enregistrements et brouillons en mémoire et ne journalise pas votre saisie. L'[apprentissage](docs/japanese.md#learning) du japonais, l'[apprentissage du chinois](docs/languages.md#chinese-engines) et les [suggestions de saisie](docs/configuration.md#typing-suggestions) peuvent mémoriser des mots et des conversions sur l'appareil. L'éditeur de raccourcis enregistre les libellés et commandes dans `shortcuts.json`.
 - Steam utilise son propre clavier dans les champs de mot de passe qu’il reconnaît. Lorsqu’un shell signale un champ de mot de passe ou de code PIN, Full Keyboard accepte uniquement les frappes directes. La composition, les suggestions et l’apprentissage sont désactivés. Les caractères saisis ne passent pas par le presse-papiers.
 - L'écoute s'arrête dès que vous retirez le casque ou qu'il sort de veille, et après 60 s de silence.
 - Le micro entend tout le monde autour. Pendant qu'un jeu tourne, le son du jeu peut aussi être capté, et un message le signale pendant l'écoute.
@@ -193,9 +197,13 @@ Voir [dictée](docs/dictation.md) pour les détails.
 
 ## Comment ça marche
 
-Le clavier est une appli native en C++20. Cairo/Pango dessinent les touches, Vulkan/OpenVR affichent le panneau, et libei envoie des commandes natives au compositeur Gamescope local de la Frame. Un protocole de saisie de texte Gamescope, dont la présence est vérifiée, envoie les caractères résolus depuis la disposition choisie, y compris la composition japonaise, chinoise et coréenne. Avec la Prise en charge du streaming, les touches et le texte destinés à un jeu que Steam diffuse depuis un PC passent par un socket privé vers une petite bibliothèque que charge le client de streaming de Steam. Il n'exécute pas de navigateur. Il ne se connecte à Internet que pour chercher des mises à jour toutes les quelques heures et en installer une quand vous le demandez, pour télécharger les modèles vocaux de l'appareil, et pour joindre un serveur vocal que vous avez mis en place.
+Full Keyboard dessine les touches avec Cairo et Pango et les affiche avec Vulkan et OpenVR. La saisie passe par Gamescope sur Steam Frame et par l'autorisation de saisie de KDE sur le PC Linux. Le casque recherche les mises à jour en ligne et télécharge les modèles vocaux séparément. La dictée auto-hébergée contacte le serveur de votre choix.
 
-Couper, Copier et Coller envoient des raccourcis ; l'appli ne lit jamais le contenu du presse-papiers. Elle n'écrit dans le presse-papiers que lorsque **Envoyer** de la dictée ou Saisie → **Unicode bureau KDE** est réglé sur **Coller**, puis colle avec Ctrl+V, ou la touche de collage propre à un terminal, et quand elle tape dans Moonlight des caractères au-delà de l'ASCII, que Moonlight colle sur le PC. Elle ne journalise pas le texte tapé et n'enregistre pas d'historique de composition, à part ce que l'[apprentissage](docs/japanese.md#learning) japonais, l'[apprentissage du chinois](docs/languages.md#chinese-engines) et les [suggestions de saisie](docs/configuration.md#typing-suggestions) conservent ; le sélecteur d'emoji garde vos emoji Récents et Favoris en local, et Effacer vide les Récents. Le placement et les préférences de profil sont stockés en local.
+**Paramètres → Synchronisation des appareils** est activée par défaut. Steam Frame écoute sur le port 48732 en UDP et TCP. Sur le PC, cliquez sur **Lancer l’association** et saisissez le code à six chiffres affiché sur Steam Frame. Seule la connexion SteamVR active avec le PC associé synchronise les réglages et les profils. Scripts, commandes et adresses des serveurs restent sur chaque appareil. Désactivez la synchronisation sur Steam Frame pour arrêter l'écoute.
+
+Full Keyboard ne lit jamais le presse-papiers. Sur Steam Frame, il y écrit si vous choisissez de coller le texte dicté ou saisi sur le bureau, ainsi que pour les caractères non ASCII dans Moonlight. Sur le PC, **Méthodes de saisie → Coller via le presse-papiers** remplace le contenu du presse-papiers par la phrase entière si elle contient des caractères non ASCII.
+
+Pendant la saisie sur PC, l'[apprentissage](docs/japanese.md#learning) du japonais et l'[apprentissage du chinois](docs/languages.md#chinese-engines) sont en pause. Les [suggestions de saisie](docs/configuration.md#typing-suggestions) n'apprennent pas non plus de nouveaux mots. Les emoji récents et favoris restent sur l'appareil où vous les avez choisis.
 
 Le panneau visible interroge la saisie et suit le tableau de bord à 60 Hz visés. Masqué ou casque retiré, l'interrogation tombe à 4 Hz. Il ne redessine la texture que lorsque son affichage change ou qu'une animation de touche est en cours. Avec le remplacement activé, fermer le panneau garde l'appli résidente pour la prochaine demande native ; Paramètres → **Quitter Full Keyboard** la quitte. Sans remplacement, fermer le clavier quitte le processus. L'impact sur la batterie n'a pas été mesuré.
 

@@ -1,8 +1,20 @@
 # Dictation
 
-Dictation turns speech into text. Speak into the keyboard's editor, correct the draft and press **Send** when ready. With **Type as I speak**, recognized text goes straight to the focused application. The Frame records audio and splits it into phrases in both modes.
+Dictation turns speech into text. Speak into the keyboard's editor, correct the draft and press **Send** when ready. With **Type as I speak**, recognized text goes straight to the focused application. The device displaying the keyboard records audio and splits it into phrases.
+
+## Dictation on a Linux PC
+
+In [SteamVR Desktop](pc-linux.md#launch), **This PC** runs recognition on the PC's CPU. In [Steam Frame Companion mode](pc-linux.md#flatscreen-steam-remote-play), you dictate on Steam Frame and the PC types the resulting text. **Self-hosted** uses the server configured on the device displaying the keyboard.
+
+The PC's **Send** setting defaults to **Fast**. This adds no delay between characters. Try 10, 20, 30 or 40 ms if the receiving app drops characters. **Fast** doesn't use the clipboard. The separate [Clipboard paste](pc-linux.md#pc-input-and-privacy) override applies to non-ASCII text in the chosen PC app, including dictated phrases.
+
+When **Type as I speak** stops because focus changed or the companion disconnected, check what the app received. Focus the intended field and press Enter to resume the unsent part, or Esc to discard it.
+
+Each device keeps its own models, delivery speed and server address. Choosing **Steam Frame → PC** at [initial setup](pc-linux.md#sync-with-steam-frame) with **On device** selected also enables **This PC** and downloads missing models on the PC. Later changes stay on the device where you made them.
 
 ## Recognition modes
+
+The following controls and timing defaults describe Steam Frame.
 
 The **Dictation** setting chooses one of three modes:
 
@@ -144,13 +156,13 @@ Esc in dictation mode is local and never reaches the application.
   - Text is cut into commits of at most 32 code points through the output queue. Each line break is a native key entry. Each piece goes out once the previous one is delivered, so a failure knows exactly what arrived.
   - Plain text to local applications goes one acknowledged character at a time. Whole commits are unusable there: Gamescope's temporary keymap leaks into the text, and words are lost or reordered even with the Frame idle.
   - With **KDE Desktop Unicode** set to **Paste**, even typed Send can paste non-ASCII chunks inside the Desktop. Each dictated chunk waits for clipboard reads to settle for 100 ms before the next one starts.
-  - **Send** defaults to 20 ms between characters. At that pace a 4,000-character draft takes about 80 seconds or longer to type into a local application. Each character also waits for the previous one to be acknowledged. The 10 ms setting is faster but more prone to reordering. Try 30 or 40 ms if characters arrive out of order when the Frame is busy. Other typing keeps 20 ms.
+  - On Steam Frame, **Send** defaults to 20 ms between characters. At that pace a 4,000-character draft takes about 80 seconds or longer to type into a local application. Each character also waits for the previous one to be acknowledged. The 10 ms setting is faster but more prone to reordering. Try 30 or 40 ms if characters arrive out of order when the Frame is busy. Other typing keeps 20 ms.
   - **Paste** can deliver long drafts in one go. Send writes the text to the clipboard, including line breaks, presses Ctrl+V or the terminal's own paste key and waits for the application to take the text. A terminal with no paste key, such as xterm, still receives typed text. So does a streaming client such as Moonlight, whose PC types a paste itself.
     - The keyboard owns the clipboard on every X display, since Steam uses `:0` and the applications it starts use `:1`, and Gamescope does not copy one to the other. Only the X display receiving keyboard input can confirm an X paste. If the display cannot be identified, Send keeps the draft. It also sets the clipboard of SteamOS's Desktop, which keeps its own; while the Desktop has the keys, Ctrl+V is pressed only once that clipboard holds the text, and otherwise the text stays in the editor. It answers requests for its own text and never asks for anyone else's. The text stays there until something else is copied or the keyboard exits.
     - Gamescope fetches a new clipboard at once, so Send waits 150 ms before Ctrl+V; it finishes 100 ms after the application's request, so the text is inserted before later keys.
     - If the keyboard learns that another copy has replaced its clipboard selection before the paste key goes down, it stops the shortcut and keeps the draft.
     - Send waits up to 2 seconds for readers of that draft on the destination clipboard. Reads on the other clipboard and reads that started before the paste key went down cannot confirm delivery. A clipboard manager may finish while the application is still reading. If a transfer stalls or fails, even before the first byte, the editor keeps the draft and marks it as possibly delivered. Check the target before sending again.
-    - Steam's own fields reached through native keyboard replacement, and games Steam streams from a PC with Streaming support, keep the direct path, which already inserts text at once; the clipboard cannot reach them. A stream's PC gets the text as text: a Windows PC types it, a Linux PC ignores it ([streamed games](streamed-games.md#through-steams-own-streaming-streaming-support)).
+    - Steam's own fields use direct input. Ordinary [Steam Remote Play](streamed-games.md#through-steams-own-streaming-streaming-support) sends text to the host. Windows accepted this text in testing, while Linux ignored it. With Companion mode connected, the Linux PC uses its own typing method for the focused app.
     - If the application expects a different shortcut, switch **Send** back to typing.
   - Sending waits until no key is held, so a held modifier cannot turn letters into shortcuts.
   - The editor is locked and shows progress while sending: delivered text leaves the editor as it goes, the rest is dimmed without a caret, and the counter shows `Sending 120/412`. Esc stops sending.
@@ -399,7 +411,7 @@ The repository ships instructions only, no server code; they are in [speech serv
 
 - **When audio leaves the Frame.** Only **Self-hosted** sends speech to the configured endpoint. It can send live previews, complete phrases and queued speech after capture stops. The prompt can include text from the editor or prior phrases. **Test** sends synthetic silence. Audio captured during local fallback stays local, including any part of the next phrase that was already buffered.
 - **On the Frame:** audio and editor text stay in memory only. No audio, transcript or editor text is logged or written to disk; the log records only lengths, codes and why a session stopped. The helper inherits no output, sends fixed error codes, and puts no text or audio into arguments, the environment or files. Neither the helper nor the engine can dump core.
-- **Clipboard:** the keyboard never reads the clipboard. It writes it only when Send, or KDE Desktop Unicode on the Typing card, is set to Paste, and when it types characters beyond ASCII into Moonlight ([streamed games](streamed-games.md#through-moonlight)); it then holds just that text.
+- Full Keyboard never reads the system clipboard. Steam Frame writes to it for **Send → Paste**, **KDE Desktop Unicode → Paste** and non-ASCII input through [Moonlight](streamed-games.md#through-moonlight). On the PC, choosing **Clipboard paste** for an app replaces the clipboard with each phrase containing non-ASCII text. A clipboard manager may keep that text.
 - **Plain HTTP** sends audio and text unencrypted. A bare address allows HTTP fallback. Use it only on a trusted network and restrict server access to the Frame using the [firewall instructions](speech-server.md). Settings warns about addresses outside the local network.
 - **HTTPS:** an `https` address is verified against the system's certificates. Self-signed certificates get no special handling; users who want encryption on their own network can put a reverse proxy with a real certificate in front of the server.
 - **Other voices:** the microphone picks up nearby speech, and dictation transcribes it like the user's own.
