@@ -1,6 +1,7 @@
 #include "framekeyboard/app.hpp"
 #include "framekeyboard/private_file.hpp"
 #include "framekeyboard/settings_sync.hpp"
+#include "framekeyboard/shortcut_editor.hpp"
 #include <chrono>
 #include <iostream>
 #include <thread>
@@ -41,6 +42,21 @@ void profiles() {
         rejected = true;
     }
     check(rejected, "received Run button accepted");
+    ShortcutEditor first({}, nullptr), second({}, nullptr);
+    first.add_profile("One");
+    second.add_profile("Two");
+    check(first.saved().profiles.front().id != second.saved().profiles.front().id,
+          "independent devices allocated the same profile");
+    local.profiles.front().id = remote.profiles.front().id = "p1";
+    local.free_profile = "p1";
+    local.apps.push_back({{AppIdentity::Kind::Program, "dummy"}, "Dummy", "p1"});
+    auto split = merge_profiles(remote, local);
+    check(split.profiles.size() == 2 && split.profile("p1")->buttons.size() == 1 &&
+              split.profile("p1")->buttons.front().action == keys && split.free_profile != "p1" &&
+              split.apps.front().profile == split.free_profile &&
+              split.profile(split.free_profile)->buttons.front().action == run,
+          "legacy profile collision redirected a local button or app");
+    check(merge_profiles(remote, split) == split, "same sync must preserve the split");
 }
 void session(const fs::path& worker, bool from_frame) {
     Temp temp;

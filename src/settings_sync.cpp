@@ -46,9 +46,40 @@ ShortcutModel merge_profiles(ShortcutModel incoming, const ShortcutModel& local)
             }
         }
     }
+    incoming.apps = local.apps;
+    incoming.free_profile = local.free_profile;
+    incoming.earlier_picks = local.earlier_picks;
     for (const auto& p : local.profiles) {
         auto it = std::find_if(incoming.profiles.begin(), incoming.profiles.end(),
                                [&](const auto& other) { return p.id == other.id; });
+        // Older editors independently assigned p1, p2, ... . A private
+        // Run-only bar was never exported, so an incoming namesake cannot
+        // identify it. Also split conflicting named legacy bars that have
+        // local buttons or associations, keeping those references together.
+        const bool legacy = p.id.size() > 1 && p.id[0] == 'p' &&
+                            p.id.find_first_not_of("0123456789", 1) == std::string::npos;
+        const auto run = [](const auto& b) { return b.action.kind == Kind::Run; };
+        const bool private_bar =
+            !p.buttons.empty() && std::all_of(p.buttons.begin(), p.buttons.end(), run);
+        const bool bound = !local.free(p.id) || local.free_profile == p.id ||
+                           std::find(local.earlier_picks.begin(), local.earlier_picks.end(), p.id) !=
+                               local.earlier_picks.end() ||
+                           std::any_of(p.buttons.begin(), p.buttons.end(), run);
+        if (it != incoming.profiles.end() && legacy && (private_bar || (bound && p.name != it->name))) {
+            auto kept = p;
+            kept.id = new_shortcut_profile_id();
+            for (auto& tie : incoming.apps) {
+                if (tie.profile == p.id) {
+                    tie.profile = kept.id;
+                }
+            }
+            if (incoming.free_profile == p.id) {
+                incoming.free_profile = kept.id;
+            }
+            std::replace(incoming.earlier_picks.begin(), incoming.earlier_picks.end(), p.id, kept.id);
+            incoming.profiles.push_back(std::move(kept));
+            continue;
+        }
         for (std::size_t i = 0; i < p.buttons.size(); ++i) {
             const auto& b = p.buttons[i];
             if (b.action.kind != Kind::Run) {
@@ -62,10 +93,7 @@ ShortcutModel merge_profiles(ShortcutModel incoming, const ShortcutModel& local)
                 it->buttons.begin() + static_cast<std::ptrdiff_t>(std::min(i, it->buttons.size())), b);
         }
     }
-    incoming.apps = local.apps;
     std::erase_if(incoming.apps, [&](const auto& tie) { return !incoming.profile(tie.profile); });
-    incoming.free_profile = local.free_profile;
-    incoming.earlier_picks = local.earlier_picks;
     incoming.forget_missing_picks();
     if (validate_shortcuts(incoming) || !shortcuts_fit(incoming)) {
         throw std::runtime_error("Synced shortcuts exceed local limits");
@@ -383,7 +411,9 @@ void SettingsSync::apply(App& app, const std::string& id) {
         }
         incoming.developer_options = current.developer_options;
         app.allow_slow_work();
-        app.activate(incoming.active);
+        if (incoming.active != current.active) {
+            app.activate(incoming.active);
+        }
         app.settings_ = incoming;
         app.default_ = app.persisted_active_ = incoming.active;
         app.main_unavailable_ = false;
@@ -402,6 +432,7 @@ void SettingsSync::apply(App& app, const std::string& id) {
         failed_ = false;
         app.save();
         app.save_shortcuts();
+        import_submissions_ = app.settings_writer_.submissions();
         app.dirty = true;
         state_ = "saving";
     } catch (const std::exception&) {
@@ -422,7 +453,11 @@ void SettingsSync::poll(App& app, double now) {
     if (!writing_.empty() && app.settings_writer_.idle()) {
         app.update_save_status();
         app.take_shortcuts_result();
-        send((failed_ ? "invalid " : "saved ") + writing_);
+        const bool edited = app.settings_writer_.submissions() != import_submissions_;
+        send(failed_ ? "invalid " + writing_
+                     : "saved " + writing_ + (edited ? " edited" : " clean") + " " +
+                           std::to_string(changed(config_ / "config.json")) + " " +
+                           std::to_string(changed(config_ / "shortcuts.json")));
         writing_.clear();
     }
     for (int i = 0; i < 10 && socket_ >= 0; ++i) {

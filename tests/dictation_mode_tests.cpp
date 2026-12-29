@@ -1404,6 +1404,29 @@ void direction_tests() {
 }
 
 // Type as I speak: phrases go straight to the target from the normal keyboard.
+void pending_input_blocks_updates() {
+    for (const bool pc : {false, true}) {
+        TemporaryDirectory temp;
+        Options opts;
+        opts.config_dir = temp.path;
+        opts.mode = Mode::Vr;
+        opts.steamvr_desktop = pc;
+        opts.input = pc ? InputBackend::DesktopPortal : InputBackend::Ei;
+        opts.start_enabled = true;
+        write_config(temp.path, R"(,"dictation":"off")", "es-es", "international-full");
+        Sink sink;
+        App app(opts, sink);
+        press(app, "Quote");
+        require(!app.idle_for_update(), "pending accent must defer sync");
+        press(app, "KeyA");
+        require(app.idle_for_update() && sink.text == std::vector<std::string>{"á"},
+                "accent should complete before sync");
+        press(app, "ControlLeft");
+        require(!app.idle_for_update(), "latched Ctrl must defer sync");
+        press(app, "KeyA");
+        require(app.idle_for_update() && sink.keys.size() == 4, "completed shortcut should allow sync");
+    }
+}
 void direct_tests() {
     for (bool switch_window : {false, true}) {
         TemporaryDirectory temp;
@@ -7688,6 +7711,7 @@ int main(int argc, char** argv) {
         queued_profile_tests();
         queued_case_tests();
         direction_tests();
+        pending_input_blocks_updates();
         direct_tests();
         live_desktop_paste_tests();
         live_paste_context_tests();

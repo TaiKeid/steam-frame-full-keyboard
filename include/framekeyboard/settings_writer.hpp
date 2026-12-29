@@ -39,6 +39,8 @@ class SettingsWriter {
     // Queueing belongs to App's thread. It can defer Reload until all older
     // snapshots finish without waiting for the worker's I/O or startup work.
     bool idle();
+    // App-thread submissions, including saves coalesced before reaching disk.
+    std::uint64_t submissions() const { return submissions_; }
     // Explicit durability barrier for shutdown and tests, never a UI action.
     void flush();
     // shortcuts.json beside config.json (shortcuts.hpp). Loaded on App's
@@ -69,6 +71,7 @@ class SettingsWriter {
     void queue(Request request);
     // Only the worker touches the store once App's startup load is done.
     ShortcutStore shortcuts_store_;
+    std::uint64_t submissions_{};
     bool has_shortcuts_{};
     Write write_, reconcile_;
     std::mutex mutex_;

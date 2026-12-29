@@ -50,6 +50,7 @@ class SettingsSync {
     int socket_{-1}, child_{-1};
     double next_{}, retry_{};
     std::string state_, writing_, headset_;
+    std::uint64_t import_submissions_{};
     unsigned route_{};
     bool streaming_{}, away_{}, sample_requested_{};
     std::optional<bool> desktop_;

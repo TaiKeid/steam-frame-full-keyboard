@@ -4,7 +4,7 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import mock_open, patch
+from unittest.mock import AsyncMock, Mock, mock_open, patch
 
 source = Path(__file__).resolve().parents[1] / "sync/keyboard_sync.py"
 spec = importlib.util.spec_from_file_location("keyboard_sync", source)
@@ -46,6 +46,8 @@ class TestPolicy(unittest.TestCase):
         clean = sync.profiles(raw)
         self.assertEqual(clean["profiles"][0]["buttons"], [{"label": "Macro", "action": macro}])
         self.assertEqual(sync.profiles(clean), clean)
+        del macro["repeat"]
+        self.assertEqual(sync.profiles(raw), clean, "missing repeat defaults to Once")
 
     def test_import_does_not_echo(self):
         r = self.replica
@@ -59,6 +61,54 @@ class TestPolicy(unittest.TestCase):
         revision = r.version()
         sync.write(r.files[0], {**doc, "vibration": False, "dictation_server": "private"})
         self.assertEqual(r.version(), revision)
+
+    def test_interrupted_import_is_never_a_local_edit(self):
+        for failed in (0, 1):
+            r = self.replica
+            original = r.version()
+            incoming = [original[0] + 1, "frame"]
+            config, bars = r.local()
+            docs = [{**config, "vibration": bool(failed)},
+                    {**bars, "profiles": [{"id": "p", "name": "Local", "buttons": []}]}]
+            self.assertTrue(r.begin_import(incoming))
+            sync.write(r.files[1 - failed], docs[1 - failed])
+            r.rejected(False)
+            restarted = sync.Replica(r.config, r.models, r.role)
+            self.assertTrue(restarted.recovering())
+            self.assertEqual(restarted.version(), original)
+            sync.write(r.files[failed], docs[failed])
+            restarted.version(incoming)
+            self.assertFalse(restarted.recovering())
+            self.assertEqual(restarted.version(), incoming)
+            self.replica = restarted
+
+    def test_busy_import_does_not_mask_local_edits(self):
+        r = self.replica
+        original = r.version()
+        r.begin_import([original[0] + 1, "frame"])
+        sync.write(r.files[0], {**r.local()[0], "vibration": False})
+        r.rejected(True)
+        self.assertGreater(r.version(), original)
+
+    def test_import_receipt_does_not_swallow_edits(self):
+        r = self.replica
+        for when in ("clean", "before", "after"):
+            original = r.version()
+            incoming = [original[0] + 100, "frame"]
+            r.begin_import(incoming)
+            expected = [{**r.local()[0], "vibration": True}, r.local()[1]]
+            sync.write(r.files[0], expected[0])
+            marks = r.stamps()
+            if when != "clean":
+                sync.write(r.files[0], {**expected[0], "vibration": False})
+            if when == "before":
+                marks = r.stamps()
+            r.finish_import(incoming, expected, ["edited" if when == "before" else "clean", *marks])
+            if when == "clean":
+                self.assertEqual(r.version(), incoming)
+            else:
+                self.assertGreater(r.version(), incoming)
+            self.assertFalse(r.recovering())
 
     def test_model_inventory_is_additive(self):
         self.service.links.saved = {"first": {}, "second": {}}
@@ -90,7 +140,12 @@ class TestPolicy(unittest.TestCase):
         self.service.headset = "b" * 64
         self.assertFalse(self.service.matches(links.saved["a"]))
         self.assertTrue(self.service.matches(links.saved["b"]))
-        links.forget("a")
+        self.service.active = "b"
+        with patch.object(self.service, "job") as job:
+            self.service.command("forget a")
+            job.cancel.assert_not_called()
+            self.assertFalse(self.service.changed.is_set())
+            self.assertIn("a", links.revoked)
         restored = sync.Links(self.replica, self.events)
         self.assertEqual(list(restored.saved), ["b"])
         self.assertNotIn("token", restored.revoked["a"])
@@ -104,6 +159,29 @@ class TestPolicy(unittest.TestCase):
                              (line + line.replace("0200007F", "0300007F"), None)]:
             with patch("builtins.open", side_effect=lambda *a, **kw: mock_open(read_data=data)()):
                 self.assertEqual(sync.stream_host(), result)
+
+    def test_resume_to_gamescope(self):
+        async def exercise(was_pc, panel):
+            root = self.replica.config.parent
+            svc = sync.Service(sync.Replica(root / "frame", root / "models", "frame"), self.events)
+            svc.links.saved = {"one": {}}
+            svc.active = "one"
+            svc.headset = svc.host = "mock"
+            svc.pc_owns = was_pc
+            svc.remote_panel = panel
+            svc.returning = ("one", "mock", asyncio.create_task(asyncio.sleep(5)))
+            svc.panel_exchange = AsyncMock()
+            reader = asyncio.Queue()
+            reader.put_nowait({"take": True})
+            await svc.frame_exchange(reader, Mock(drain=AsyncMock()), "auto", False)
+            svc.returning[2].cancel()
+            expected = "home " + panel if was_pc else "stay"
+            self.assertEqual(self.events.messages[-1], "transfer 0 " + expected)
+
+        with patch.object(sync, "stream_host", return_value="mock"):
+            for prior in (True, False):
+                for panel in ("1 1.25 0.14", "0 1.25 0.14"):
+                    asyncio.run(exercise(prior, panel))
 
     def test_stream_gate(self):
         self.service.links.saved = {"one": {}}

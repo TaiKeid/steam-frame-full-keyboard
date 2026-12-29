@@ -877,7 +877,9 @@ JsonPtr App::host_state() const {
 }
 
 bool App::idle_for_update() const {
-    return !keyboard_.active() && !composing_text() && editor_.empty() && !capturing_ &&
+    // Between taps a dead accent or sticky modifier still owns the next key.
+    return !keyboard_.active() && keyboard_.modifiers().empty() && !(keymap_ && keymap_->composing()) &&
+           !shortcut_runner_.running() && !composing_text() && editor_.empty() && !capturing_ &&
            !phrases_pending() && !recognizing() && !swipe_waiting_ && !swipe_track_ && !sending_ &&
            !output_.text_pending() && !output_.retry_available() && !direct_pending() &&
            (!options_.shell_router || options_.shell_router->settled());

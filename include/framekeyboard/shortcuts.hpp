@@ -84,6 +84,8 @@ struct ShortcutButton {
     ShortcutAction action;
     bool operator==(const ShortcutButton&) const = default;
 };
+// Profile identifiers travel between independently edited devices.
+std::string new_shortcut_profile_id();
 struct ShortcutProfile {
     std::string id, name;
     std::vector<ShortcutButton> buttons;

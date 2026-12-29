@@ -99,8 +99,9 @@ def profiles(obj):
             else:
                 steps = [{"keys": [chord(c) for c in s["keys"]]} if "keys" in s else
                          {"wait_ms": s["wait_ms"]} for s in a["steps"]]
+                repeat = a.get("repeat", {"mode": "once"})
                 action = {"kind": "macro", "steps": steps,
-                          "repeat": {k: a["repeat"][k] for k in ("mode", "count") if k in a["repeat"]}}
+                          "repeat": {k: repeat[k] for k in ("mode", "count") if k in repeat}}
             buttons.append({"label": b["label"], "action": action})
         if buttons or not p["buttons"]:
             result.append({"id": p["id"], "name": p["name"], "buttons": buttons})
@@ -136,12 +137,40 @@ class Replica:
     def version(self, imported=None):
         data = self.local()
         fingerprint = digest(encode(data))
+        # A crash or a rejected two-file write can leave just one new file.
+        # Keep advertising the last complete revision so the source retries.
+        if imported is None and self.recovering():
+            return self.meta["version"]
         if imported is not None or self.meta.get("hash") != fingerprint:
             old = self.meta.get("version", [0])[0]
             version = imported or [max(old + 1, *self.cache[0]), self.role]
-            self.meta.update(hash=fingerprint, version=version)
-            write(self.record, self.meta)
+            self.checkpoint({"hash": fingerprint, "version": version})
         return self.meta["version"]
+
+    def recovering(self):
+        return "pending" in self.meta
+
+    def checkpoint(self, meta):
+        # Publish the new state in memory only after the atomic rename.
+        write(self.record, meta)
+        directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+        self.meta = meta
+
+    def begin_import(self, revision):
+        if not self.recovering():
+            self.checkpoint({**self.meta, "pending": revision})
+            return True
+        return False
+
+    def rejected(self, busy):
+        # Busy means the app refused before making any changes. An invalid
+        # result may instead be a failure after one of the writes succeeded.
+        if busy or digest(encode(self.local())) == self.meta["hash"]:
+            self.checkpoint({k: v for k, v in self.meta.items() if k != "pending"})
 
     def inventory(self):
         def present(filename, size):
@@ -151,6 +180,16 @@ class Replica:
         if present(NANO, 323258208):
             found.append("nano")
         return found
+
+    def finish_import(self, incoming, data, receipt):
+        # A later App save can coalesce with the import. Another edit can
+        # also land between the acknowledgment and the worker's file read.
+        current = self.local()
+        marks = self.cache[0]
+        edited = receipt[0] == "edited" or marks != list(map(int, receipt[1:]))
+        if edited and current != data:
+            incoming = [max(incoming[0] + 1, *marks), self.role]
+        self.checkpoint({"hash": digest(encode(current)), "version": incoming})
 
     def summary(self):
         return {"version": self.version(), "models": self.inventory()}
@@ -444,7 +483,9 @@ class Service:
             self.links.forget(key)
             if self.active == key and self.session:
                 self.session.cancel()
-            if self.r.role == "frame" or (self.pairing and self.active != key):
+            # The PC scan owns the entire live exchange. A different link's
+            # revocation is already durable and can wait for the next scan.
+            if self.r.role == "frame" or ((self.pairing or self.active) and self.active != key):
                 return
             self.pairing = False
         elif message in ("start", "cancel") and self.r.role == "pc":
@@ -632,15 +673,19 @@ class Service:
         self.serial += 1
         key = str(self.serial)
         self.r.stage(packet["data"], self.r.cache[0], key)
+        started = self.r.begin_import(incoming)
         self.ui.state(f"apply {self.generation} {key}")
-        reply = await self.ui.wait({"saved " + key, "busy " + key, "invalid " + key}, 12)
+        reply = await self.ui.wait(lambda msg: msg in ("busy " + key, "invalid " + key) or
+                                   msg.startswith("saved " + key + " "), 12)
+        if started and not reply.startswith("saved"):
+            self.r.rejected(reply.startswith("busy"))
         if reply.startswith("busy"):
             self.ui.state("finish")
             return False
         if not reply.startswith("saved"):
             self.ui.state("invalid")
             return False
-        self.r.version(incoming)
+        self.r.finish_import(incoming, packet["data"], reply.split()[2:])
         return True
 
     def models(self, available):
@@ -713,7 +758,8 @@ class Service:
         # A brief transport loss leaves the PC in charge. Its last mirrored
         # panel is newer than the hidden Frame keyboard.
         resume = self.returning and self.returning[:2] == (self.active, self.host)
-        if resume and self.pc_owns:
+        restore_pc = bool(resume and self.pc_owns)
+        if restore_pc:
             opening = self.remote_panel
         elif desktop:
             opening = await self.sample_panel(opening=True)
@@ -729,7 +775,15 @@ class Service:
             self.returning = None
         self.pc_owns = desktop
         self.remote_panel = opening
-        self.transfer("away" if desktop else "stay")
+        # The page may have changed while the link was down. Only a switch
+        # from PC ownership needs the mirrored snapshot restored on Frame.
+        if desktop:
+            self.transfer("away")
+        elif restore_pc:
+            self.local_panel = opening
+            self.transfer("home " + opening)
+        else:
+            self.transfer("stay")
         try:
             await self.panel_exchange(reader, writer, choice)
         finally:
@@ -808,16 +862,31 @@ class Service:
                     await send(writer, confirmed=initial)
         while True:
             self.check_route()
-            here = self.r.summary()
+            # A local configuration error must not take the authenticated
+            # panel channel down. Leave the first-copy choice pending.
+            try:
+                here = self.r.summary()
+                if self.r.recovering():
+                    here["recovering"] = True
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                here = {"invalid": True}
             await send(writer, **here)
             there = await receive(reader, 35)
             self.check_route()
+            if here.get("invalid") or there.get("invalid"):
+                self.ui.state("invalid" if here.get("invalid") else "peer_busy")
+                await asyncio.sleep(2)
+                continue
             remote = version(there["version"])
             local = here["version"]
             source = initial
             if source == "auto" and local != remote:
                 source = self.r.role if local > remote else ("pc" if self.r.role == "frame" else "frame")
             success = True
+            if source != "auto" and (here if source == self.r.role else there).get("recovering"):
+                self.ui.state("invalid" if source == self.r.role else "peer_busy")
+                await asyncio.sleep(2)
+                continue
             if source == self.r.role:
                 # A deliberate first copy supersedes either prior clock.
                 revision = local if initial == "auto" else [max(local[0], remote[0], time.time_ns()) + 1, source]

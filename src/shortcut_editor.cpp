@@ -259,11 +259,7 @@ void ShortcutEditor::add_profile(std::string name) {
     if (!can_add_profile()) {
         return;
     }
-    // p1, p2, …: the first such ID no profile has.
-    std::string id;
-    for (std::size_t n = 1; id.empty() || model_.profile(id); ++n) {
-        id = "p" + std::to_string(n);
-    }
+    auto id = new_shortcut_profile_id();
     model_.profiles.push_back({std::move(id), fits_profile_name(name) ? name : std::string(), {}});
     profile_ = model_.profiles.size() - 1;
     button_.reset();

@@ -17,6 +17,12 @@
 namespace framekeyboard {
 namespace fs = std::filesystem;
 namespace limits = shortcut_limits;
+std::string new_shortcut_profile_id() {
+    std::unique_ptr<char, decltype(&g_free)> uuid(g_uuid_string_random(), g_free);
+    std::string id(uuid.get());
+    std::erase(id, '-'); // Fit the existing 32-byte profile ID limit.
+    return id;
+}
 namespace {
 using Json = std::unique_ptr<json_object, decltype(&json_object_put)>;
 

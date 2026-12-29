@@ -24,6 +24,7 @@ SettingsWriter::~SettingsWriter() {
     worker_.join(); // The worker drains the final snapshot before stopping.
 }
 void SettingsWriter::enqueue(Settings settings) {
+    ++submissions_;
     queue(Request{std::move(settings), false});
 }
 void SettingsWriter::reconcile(Settings settings) {
@@ -77,6 +78,7 @@ void SettingsWriter::save_shortcuts(ShortcutModel model) {
     if (!has_shortcuts_) {
         return;
     }
+    ++submissions_;
     {
         std::lock_guard lock(mutex_);
         shortcuts_pending_ = std::move(model);
