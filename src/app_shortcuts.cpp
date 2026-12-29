@@ -118,10 +118,10 @@ bool App::shortcut_button_enabled(const ShortcutButton& button) const {
     if (shortcut_action_empty(button.action)) {
         return false;
     }
-    // Run types nothing, so it needs no typing target: never disabled for
-    // one (design, Where actions can go).
+    // Run entries belong to this installation. Sync strips them on export
+    // and rejects executable payloads on import. No typing target is needed.
     if (button.action.kind == ShortcutAction::Kind::Run) {
-        return !pc_desktop();
+        return true;
     }
     // A Steam field takes only a few named keys, so no combination can go
     // there. A stream from a PC takes the keyboard's own key presses, so

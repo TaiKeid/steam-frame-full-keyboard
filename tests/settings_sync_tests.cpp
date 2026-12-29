@@ -57,6 +57,17 @@ void profiles() {
               split.profile(split.free_profile)->buttons.front().action == run,
           "legacy profile collision redirected a local button or app");
     check(merge_profiles(remote, split) == split, "same sync must preserve the split");
+    // The same program can be assigned differently on each host.
+    const AppIdentity app{AppIdentity::Kind::Desktop, "org.example.Editor"};
+    ShortcutModel shared;
+    shared.profiles = {{"one", "First", {}}, {"two", "Second", {}}};
+    auto a = shared, b = shared;
+    a.assign(app, "Editor", "one");
+    b.assign(app, "Editor", "two");
+    check(merge_profiles(a, b).profile_for(app)->id == "two" &&
+              merge_profiles(b, a).profile_for(app)->id == "one" &&
+              merge_profiles(a, shared).apps.empty(),
+          "app assignments must belong to this host");
 }
 void session(const fs::path& worker, bool from_frame) {
     Temp temp;

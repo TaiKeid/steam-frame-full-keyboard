@@ -327,6 +327,27 @@ void dictation_pace() {
               "timed suffix must not follow focus");
     }
 }
+void application_identity() {
+    Receiver r;
+    Input input(r.connect(), [&] { return r.focus; });
+    r.ready(input);
+    const auto focus = [&](const char* id) {
+        ++r.focus.serial;
+        r.focus.app = id;
+        r.focus.active = *id;
+        check(input.pump() && input.take_input_reset(), "activation must release existing holds");
+        return input.focused_app();
+    };
+    const auto first = focus("org.example.First");
+    check(first.app && first.app->kind == AppIdentity::Kind::Desktop &&
+              first.app->id == "org.example.First",
+          "desktop app identity");
+    check(focus("org.example.First").app == first.app, "another window of the same app");
+    check(focus("org.example.Second").app != first.app, "another app must change the profile");
+    check(!focus("").app && !focus("org.framekeyboard.pc").app && !focus("Full Keyboard").app &&
+              !focus("Steam").app && focus("steamwebhelper").steam,
+          "non-app shortcut assignment");
+}
 void shifted_digits() {
     for (const char* layout : {"fr", "be"}) {
         Receiver r;
@@ -610,6 +631,7 @@ int main() {
         unicode_modifiers();
         remapped_modifiers();
         shifted_digits();
+        application_identity();
         dictation_pace();
         app_input();
         std::cout << "Isolated desktop EIS and App checks passed.\n";

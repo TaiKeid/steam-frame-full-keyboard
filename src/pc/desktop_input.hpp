@@ -20,6 +20,7 @@ class DesktopInput final : public KeySink {
         std::uint64_t serial{};
         bool active{};
         EditKeys edit{EditKeys::Standard};
+        std::string app{};
     };
     using FocusReader = std::function<Focus()>;
     explicit DesktopInput(std::filesystem::path directory = {});
@@ -66,6 +67,7 @@ class DesktopInput final : public KeySink {
                            const std::set<int>& shift = {}) const override;
     std::uint32_t focused_window() const override { return focus_.active ? 1 : 0; }
     std::uint64_t focus_serial() const override { return focus_.serial; }
+    FocusedApp focused_app() const override;
     EditKeys edit_keys() const override { return focus_.edit; }
     bool edit_keys_known() const override { return focus_.active; }
 

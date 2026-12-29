@@ -471,6 +471,38 @@ void receiver() {
               load_settings(opts.config_dir, errors).use_drag_to_move,
           "desktop retry did not persist current settings");
 }
+void local_run_buttons() {
+    std::string path = "/tmp/fk-pc-local-run-XXXXXX";
+    check(mkdtemp(path.data()), "temporary local Run folder");
+    struct Temp {
+        fs::path root;
+        ~Temp() {
+            std::error_code error;
+            fs::remove_all(root, error);
+        }
+    } temp{path};
+    Settings settings;
+    settings.shortcuts = true;
+    save_settings(path, settings);
+    ShortcutAction action;
+    action.kind = ShortcutAction::Kind::Run;
+    action.script = "local-only.sh";
+    ShortcutModel local;
+    local.profiles.push_back({"example", "Example", {{"Local", action}}});
+    local.free_profile = "example";
+    std::ofstream(shortcuts_path(path)) << serialize_shortcuts(local);
+    Options opts;
+    opts.mode = Mode::Vr;
+    opts.input = InputBackend::DesktopPortal;
+    opts.steamvr_desktop = true;
+    opts.config_dir = path;
+    NullSink sink;
+    App app(opts, sink);
+    const auto view = app.view();
+    check(view.shortcut_bar && view.shortcut_bar->buttons.size() == 1 &&
+              view.shortcut_bar->buttons.front().run && view.shortcut_bar->buttons.front().enabled,
+          "local PC Run button disabled");
+}
 void motion() {
     SceneTrigger trigger;
     check(!trigger.sample(true, 1., .5, .5).pressed, "inherited an already held trigger");
@@ -818,6 +850,7 @@ int main() {
         motion();
         window();
         desktop_controls();
+        local_run_buttons();
         receiver();
         std::cout << "Desktop replacement and isolated typing passed.\n";
     } catch (const std::exception& e) {

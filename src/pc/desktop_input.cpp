@@ -152,7 +152,7 @@ void DesktopInput::portal_events() {
         read_focus_ = [this] {
             terminal_->process();
             return Focus{terminal_->activations(), terminal_->reported() && !terminal_->app().empty(),
-                         terminal_->edit_keys()};
+                         terminal_->edit_keys(), terminal_->app()};
         };
         connect(oeffis_get_eis_fd(portal_.get()));
     }
@@ -322,19 +322,20 @@ bool DesktopInput::pump() {
             return false;
         }
     }
-    const auto next = read_focus_();
+    auto next = read_focus_();
     if (portal_ && (!terminal_->attached() || (!terminal_->reported() && Clock::now() >= deadline_))) {
         end(Status::NoFocus);
         return false;
     }
-    if (focus_.serial && (next.serial != focus_.serial || next.active != focus_.active)) {
+    if (focus_.serial &&
+        (next.serial != focus_.serial || next.active != focus_.active || next.app != focus_.app)) {
         release_all();
         reset_ = true;
     }
-    focus_ = next;
-    if (terminal_) {
+    focus_ = std::move(next);
+    if (terminal_ || !focus_.app.empty()) {
         if (focus_.active) {
-            target_ = modes_.target(terminal_->app());
+            target_ = modes_.target(focus_.app);
         }
         // An in-progress request owns its route until completed or cancelled.
         if (!entry_) {
@@ -347,6 +348,26 @@ bool DesktopInput::pump() {
         end(Status::Unsupported);
     }
     return ready();
+}
+
+FocusedApp DesktopInput::focused_app() const {
+    // The modes editor keeps the last target even when focus goes away.
+    // Only a currently focused app can own a local shortcut assignment.
+    FocusedApp result{focused_window(), {}, {}};
+    if (!ready() || !focus_.active || target_.app.empty()) {
+        return result;
+    }
+    const auto& id = target_.app;
+    if (g_ascii_strcasecmp(id.c_str(), "steam") == 0 ||
+        g_ascii_strcasecmp(id.c_str(), "steamwebhelper") == 0 ||
+        g_ascii_strcasecmp(id.c_str(), "com.valvesoftware.Steam") == 0) {
+        result.steam = true;
+        return result;
+    }
+    if (AppIdentity app{AppIdentity::Kind::Desktop, id}; app_identity_valid(app)) {
+        result.app = std::move(app);
+    }
+    return result;
 }
 
 Delivery DesktopInput::deliver_key(int code, int value) {

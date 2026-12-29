@@ -23,6 +23,7 @@ The standard layouts use the same Meta keys on every system. The left key shows 
 | Settings, app overrides, shortcut profiles and pairing state | `~/.config/framekeyboard-pc/` or `$XDG_CONFIG_HOME/framekeyboard-pc/` when set to an absolute path |
 | Downloaded speech models | `~/.local/share/framekeyboard-pc/models/` |
 | Theme previews | `~/.cache/framekeyboard-pc/theme-previews/` |
+| Local Run scripts | `scripts/` inside this PC’s configuration folder |
 
 Replacing the application folder leaves these files in place. The bundled language resources live in the application folder.
 
