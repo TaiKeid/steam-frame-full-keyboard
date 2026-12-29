@@ -1028,18 +1028,22 @@ struct SceneSample {
 };
 class ScenePointer {
   public:
-    bool connect() {
+    bool connect(bool pc) {
         auto input = vr_input();
         ready_ =
-            input && vr_models() &&
+            input && (pc || vr_models()) &&
             input->GetInputSourceHandle("/user/hand/left", &hands_[0].source) == vr::VRInputError_None &&
             input->GetInputSourceHandle("/user/hand/right", &hands_[1].source) == vr::VRInputError_None;
+        bound_ = pc && ready_ &&
+                 input->GetActionSetHandle("/actions/scene", &set_) == vr::VRInputError_None &&
+                 input->GetActionHandle("/actions/scene/in/aim", &aim_) == vr::VRInputError_None &&
+                 input->GetActionHandle("/actions/scene/in/click", &click_) == vr::VRInputError_None;
         return ready_;
     }
     // Forget presses without reporting them; the caller has already canceled input.
     void reset() {
         for (auto& hand : hands_) {
-            hand.armed = hand.held = false;
+            hand.trigger = {};
         }
     }
     // `poses`: this frame's tracking poses, from LaserRays, which queries
@@ -1050,6 +1054,10 @@ class ScenePointer {
         if (!ready_ || !panel.ready()) {
             return result;
         }
+        vr::VRActiveActionSet_t active{};
+        active.ulActionSet = set_;
+        const bool actions =
+            bound_ && vr_input()->UpdateActionState(&active, sizeof(active), 1) == vr::VRInputError_None;
         for (std::size_t i = 0; i < hands_.size(); ++i) {
             auto& hand = hands_[i];
             auto& sample = result[i];
@@ -1057,7 +1065,7 @@ class ScenePointer {
                 i == 0 ? vr::TrackedControllerRole_LeftHand : vr::TrackedControllerRole_RightHand);
             if (device != hand.device) {
                 // A different controller never inherits the old one's press.
-                sample.lost = hand.held;
+                sample.lost = hand.trigger.held();
                 sample.device = hand.device;
                 const auto source = hand.source;
                 const bool warned = hand.warned;
@@ -1070,38 +1078,49 @@ class ScenePointer {
                 }
             }
             sample.device = device;
-            if (!hand.calibrated && device < vr::k_unMaxTrackedDeviceCount) {
-                calibrate(hand, i == 0);
-            }
-            const auto angle = device < vr::k_unMaxTrackedDeviceCount && hand.travel > 0
-                                   ? click_angle(hand)
-                                   : std::nullopt;
-            const auto& pose = device < vr::k_unMaxTrackedDeviceCount ? poses[device] : poses[0];
-            if (!angle || device >= vr::k_unMaxTrackedDeviceCount || !pose.bPoseIsValid ||
-                !pose.bDeviceIsConnected) {
-                sample.lost = hand.held;
-                hand.armed = hand.held = false;
+            if (device >= vr::k_unMaxTrackedDeviceCount) {
                 continue;
             }
-            sample.trigger = angle;
-            // Require a released trigger after startup, a new controller or a gap,
-            // so a pull already in progress never clicks the key it lands on.
-            if (!hand.armed) {
-                hand.armed = *angle < hand.release;
-            } else {
-                const bool held = *angle >= (hand.held ? hand.release : hand.press);
-                sample.pressed = held && !hand.held;
-                sample.released = !held && hand.held;
-                hand.held = held;
+            vr::InputPoseActionData_t aim{};
+            vr::InputDigitalActionData_t click{};
+            const bool action =
+                actions &&
+                vr_input()->GetPoseActionDataRelativeToNow(aim_, vr::TrackingUniverseStanding, 0, &aim,
+                                                           sizeof(aim),
+                                                           hand.source) == vr::VRInputError_None &&
+                aim.bActive &&
+                vr_input()->GetDigitalActionData(click_, &click, sizeof(click), hand.source) ==
+                    vr::VRInputError_None &&
+                click.bActive;
+            const auto& pose = action ? aim.pose : poses[device];
+            if (pose.bPoseIsValid && pose.bDeviceIsConnected) {
+                if (action) {
+                    sample.trigger = click.bState ? 1.0 : 0.0;
+                } else if (vr_models()) {
+                    if (!hand.calibrated) {
+                        calibrate(hand, i == 0);
+                    }
+                    if (hand.travel > 0) {
+                        sample.trigger = click_angle(hand);
+                    }
+                }
             }
+            const auto edges = hand.trigger.sample(action, sample.trigger, action ? .5 : hand.press,
+                                                   action ? .5 : hand.release);
+            sample.lost = edges.lost;
+            if (edges.lost || !sample.trigger) {
+                continue;
+            }
+            sample.pressed = edges.pressed;
+            sample.released = edges.released;
+            // The bound aim pose already describes the tip in standing space.
+            // Render-model poses instead need the controller-local tip offset.
             const auto controller = from_vr(pose.mDeviceToAbsoluteTracking);
+            const auto tip = action ? controller : compose(controller, hand.tip);
             std::array<double, 3> origin{}, direction{};
             for (std::size_t r = 0; r < 3; ++r) {
-                origin[r] = controller[r][3];
-                for (std::size_t c = 0; c < 3; ++c) {
-                    origin[r] += controller[r][c] * hand.tip[c][3];
-                    direction[r] -= controller[r][c] * hand.tip[c][2];
-                }
+                origin[r] = tip[r][3];
+                direction[r] = -tip[r][2];
             }
             sample.ray = Ray{origin, direction};
             sample.hit = panel_ray_hit(panel.transform(), panel.width(), height_over_width, origin,
@@ -1149,7 +1168,8 @@ class ScenePointer {
         vr::VRInputValueHandle_t source{};
         vr::TrackedDeviceIndex_t device{vr::k_unTrackedDeviceIndexInvalid};
         std::string model;
-        bool warned{}, calibrated{}, armed{}, held{};
+        bool warned{}, calibrated{};
+        SceneTrigger trigger;
         bool stick_tried{}, stick_ready{};
         ComponentAxis stick_x, stick_y;
         // The laser's origin and -Z direction in controller space.
@@ -1244,6 +1264,9 @@ class ScenePointer {
         return component_rotation_degrees(neutral, from_vr(current.mTrackingToComponentRenderModel));
     }
     std::array<Hand, 2> hands_{};
+    vr::VRActionSetHandle_t set_{};
+    vr::VRActionHandle_t aim_{}, click_{};
+    bool bound_{};
     bool ready_{};
 };
 // A dot where each passthrough ray meets the panel, since SteamVR draws no
@@ -2408,7 +2431,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
     }
     ScenePointer scene_pointer;
     double stick_scrolled = 0; // When the passthrough stick last scrolled the emoji grid.
-    if (!scene_pointer.connect()) {
+    if (!scene_pointer.connect(app.pc_desktop())) {
         std::cout << "Passthrough pointer unavailable.\n" << std::flush;
     }
     SceneCursors cursors;

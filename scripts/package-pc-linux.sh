@@ -92,6 +92,20 @@ for file in "$stage"/bin/* "$stage"/lib/lib{anthy,anthydic,ibus}*.so* "$stage"/l
 done
 # Check from outside the tree, with a disposable user profile.
 test -f "$stage/lib/liboeffis.so.1"
+for engine in framekeyboard-whisper framekeyboard-cohere; do
+    deps=$(env -u LD_LIBRARY_PATH ldd "$stage/lib/framekeyboard/$engine")
+    if grep -q 'not found' <<<"$deps"; then
+        echo "$deps" >&2
+        exit 1
+    fi
+    while read -r name arrow path _; do
+        [[ $arrow == '=>' && -f $stage/lib/$name ]] || continue
+        if [[ ! $path -ef $stage/lib/$name ]]; then
+            echo "$engine resolves $name outside the bundle" >&2
+            exit 1
+        fi
+    done <<< "$deps"
+done
 scratch=$(mktemp -d "$PWD/$build/verify-XXXXXXXX")
 launcher="$PWD/$stage/FullKeyboard"
 (cd "$scratch" && HOME="$scratch" XDG_CONFIG_HOME="$scratch/config" XDG_CACHE_HOME="$scratch/cache" "$launcher" --check)

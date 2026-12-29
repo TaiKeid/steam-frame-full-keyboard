@@ -457,6 +457,18 @@ void receiver() {
           "desktop retry did not persist current settings");
 }
 void motion() {
+    SceneTrigger trigger;
+    check(!trigger.sample(true, 1., .5, .5).pressed, "inherited an already held trigger");
+    trigger.sample(true, 0., .5, .5);
+    check(trigger.sample(true, 1., .5, .5).pressed && !trigger.sample(true, 1., .5, .5).pressed,
+          "action press edge");
+    check(trigger.sample(true, 0., .5, .5).released, "action release edge");
+    trigger.sample(true, 1., .5, .5);
+    check(trigger.sample(true, {}, .5, .5).lost, "dropped tracking must cancel the click");
+    trigger.sample(true, 0., .5, .5);
+    trigger.sample(true, 1., .5, .5);
+    check(trigger.sample(false, 0., 5., 3.).lost && !trigger.sample(false, 9., 5., 3.).pressed,
+          "switching sources must cancel and rearm");
     pc::DragScroll scroll;
     MoveCapture capture;
     check(!scroll.wanted(capture), "scroll without capture");

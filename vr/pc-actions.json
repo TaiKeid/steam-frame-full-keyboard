@@ -3,6 +3,10 @@
     {
       "name": "/actions/feedback",
       "usage": "leftright"
+    },
+    {
+      "name": "/actions/scene",
+      "usage": "leftright"
     }
   ],
   "actions": [
@@ -14,12 +18,34 @@
       "name": "/actions/feedback/in/grab",
       "type": "boolean",
       "requirement": "optional"
+    },
+    {
+      "name": "/actions/scene/in/aim",
+      "type": "pose",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/scene/in/click",
+      "type": "boolean",
+      "requirement": "optional"
     }
   ],
   "default_bindings": [
     {
       "controller_type": "frame_controller",
       "binding_url": "pc-frame-controller.json"
+    },
+    {
+      "controller_type": "knuckles",
+      "binding_url": "pc-index.json"
+    },
+    {
+      "controller_type": "oculus_touch",
+      "binding_url": "pc-touch.json"
+    },
+    {
+      "controller_type": "vive_controller",
+      "binding_url": "pc-vive.json"
     }
   ],
   "localization": [
@@ -27,7 +53,10 @@
       "language_tag": "en_US",
       "/actions/feedback": "Keyboard",
       "/actions/feedback/in/grab": "Grab to move",
-      "/actions/feedback/out/key": "Keyboard haptics"
+      "/actions/feedback/out/key": "Keyboard haptics",
+      "/actions/scene": "Stay open over apps",
+      "/actions/scene/in/aim": "Point at keyboard",
+      "/actions/scene/in/click": "Press key"
     }
   ]
 }

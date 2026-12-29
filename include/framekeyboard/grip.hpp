@@ -5,6 +5,36 @@
 #include <optional>
 
 namespace framekeyboard {
+// SteamVR action and render-model observations must never finish each
+// other's clicks. A new source first needs a neutral trigger sample.
+class SceneTrigger {
+  public:
+    struct Edges {
+        bool pressed{}, released{}, lost{};
+    };
+    bool held() const { return held_; }
+    Edges sample(bool action, std::optional<double> value, double press, double release) {
+        if (!value || action != action_) {
+            const bool lost = held_;
+            action_ = action;
+            held_ = armed_ = false;
+            if (lost || !value) {
+                return {false, false, lost};
+            }
+        }
+        if (!armed_) {
+            armed_ = *value < release;
+            return {};
+        }
+        const bool was = held_;
+        held_ = *value >= (was ? release : press);
+        return {held_ && !was, !held_ && was, false};
+    }
+
+  private:
+    bool action_{}, armed_{}, held_{};
+};
+
 // Angular travel between a controller component's released and current poses.
 // Translation is deliberately ignored: the render model defines the button pivot.
 double component_rotation_degrees(const Transform& released, const Transform& current);

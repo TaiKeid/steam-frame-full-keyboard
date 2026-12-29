@@ -321,8 +321,19 @@ if(FRAMEKEYBOARD_VR)
     # Development binaries find these beside themselves; packages use share/framekeyboard.
     # Do not embed an absolute source-tree path in the executable for this fallback.
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/vr")
-    foreach(manifest actions.json frame-controller.json pc-actions.json pc-frame-controller.json)
+    foreach(manifest actions.json pc-actions.json)
         configure_file("vr/${manifest}" "vr/${manifest}" COPYONLY)
+        # Keep the development fallback in lockstep with each manifest.
+        # A missing binding should fail configuration, not a controller click.
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/vr/${manifest}" actions)
+        string(JSON count LENGTH "${actions}" default_bindings)
+        if(count GREATER 0)
+            math(EXPR last "${count} - 1")
+            foreach(index RANGE 0 ${last})
+                string(JSON binding GET "${actions}" default_bindings ${index} binding_url)
+                configure_file("vr/${binding}" "vr/${binding}" COPYONLY)
+            endforeach()
+        endif()
     endforeach()
     set_target_properties(framekeyboard PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "${OPENVR_RUNTIME_PATH}")
     if(FRAMEKEYBOARD_PC_LINUX)
@@ -334,6 +345,10 @@ if(FRAMEKEYBOARD_VR)
         foreach(engine cohere_engine whisper_engine)
             if(TARGET ${engine})
                 add_dependencies(framekeyboard-pc ${engine})
+                # Python launches these as separate processes, so they cannot
+                # inherit the keyboard's RPATH. Include transitive libraries.
+                target_link_options(${engine} PRIVATE -Wl,--disable-new-dtags)
+                set_target_properties(${engine} PROPERTIES INSTALL_RPATH "\$ORIGIN/..")
             endif()
         endforeach()
         target_compile_options(framekeyboard-pc PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
