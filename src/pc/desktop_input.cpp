@@ -469,7 +469,11 @@ void DesktopInput::send_utf8(const char* bytes, std::size_t length) {
     ei_dispatch(connection_);
 }
 
-bool DesktopInput::commit_text(const std::string& text) {
+void DesktopInput::set_character_gap(double seconds) {
+    dictation_gap_ = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(seconds));
+}
+
+bool DesktopInput::commit(const std::string& text, bool dictation) {
     if (entry_ && entry_->stopped) {
         entry_.reset();
         return true; // Collect a retired request without sending its suffix.
@@ -487,13 +491,16 @@ bool DesktopInput::commit_text(const std::string& text) {
     // libei cannot tell us whether an application accepted the first try.
     const auto ascii = [](unsigned char c) { return c < 128; };
     if (!entry_) {
-        if (!unicode_entry_ || private_text_ || std::all_of(text.begin(), text.end(), ascii)) {
+        const auto gap = dictation ? dictation_gap_ : Clock::duration::zero();
+        if (private_text_ || (gap == Clock::duration::zero() &&
+                              (!unicode_entry_ || std::all_of(text.begin(), text.end(), ascii)))) {
             send_utf8(text.data(), text.size());
             return true;
         }
-        entry_ = Entry{text, focus_.serial};
+        entry_ = Entry{text, focus_.serial, unicode_entry_, gap};
     }
-    if (entry_->text != text || entry_->focus != focus_.serial || private_text_ || !unicode_entry_) {
+    if (entry_->text != text || entry_->focus != focus_.serial || private_text_ ||
+        entry_->compatibility != unicode_entry_) {
         entry_.reset();
         return false;
     }
@@ -501,7 +508,16 @@ bool DesktopInput::commit_text(const std::string& text) {
     // next scalar and keep an exact prefix for cancellation and retry.
     auto& offset = entry_->offset;
     const char* first = text.data() + offset;
-    if (ascii(*first)) {
+    const bool paced = entry_->gap > Clock::duration::zero();
+    if (paced && Clock::now() < next_character_) {
+        return false;
+    }
+    if (paced && (!entry_->compatibility || ascii(*first))) {
+        const auto next = g_utf8_next_char(first);
+        send_utf8(first, static_cast<std::size_t>(next - first));
+        offset = static_cast<std::size_t>(next - text.data());
+        ++delivered_;
+    } else if (ascii(*first)) {
         const auto start = offset;
         while (offset < text.size() && ascii(text[offset])) {
             ++offset;
@@ -519,6 +535,11 @@ bool DesktopInput::commit_text(const std::string& text) {
         }
         offset = static_cast<std::size_t>(g_utf8_next_char(first) - text.data());
         ++delivered_;
+    }
+    if (paced) {
+        // Keep the minimum gap across chunk boundaries without sleeping
+        // or delaying the individual key releases in a Unicode sequence.
+        next_character_ = Clock::now() + entry_->gap;
     }
     if (offset < text.size()) {
         return false;

@@ -72,7 +72,9 @@ void session(const fs::path& worker, bool from_frame) {
         Settings s;
         s.use_drag_to_move = pc;
         s.pinned = pc;
-        s.dictation = "off";
+        s.dictation = pc ? "server" : "off";
+        s.dictation_direct = pc;
+        s.dictation_send_gap = pc ? 10 : 40;
         s.dictation_server = pc ? "localhost:9001" : "localhost:9002";
         save_settings(o.config_dir, s);
         return o;
@@ -274,6 +276,9 @@ void session(const fs::path& worker, bool from_frame) {
     auto saved = load_settings(dest.config_dir, errors);
     check(errors.empty() && saved.dictation_server == (from_frame ? "localhost:9001" : "localhost:9002"),
           "server destination crossed link");
+    check(saved.dictation == (from_frame ? "server" : "off") && saved.dictation_direct == from_frame &&
+              saved.dictation_send_gap == (from_frame ? 10 : 40),
+          "speech preferences crossed the link");
     ShortcutStore store(shortcuts_path(dest.config_dir));
     auto loaded = store.load();
     check(loaded.model.profiles.size() == 1 && loaded.model.profiles[0].buttons.size() == 1 &&

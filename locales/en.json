@@ -387,6 +387,7 @@
         "setting.remember-last-language.note": "Restore toolbar choice on startup",
         "setting.replace-native-keyboard": "Replace native keyboard",
         "setting.send-gap": "Send",
+        "setting.send-gap.fast": "Fast (default)",
         "setting.send-gap.paste": "Paste",
         "setting.send-gap.type": "Type, {ms} ms",
         "setting.send-gap.type-default": "Type, {ms} ms (default)",

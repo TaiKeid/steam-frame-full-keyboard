@@ -365,7 +365,7 @@ App::App(const Options& options, KeySink& sink, SettingsWriter::Write write_pref
     sync_chinese();
     pending_focus_tooltip_ = settings_.focus_tooltip;
     pending_desktop_unicode_paste_ = settings_.desktop_unicode_paste;
-    pending_dictation_send_gap_ = settings_.dictation_send_gap;
+    pending_dictation_send_gap_ = dictation_gap();
     pending_dictation_send_paste_ = settings_.dictation_send_paste;
     pending_dictation_direct_ = settings_.dictation_direct;
     pending_dictation_ = settings_.dictation;
@@ -856,10 +856,14 @@ void App::update_settings_ui() {
     // Send types one character at a time, slower keeping the order under
     // load, or pastes through the clipboard.
     std::vector<SettingChoice> send_choices;
+    if (pc_desktop()) {
+        send_choices.push_back({"0", tr("setting.send-gap.fast")});
+    }
     for (const long long gap : {10, 20, 30, 40}) {
         send_choices.push_back(
             {std::to_string(gap),
-             tr(gap == 20 ? "setting.send-gap.type-default" : "setting.send-gap.type", {{"ms", gap}})});
+             tr(!pc_desktop() && gap == 20 ? "setting.send-gap.type-default" : "setting.send-gap.type",
+                {{"ms", gap}})});
     }
     const bool portal = options_.input == InputBackend::DesktopPortal;
     if (!portal) {
@@ -3683,7 +3687,7 @@ void App::begin_settings_draft() {
                (!mozc_server_.empty() && mozc_learned(options_.config_dir));
     pending_focus_tooltip_ = settings_.focus_tooltip;
     pending_desktop_unicode_paste_ = settings_.desktop_unicode_paste;
-    pending_dictation_send_gap_ = settings_.dictation_send_gap;
+    pending_dictation_send_gap_ = dictation_gap();
     pending_dictation_send_paste_ = settings_.dictation_send_paste;
     pending_dictation_direct_ = settings_.dictation_direct;
     pending_dictation_ = settings_.dictation;
@@ -3917,7 +3921,11 @@ void App::save() {
         }
         settings_writer_.enqueue(std::move(saved));
     } catch (const std::exception& error) {
-        status_ = tr("status.not-saved", {{"error", tr(error)}});
+        save_status_is_startup_ = false;
+        save_status_ = status_ = tr("status.not-saved", {{"error", tr(error)}});
+        if (device_sync_) {
+            device_sync_->save_failed();
+        }
     }
 }
 void App::update_save_status() {
@@ -4214,6 +4222,7 @@ void App::reload() {
         settings_.focus_tooltip = updated_settings.focus_tooltip;
         settings_.desktop_unicode_paste = updated_settings.desktop_unicode_paste;
         settings_.dictation_send_gap = updated_settings.dictation_send_gap;
+        settings_.pc_dictation_gap = updated_settings.pc_dictation_gap;
         settings_.dictation_send_paste = updated_settings.dictation_send_paste;
         settings_.dictation_direct = updated_settings.dictation_direct;
         settings_.dictation = updated_settings.dictation;
@@ -4267,7 +4276,7 @@ void App::reload() {
     pending_debug_interface_language_ = debug_interface_language_;
     pending_focus_tooltip_ = settings_.focus_tooltip;
     pending_desktop_unicode_paste_ = settings_.desktop_unicode_paste;
-    pending_dictation_send_gap_ = settings_.dictation_send_gap;
+    pending_dictation_send_gap_ = dictation_gap();
     pending_dictation_send_paste_ = settings_.dictation_send_paste;
     pending_dictation_direct_ = settings_.dictation_direct;
     pending_dictation_ = settings_.dictation;
@@ -6826,7 +6835,11 @@ void App::apply_settings() {
     sync_chinese();
     settings_.focus_tooltip = pending_focus_tooltip_;
     settings_.desktop_unicode_paste = pending_desktop_unicode_paste_;
-    settings_.dictation_send_gap = pending_dictation_send_gap_;
+    if (pc_desktop()) {
+        settings_.pc_dictation_gap = pending_dictation_send_gap_;
+    } else {
+        settings_.dictation_send_gap = pending_dictation_send_gap_;
+    }
     settings_.dictation_send_paste = pending_dictation_send_paste_;
     settings_.dictation_direct = pending_dictation_direct_;
     settings_.dictation = pending_dictation_;
@@ -11017,7 +11030,7 @@ void App::flush_direct(double now) {
         const auto commit = text_commits(front).front();
         if (!direct_gap_) {
             // Typed phrases go out at the Send pace, as Send's text does.
-            output_.set_character_gap(settings_.dictation_send_gap / 1000.0);
+            output_.set_character_gap(dictation_gap() / 1000.0);
             direct_gap_ = true;
         }
         discard_swipe();
@@ -11954,7 +11967,7 @@ bool App::tick_send(double now) {
         case SendPiece::Kind::Text:
         case SendPiece::Kind::Space:
             // Only Send types at the chosen pace; it is reset when Send ends.
-            output_.set_character_gap(settings_.dictation_send_gap / 1000.0);
+            output_.set_character_gap(dictation_gap() / 1000.0);
             accepted = output_.commit_dictation_text(piece.text);
             break;
         case SendPiece::Kind::Break:

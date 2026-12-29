@@ -39,7 +39,9 @@ class DesktopInput final : public KeySink {
     bool take_input_reset() override { return std::exchange(reset_, false); }
     bool can_resume() const override { return true; }
     bool text_available() override { return ready(); }
-    bool commit_text(const std::string& text) override;
+    bool commit_text(const std::string& text) override { return commit(text, false); }
+    bool commit_dictation_text(const std::string& text) override { return commit(text, true); }
+    void set_character_gap(double seconds) override;
     // Direct route selection for isolated receivers without desktop focus metadata.
     void set_unicode_entry(bool enabled) { unicode_entry_ = enabled; }
     void set_private_text(bool value) override { private_text_ = value; }
@@ -75,6 +77,9 @@ class DesktopInput final : public KeySink {
     void key(int code, bool pressed);
     Delivery unicode_modifiers();
     bool enter_unicode(char32_t scalar);
+    bool commit(const std::string& text, bool dictation);
+    std::chrono::steady_clock::duration dictation_gap_{};
+    std::chrono::steady_clock::time_point next_character_{};
     void send_utf8(const char* bytes, std::size_t length);
     void end(Status reason);
     std::unique_ptr<oeffis, decltype(&oeffis_unref)> portal_{nullptr, oeffis_unref};
@@ -93,6 +98,8 @@ class DesktopInput final : public KeySink {
     struct Entry {
         std::string text;
         std::uint64_t focus;
+        bool compatibility;
+        std::chrono::steady_clock::duration gap;
         std::size_t offset{};
         bool stopped{};
         std::uint64_t modifier_sync{};

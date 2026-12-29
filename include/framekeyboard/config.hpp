@@ -221,6 +221,7 @@ struct Settings {
     // Milliseconds between characters while Send types: 20, 30 or 40. Slower
     // keeps their order under heavy load (docs/dictation.md, Send).
     int dictation_send_gap{20};
+    int pc_dictation_gap{}; // Zero keeps the portal’s fast, clipboard-free route.
     // Send pastes through the clipboard instead of typing; Steam's own fields
     // keep their direct path.
     bool dictation_send_paste{};

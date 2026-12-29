@@ -9,6 +9,8 @@ namespace framekeyboard::pc {
 namespace {
 constexpr int width = 418, height = 144;
 constexpr Rect settings_button{295, 89, 103, 37};
+constexpr Rect retry_button{277, 155, 121, 37};
+constexpr int error_height = 62;
 constexpr Color background{.098, .11, .133}, ink{.945, .96, .98}, muted{.685, .73, .79};
 constexpr Color active{.34, .86, .69}, accent{.39, .76, 1};
 
@@ -82,6 +84,12 @@ bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input)
     }
     const auto next = !ready ? State::Connecting : visible ? State::Visible : State::Ready;
     bool repaint = state_ != next || input_ != input;
+    if (app_ && app_->desktop_save_error() != save_error_) {
+        save_error_ = app_->desktop_save_error();
+        retry_pressed_ = false;
+        SDL_SetWindowSize(window_.get(), width, height + (save_error_.empty() ? 0 : error_height));
+        repaint = true;
+    }
     input_ = input;
     state_ = next;
     SDL_Event event;
@@ -101,8 +109,13 @@ bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input)
             event.button.button == SDL_BUTTON_LEFT &&
             event.button.windowID == SDL_GetWindowID(window_.get())) {
             const bool inside = settings_button.contains(event.button.x, event.button.y);
+            const bool retry =
+                !save_error_.empty() && retry_button.contains(event.button.x, event.button.y);
             if (event.type == SDL_MOUSEBUTTONDOWN) {
                 pressed_ = inside;
+                retry_pressed_ = retry;
+            } else if (std::exchange(retry_pressed_, false) && retry) {
+                app_->retry_desktop_save();
             } else if (std::exchange(pressed_, false) && inside) {
                 if (editor_) {
                     SDL_RaiseWindow(editor_->handle());
@@ -123,7 +136,7 @@ bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input)
         case SDL_WINDOWEVENT_CLOSE:
             return false;
         case SDL_WINDOWEVENT_FOCUS_LOST:
-            pressed_ = false;
+            pressed_ = retry_pressed_ = false;
             break;
         case SDL_WINDOWEVENT_EXPOSED:
         case SDL_WINDOWEVENT_SIZE_CHANGED:
@@ -152,7 +165,8 @@ void StatusWindow::paint() {
     std::unique_ptr<cairo_surface_t, decltype(&cairo_surface_destroy)> image(
         cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surface->w, surface->h), cairo_surface_destroy);
     auto* cr = cairo_create(image.get());
-    cairo_scale(cr, double(surface->w) / width, double(surface->h) / height);
+    cairo_scale(cr, double(surface->w) / width,
+                double(surface->h) / (height + (save_error_.empty() ? 0 : error_height)));
     paint::source(cr, background);
     cairo_paint(cr);
     cairo_save(cr);
@@ -216,6 +230,14 @@ void StatusWindow::paint() {
     }
     paint::label(cr, message, {20, 84, 260, 48}, 14, "Noto Sans, sans-serif", ink, PANGO_ALIGN_LEFT,
                  true);
+    if (app_ && !save_error_.empty()) {
+        fill(cr, {20, 142, 378, 1}, 0, {.21, .235, .27});
+        paint::label(cr, save_error_, {20, 146, 248, 54}, 13, "Noto Sans, sans-serif", {1, .66, .42},
+                     PANGO_ALIGN_LEFT, true);
+        fill(cr, retry_button, 7, {.14, .24, .32});
+        paint::label(cr, app_->localization().text("installer.retry"), retry_button, 14,
+                     "Noto Sans, sans-serif", accent);
+    }
     cairo_destroy(cr);
     cairo_surface_flush(image.get());
     if (cairo_surface_status(image.get()) != CAIRO_STATUS_SUCCESS) {

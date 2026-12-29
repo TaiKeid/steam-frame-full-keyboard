@@ -973,6 +973,14 @@ Settings load_settings(const fs::path& user_dir, std::vector<std::string>& error
                 settings.dictation_send_gap = value;
             }
         });
+        optional_field("pc_dictation_gap_ms", [&] {
+            if (auto* gap = field(document.get(), "pc_dictation_gap_ms", json_type_int, true)) {
+                const int value = json_object_get_int(gap);
+                if (value >= 0 && value <= 40 && value % 10 == 0) {
+                    settings.pc_dictation_gap = value;
+                }
+            }
+        });
         optional_boolean("dictation_send_paste", settings.dictation_send_paste);
         optional_boolean("dictation_direct", settings.dictation_direct);
         optional_boolean("shortcuts", settings.shortcuts);
@@ -1180,6 +1188,12 @@ void write_settings(const fs::path& user_dir, const Selection& s, const Settings
                                json_object_new_boolean(settings->focus_tooltip));
         json_object_object_add(document.get(), "desktop_unicode_paste",
                                json_object_new_boolean(settings->desktop_unicode_paste));
+        if (settings->pc_dictation_gap) {
+            json_object_object_add(document.get(), "pc_dictation_gap_ms",
+                                   json_object_new_int(settings->pc_dictation_gap));
+        } else {
+            json_object_object_del(document.get(), "pc_dictation_gap_ms");
+        }
         json_object_object_add(document.get(), "dictation_send_gap_ms",
                                json_object_new_int(settings->dictation_send_gap));
         json_object_object_add(document.get(), "dictation_send_paste",

@@ -34,6 +34,8 @@ class StatusWindow {
     State state_{State::Connecting};
     InputStatus input_;
     bool pressed_{};
+    bool retry_pressed_{};
+    std::string save_error_;
     ModeControls modes_;
     App* app_{};
     std::unique_ptr<SettingsWindow> editor_;

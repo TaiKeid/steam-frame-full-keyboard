@@ -21,7 +21,7 @@ std::int64_t changed(const fs::path& path) {
     }
     return st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec;
 }
-bool same_files(const fs::path& config, const std::string& id) {
+bool same_files(const fs::path& config, const std::string& id, bool& setup_device) {
     const auto request = config / ".sync/incoming/request.json";
     const auto msg = json_ptr(json_object_from_file(request.c_str()));
     if (!msg) {
@@ -29,6 +29,8 @@ bool same_files(const fs::path& config, const std::string& id) {
     }
     auto* serial = json_object_object_get(msg.get(), "id");
     auto* marks = json_object_object_get(msg.get(), "marks");
+    auto* setup = json_object_object_get(msg.get(), "setup_device");
+    setup_device = json_object_is_type(setup, json_type_boolean) && json_object_get_boolean(setup);
     return json_object_is_type(serial, json_type_string) && id == json_object_get_string(serial) &&
            json_object_is_type(marks, json_type_array) && json_object_array_length(marks) == 2 &&
            changed(config / "config.json") ==
@@ -124,7 +126,7 @@ void SettingsSync::stop() {
         child_ = -1;
     }
     writing_.clear();
-    downloads_.clear();
+    setup_link_.clear();
     streaming_ = away_ = sample_requested_ = false;
     desktop_.reset();
     sent_panel_.clear();
@@ -179,7 +181,7 @@ void SettingsSync::headset(std::string id) {
         desktop_.reset();
         sent_panel_.clear();
         incoming_panel_.reset();
-        downloads_.clear();
+        setup_link_.clear();
         if (enabled_) {
             send("route " + std::to_string(route_) + " " + (headset_.empty() ? "-" : headset_));
         }
@@ -366,12 +368,14 @@ void SettingsSync::command(const std::string& op) {
     }
 }
 void SettingsSync::apply(App& app, const std::string& id) {
+    bool setup_device = false;
     const bool editing = app.settings_open_ || app.desktop_settings_;
     const bool draft = editing && (app.settings_edited_ || app.address_ ||
                                    app.confirm_ != App::Confirm::None || app.languages_ || app.themes_ ||
                                    app.settings_ui_.popup_open() || !app.pressed_controls_.empty());
     if (!writing_.empty() || draft || app.shortcut_editor_ || app.dictation_open_ || app.dragging_ ||
-        !app.idle_for_update() || !app.settings_writer_.idle() || !same_files(config_, id)) {
+        !app.idle_for_update() || !app.settings_writer_.idle() ||
+        !same_files(config_, id, setup_device)) {
         send("busy " + id);
         return;
     }
@@ -401,14 +405,17 @@ void SettingsSync::apply(App& app, const std::string& id) {
         incoming.num_lock = current.num_lock;
         incoming.focus_tooltip = current.focus_tooltip;
         incoming.desktop_unicode_paste = current.desktop_unicode_paste;
+        incoming.dictation = pc_ && setup_device ? "device" : current.dictation;
+        incoming.dictation_direct = current.dictation_direct;
+        incoming.dictation_fallback = current.dictation_fallback;
+        incoming.dictation_device_model = current.dictation_device_model;
+        incoming.dictation_send_gap = current.dictation_send_gap;
+        incoming.pc_dictation_gap = current.pc_dictation_gap;
         incoming.dictation_send_paste = current.dictation_send_paste;
         incoming.dictation_server = current.dictation_server;
         incoming.dictation_recent_servers = current.dictation_recent_servers;
         incoming.dictation_server_by_shell = current.dictation_server_by_shell;
         incoming.dictation_model = current.dictation_model;
-        if (incoming.dictation == "server" && incoming.dictation_server.empty()) {
-            incoming.dictation = current.dictation;
-        }
         incoming.developer_options = current.developer_options;
         app.allow_slow_work();
         if (incoming.active != current.active) {
@@ -508,31 +515,44 @@ void SettingsSync::poll(App& app, double now) {
                 list[event.substr(begin, end - begin)] = event.substr(end + 1);
                 lists_changed = true;
             }
-        } else if (event.starts_with("model ") || event.starts_with("apply ")) {
+        } else if (event.starts_with("setup-download ")) {
+            const auto prefix = "setup-download " + std::to_string(route_) + " ";
+            if (pc_ && enabled_ && !headset_.empty() && event.starts_with(prefix)) {
+                setup_link_ = event.substr(prefix.size());
+            }
+        } else if (event.starts_with("apply ")) {
             // Reject work still in the pipe from a previous VR connection.
             const auto end = event.find(' ', 6);
             if (!enabled_ || headset_.empty() || end == std::string::npos ||
                 event.substr(6, end - 6) != std::to_string(route_)) {
                 continue;
             }
-            const auto item = event.substr(end + 1);
-            if (event.starts_with("apply ")) {
-                apply(app, item);
-            } else if (valid_device_model(item)) {
-                downloads_.insert(item);
-            }
+            apply(app, event.substr(end + 1));
         } else {
             if (event == "ready" || event == "idle" || event == "looking" || event == "discover") {
-                downloads_.clear();
+                setup_link_.clear();
             }
             state_ = event;
         }
     }
-    if (!downloads_.empty() && !app.download_ && !app.model_in_use() && !app.capturing_ &&
-        app.idle_for_update()) {
-        auto model = *downloads_.begin();
-        downloads_.erase(downloads_.begin());
-        app.start_download(model);
+    if (!setup_link_.empty()) {
+        const auto& model = app.settings_.dictation_device_model;
+        // Retire the setup request when already satisfied, explicitly
+        // superseded, or accepted by the downloader. A busy app can wait.
+        bool accepted = app.settings_.dictation != "device" || app.model_sizes(model).download == 0;
+        if (!accepted && !app.download_ && !app.model_in_use() && !app.capturing_ &&
+            app.idle_for_update()) {
+            app.start_download(model);
+            // On helper failure, wait for the next offer instead of retrying
+            // a failed start on every frame.
+            if (!app.download_) {
+                setup_link_.clear();
+            }
+        }
+        if (accepted || (app.download_ && app.download_->model == model)) {
+            send("download-accepted " + std::to_string(route_) + " " + setup_link_);
+            setup_link_.clear();
+        }
     }
     if (old != state_ || lists_changed) {
         app.update_settings_ui();

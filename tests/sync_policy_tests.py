@@ -110,27 +110,45 @@ class TestPolicy(unittest.TestCase):
                 self.assertGreater(r.version(), incoming)
             self.assertFalse(r.recovering())
 
-    def test_model_inventory_is_additive(self):
-        self.service.links.saved = {"first": {}, "second": {}}
-        self.service.active = "first"
-        name = "small-q8_0"
-        self.service.models([name, "nano"])
-        self.assertEqual(self.events.messages, ["model 0 " + name])
-        path = self.replica.models / ("ggml-" + name + ".bin")
-        with path.open("wb") as f:
-            f.truncate(sync.MODELS[name])
-        self.service.models([])
-        self.assertTrue(path.exists())
-        self.service.models([name])
-        path.unlink()
-        self.service.models([name])
-        self.assertEqual(len(self.events.messages), 1)
-        with self.assertRaises(ValueError):
-            self.service.models(["unknown"])
+    def test_speech_is_local_except_for_explicit_setup(self):
+        for role in ("pc", "frame"):
+            root = self.replica.config.parent
+            r = sync.Replica(root / role, root / "models", role)
+            base = r.local()[0]
+            revision = r.version()
+            for mode in ("off", "server", "device"):
+                sync.write(r.files[0], {**base, "dictation": mode, "dictation_send_gap_ms": 40,
+                                       "dictation_direct": True, "dictation_fallback": True,
+                                       "dictation_device_model": "small-q4_0"})
+                self.assertEqual(r.summary(), {"version": revision})
+                for initial in ("pc", "frame", "auto"):
+                    packet = r.outgoing(initial)
+                    self.assertFalse(any(k.startswith("dictation") for k in packet["data"][0]))
+                    self.assertEqual(bool(packet.get("setup_device")),
+                                     role == initial == "frame" and mode == "device")
 
-        self.service.active = "second"
-        self.service.models([name])
-        self.assertEqual(len(self.events.messages), 2)
+    def test_setup_download_requires_acceptance(self):
+        svc = self.service
+        svc.headset = svc.active = "one"
+        svc.links.saved = {"one": {"name": "First"}, "two": {"name": "Second"}}
+        r = self.replica
+        packet = {"version": [r.version()[0] + 1, "frame"], "data": r.local(),
+                  "setup_device": True}
+        svc.ui.wait = AsyncMock(return_value="saved 1 clean 0 0")
+        self.assertTrue(asyncio.run(svc.import_data(packet, r.version(), "frame")))
+        svc.offer_setup_download()
+        self.assertEqual(self.events.messages[-1], "setup-download 0 one")
+        # Simulate a disconnect before the UI can start the job.
+        svc = sync.Service(r, self.events)
+        svc.active = "two"
+        self.events.messages.clear()
+        svc.offer_setup_download()
+        self.assertFalse(self.events.messages)
+        svc.active = "one"
+        svc.offer_setup_download()
+        self.assertEqual(self.events.messages, ["setup-download 0 one"])
+        svc.command("download-accepted 0 one")
+        self.assertNotIn("setup_download", sync.Links(r, self.events).saved["one"])
 
     def test_independent_saved_links(self):
         links = self.service.links

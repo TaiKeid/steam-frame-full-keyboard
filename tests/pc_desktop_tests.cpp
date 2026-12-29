@@ -401,6 +401,19 @@ void receiver() {
     app.show_desktop_settings();
     app.close_desktop_settings();
     check(!app.view().settings, "desktop cancel left VR open");
+    app.show_desktop_settings();
+    app.desktop_settings_action({ControlKind::ChooseSendGap, 0, "30"});
+    app.desktop_settings_action({ControlKind::Apply});
+    app.flush_settings();
+    std::vector<std::string> timing_errors;
+    auto timing = load_settings(opts.config_dir, timing_errors);
+    check(timing_errors.empty() && timing.pc_dictation_gap == 30 && timing.dictation_send_gap == 20,
+          "PC speed must not change the Frame default");
+    app.show_desktop_settings();
+    app.desktop_settings_action({ControlKind::ChooseSendGap, 0, "0"});
+    app.desktop_settings_action({ControlKind::Apply});
+    app.flush_settings();
+    check(load_settings(opts.config_dir, timing_errors).pc_dictation_gap == 0, "Fast did not persist");
     app.show_settings();
     auto controls = app.view().controls;
     auto has = [&](const std::string& id) {
@@ -416,6 +429,32 @@ void receiver() {
     std::vector<std::string> errors;
     const auto settings = load_settings(temp.path, errors);
     check(errors.empty() && settings.passthrough && settings.keep_open, "persist toolbar choices");
+    // A failed Apply before SteamVR starts must be recoverable on the PC.
+    opts.config_dir = fs::path(temp.path) / "failure";
+    bool fail = true;
+    App offline(opts, sink, [&](const Settings& desired) {
+        if (fail) {
+            throw std::runtime_error("test storage failure");
+        }
+        save_settings(opts.config_dir, desired);
+    });
+    offline.set_interaction_active(false);
+    pc::StatusWindow status(pc::InputStatus::WaitingForVR);
+    status.bind(offline);
+    offline.show_desktop_settings();
+    offline.desktop_settings_action({ControlKind::UseDragToMove});
+    offline.desktop_settings_action({ControlKind::Apply});
+    offline.flush_settings();
+    check(!offline.desktop_settings_open() && !offline.desktop_save_error().empty() &&
+              status.poll(false, false, false, pc::InputStatus::WaitingForVR),
+          "offline PC lost save warning");
+    fail = false;
+    offline.retry_desktop_save();
+    offline.flush_settings();
+    check(offline.desktop_save_error().empty() &&
+              status.poll(false, false, false, pc::InputStatus::WaitingForVR) &&
+              load_settings(opts.config_dir, errors).use_drag_to_move,
+          "desktop retry did not persist current settings");
 }
 void motion() {
     pc::DragScroll scroll;

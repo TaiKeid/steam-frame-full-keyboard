@@ -281,6 +281,38 @@ void unicode_entry() {
     check(r.keys.size() == want.size() + queued && r.commits.back() == "x",
           "hidden suffix replayed after resume");
 }
+void dictation_pace() {
+    using Clock = std::chrono::steady_clock;
+    for (bool compatibility : {false, true}) {
+        Receiver r;
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        input.set_unicode_entry(compatibility);
+        check(input.commit_dictation_text("abc"), "fast dictation should batch ASCII");
+        input.set_character_gap(.03);
+        {
+            OutputController output(input);
+            output.set_enabled(true);
+            const auto start = Clock::now();
+            check(output.commit_dictation_text("x🙂y") && input.text_pending() &&
+                      input.delivered_characters() == 1,
+                  "paced dictation prefix");
+            r.until([&] {
+                output.tick(std::chrono::duration<double>(Clock::now() - start).count());
+                return !output.text_pending() && !r.commits.empty() && r.commits.back() == "y";
+            });
+            check(Clock::now() - start >= 60ms && !output.failures() &&
+                      r.commits.size() == (compatibility ? 3 : 4) &&
+                      r.keys.size() == (compatibility ? 18 : 0),
+                  "paced Unicode route");
+        }
+        check(input.commit_text("abc"), "normal typing must ignore speech timing");
+        check(!input.commit_dictation_text("abc") && input.text_pending(), "pending timed request");
+        ++r.focus.serial;
+        check(!input.commit_dictation_text("abc") && !input.text_pending() && input.take_input_reset(),
+              "timed suffix must not follow focus");
+    }
+}
 void shifted_digits() {
     for (const char* layout : {"fr", "be"}) {
         Receiver r;
@@ -553,6 +585,7 @@ int main() {
         unicode_modifiers();
         remapped_modifiers();
         shifted_digits();
+        dictation_pace();
         app_input();
         std::cout << "Isolated desktop EIS and App checks passed.\n";
     } catch (const std::exception& e) {

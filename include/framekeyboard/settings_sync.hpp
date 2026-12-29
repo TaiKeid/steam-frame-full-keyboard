@@ -57,6 +57,6 @@ class SettingsSync {
     std::string sent_panel_;
     std::optional<PanelSnapshot> incoming_panel_;
     std::map<std::string, std::string> peers_, candidates_;
-    std::set<std::string> downloads_;
+    std::string setup_link_;
 };
 } // namespace framekeyboard

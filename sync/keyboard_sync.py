@@ -25,10 +25,7 @@ PREFS = set("""remember_last_language hide_numpad background_surface hover_fade 
 haptic_sounds haptic_effect haptic_volume use_drag_to_move auto_leveling vibration swipe_typing
 typing_suggestions key_flicks key_flick_distance swipe_auto_space swipe_backspace_word swipe_switch
 haptic_sounds_switch key_flicks_switch emoji_close_on_select shortcuts shortcuts_switch
-extended_key_collision flick_only flick_katakana dictation_send_gap_ms dictation_direct
-dictation_fallback dictation_device_model dictation""".split())
-MODELS = {"small-q8_0": 264464607, "small-q5_1": 190085487, "small-q4_0": 145458015}
-NANO = "cohere-transcribe-456M-v2.0-Q5_K.gguf"
+extended_key_collision flick_only flick_katakana""".split())
 
 
 def encode(obj):
@@ -172,15 +169,6 @@ class Replica:
         if busy or digest(encode(self.local())) == self.meta["hash"]:
             self.checkpoint({k: v for k, v in self.meta.items() if k != "pending"})
 
-    def inventory(self):
-        def present(filename, size):
-            path = self.models / filename
-            return path.is_file() and path.stat().st_size == size
-        found = [m for m in MODELS if present("ggml-" + m + ".bin", MODELS[m])]
-        if present(NANO, 323258208):
-            found.append("nano")
-        return found
-
     def finish_import(self, incoming, data, receipt):
         # A later App save can coalesce with the import. Another edit can
         # also land between the acknowledgment and the worker's file read.
@@ -192,14 +180,24 @@ class Replica:
         self.checkpoint({"hash": digest(encode(current)), "version": incoming})
 
     def summary(self):
-        return {"version": self.version(), "models": self.inventory()}
+        return {"version": self.version()}
 
-    def stage(self, data, marks, serial):
+    def outgoing(self, initial):
+        packet = {"data": self.local()}
+        if initial == self.role == "frame":
+            # The only speech preference allowed across the link is an
+            # explicit first-copy request for local recognition on the PC.
+            cfg = read(self.files[0], {})
+            if cfg.get("dictation", "device") == "device":
+                packet["setup_device"] = True
+        return packet
+
+    def stage(self, data, marks, serial, setup_device=False):
         folder = self.root / "incoming"
         folder.mkdir(mode=0o700, exist_ok=True)
         write(folder / "config.json", preferences(data[0]))
         write(folder / "shortcuts.json", profiles(data[1]))
-        write(folder / "request.json", {"id": serial, "marks": marks})
+        write(folder / "request.json", {"id": serial, "marks": marks, "setup_device": setup_device})
 
 
 def panel_value(data):
@@ -433,6 +431,12 @@ class Service:
         self.links.publish()
 
     def command(self, message):
+        if message.startswith("download-accepted ") and self.r.role == "pc":
+            _, generation, key = message.split()
+            peer = self.links.saved.get(key)
+            if generation == self.generation and peer and peer.pop("setup_download", False):
+                self.links.save()
+            return
         if message.startswith("choose ") and self.r.role == "pc":
             _, key, direction = message.split()
             peer = self.links.saved.get(key)
@@ -665,14 +669,16 @@ class Service:
         if self.r.role == "frame" and (not self.host or stream_host() != self.host):
             raise ConnectionError
 
-    async def import_data(self, packet, original):
+    async def import_data(self, packet, original, initial="auto"):
         self.check_route()
         incoming = version(packet["version"])
         if self.r.version() != original:
             raise ValueError
         self.serial += 1
         key = str(self.serial)
-        self.r.stage(packet["data"], self.r.cache[0], key)
+        setup_device = (self.r.role == "pc" and initial == "frame" and
+                        packet.get("setup_device") is True)
+        self.r.stage(packet["data"], self.r.cache[0], key, setup_device)
         started = self.r.begin_import(incoming)
         self.ui.state(f"apply {self.generation} {key}")
         reply = await self.ui.wait(lambda msg: msg in ("busy " + key, "invalid " + key) or
@@ -686,25 +692,16 @@ class Service:
             self.ui.state("invalid")
             return False
         self.r.finish_import(incoming, packet["data"], reply.split()[2:])
+        if setup_device:
+            # Persist consent before retiring the first-copy decision. An
+            # interrupted queue can then resume on this link only.
+            self.links.saved[self.active]["setup_download"] = True
+            self.links.save()
         return True
 
-    def models(self, available):
-        if type(available) is not list or not all(m in (*MODELS, "nano") for m in available):
-            raise ValueError
-        # Deleting a model affects this device only. Request a missing model
-        # on first sync or when the peer actually adds it, not every poll.
-        peer = self.links.saved[self.active]
-        old = peer.get("models", [])
-        if available == old:
-            return
-        fresh = set(available) - set(old) - set(self.r.inventory())
-        if "nano" in fresh:
-            fresh.remove("nano")
-            fresh.add(next((m for m in available if m in MODELS), "small-q8_0"))
-        for model in sorted(fresh):
-            self.ui.state(f"model {self.generation} {model}")
-        peer["models"] = available
-        self.links.save()
+    def offer_setup_download(self):
+        if self.r.role == "pc" and self.links.saved[self.active].get("setup_download"):
+            self.ui.state(f"setup-download {self.generation} {self.active}")
 
     def transfer(self, state):
         self.ui.state(f"transfer {self.generation} {state}")
@@ -892,13 +889,13 @@ class Service:
                 revision = local if initial == "auto" else [max(local[0], remote[0], time.time_ns()) + 1, source]
                 if self.r.version() != local:
                     raise ValueError
-                await send(writer, version=revision, data=self.r.local())
+                await send(writer, version=revision, **self.r.outgoing(initial))
                 success = (await receive(reader, 24)).get("saved") is True
                 if success and initial != "auto" and self.r.version() == local:
                     self.r.version(revision)
             elif source != "auto":
                 packet = await receive(reader)
-                success = await self.import_data(packet, local)
+                success = await self.import_data(packet, local, initial)
                 await send(writer, saved=success)
             self.check_route()
             if success:
@@ -906,7 +903,7 @@ class Service:
                     self.links.saved[self.active]["initial"] = "auto"
                     self.links.save()
                 initial = "auto"
-                self.models(there["models"])
+                self.offer_setup_download()
                 self.ui.state("linked " + self.active)
             elif source == self.r.role:
                 self.ui.state("peer_busy")

@@ -37,7 +37,7 @@ Choose **Settings** in the PC window. The PC and VR views open independently and
 - You can also click **+** to add a language, the arrows to reorder, **×** to remove, or a name in the cycle to swap it with the main language.
 - In **General → Theme**, click a preview to select it. The gallery stays open so you can compare themes. Go back to keep editing or choose **Apply** to save.
 - In **Typing**, turn on **Haptic sounds** to choose the effect and volume on the two segmented controls. The PC mixer lists clicks and previews as **Full Keyboard** application audio. They follow the selected playback device, including VR Link, independently of notification sounds.
-- In **Dictation**, choose **This PC** for local recognition or **Self-hosted** for a speech server. A monitor identifies local recognition and a server icon identifies self-hosted recognition. Review the model size before confirming a download. The model row shows its progress and lets you cancel it.
+- In **Dictation**, choose **This PC** for local recognition or **Self-hosted** for a speech server. A monitor identifies local recognition and a server icon identifies self-hosted recognition. Review the model size before confirming a download. The model row shows its progress and lets you cancel it. **Send** defaults to **Fast**, which sends direct text in batches and types each Ctrl+Shift+U sequence as soon as possible. If an app drops characters, choose 10, 20, 30 or 40 ms between characters. This affects dictation only. Neither route uses the clipboard.
 
 With **Grab to move** enabled, point at the panel before squeezing the grip. The movement line stays available on PC, including when the dashboard reserves a controller's grip.
 
@@ -76,7 +76,7 @@ The paired PC panel follows the SteamVR dashboard. Size and bend travel with the
 
 Both sides use local copies of layouts, languages and themes. Sync copies the selected IDs and favorites. Install any custom profiles on both devices before selecting them. Shortcut and macro buttons travel with their profiles. Run buttons, commands, scripts, application assignments, learned words, server addresses, startup and replacement options, absolute room coordinates, and PC input overrides stay local.
 
-A new speech model on either device requests the matching download through the other device's own downloader. This can use several hundred MB. Deletion never removes the other copy. With on-device dictation, the app in use runs its own CPU speech engines. The link carries neither speech audio nor typing.
+Dictation settings and speech model files stay local. During setup only, choosing **Frame → PC** while Frame uses **On device** selects **This PC** and downloads any missing speech models on the PC. This can use several hundred MB. Later changes and model deletions affect only the device you use. Local recognition runs on that device’s CPU. Speech audio and typing stay off the sync link.
 
 The PC looks for the Frame over the local network via UDP discovery and the hostnames `steam-frame` and `steam-frame.local`. The Frame worker listens on UDP and TCP port 48732 while enabled. It uses Python 3, OpenSSL and TLS 1.3. Pairing state is private to each settings folder under `.sync`. **Settings → Device sync** shows connection and pairing status. When sync is off the app can still manage saved pairings locally without network access.
 

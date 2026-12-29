@@ -268,6 +268,14 @@ class App {
         }
     }
     bool desktop_settings_open() const { return desktop_settings_; }
+    std::string_view desktop_save_error() const {
+        return save_status_is_startup_ ? std::string_view{} : std::string_view(save_status_);
+    }
+    void retry_desktop_save() {
+        if (pc_desktop() && !desktop_save_error().empty() && settings_writer_.idle()) {
+            save();
+        }
+    }
     const SettingsUi& settings_fields() const { return settings_ui_; }
     void desktop_settings_action(const ControlAction& action);
     void close_desktop_settings();
@@ -1990,6 +1998,9 @@ class App {
     // Type as I speak (docs/dictation.md): with the setting on, the mic key
     // captures on the normal keyboard and phrases go straight to the target
     // through the output queue, after keys already queued.
+    int dictation_gap() const {
+        return pc_desktop() ? settings_.pc_dictation_gap : settings_.dictation_send_gap;
+    }
     bool direct_dictation() const { return settings_.dictation_direct && !dictation_open_; }
     // The capture session was started that way; its phrases go to the target.
     bool direct_{};
