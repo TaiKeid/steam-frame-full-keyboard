@@ -1,0 +1,112 @@
+#pragma once
+
+#include "framekeyboard/desktop_terminal.hpp"
+#include "framekeyboard/ei_input.hpp"
+#include "input_status.hpp"
+#include "unicode_mode.hpp"
+#include <chrono>
+#include <liboeffis.h>
+#include <optional>
+#include <utility>
+
+namespace framekeyboard::pc {
+// One keyboard-only RemoteDesktop grant per explicit PC typing launch.
+// Key events and UTF-8 share one EIS connection and one seat, but KWin
+// advertises them on separate devices.
+class DesktopInput final : public KeySink {
+  public:
+    using Status = InputStatus;
+    struct Focus {
+        std::uint64_t serial{};
+        bool active{};
+        EditKeys edit{EditKeys::Standard};
+    };
+    using FocusReader = std::function<Focus()>;
+    explicit DesktopInput(std::filesystem::path directory = {});
+    // For isolated tests: adopt an already connected EIS fd, without opening
+    // a portal, attaching to KWin, or accessing any desktop input device.
+    DesktopInput(int fd, FocusReader reader);
+    ~DesktopInput() override;
+    // Open the keyboard-only portal only after OpenVR attached.
+    void request_access();
+    const ModeTarget& target() const { return target_; }
+    bool set_mode(const std::string& app, UnicodeMode mode) { return modes_.set(app, mode); }
+    Status status() const { return status_; }
+    bool pump() override;
+    bool take_input_reset() override { return std::exchange(reset_, false); }
+    bool can_resume() const override { return true; }
+    bool text_available() override { return ready(); }
+    bool commit_text(const std::string& text) override;
+    // Opt-in for applications whose input method recognizes Ctrl+Shift+U.
+    void set_unicode_entry(bool enabled) { unicode_entry_ = enabled; }
+    void set_private_text(bool value) override { private_text_ = value; }
+    void set_text_guard(std::function<bool()> guard) override { text_guard_ = std::move(guard); }
+    bool text_pending() const override { return entry_.has_value(); }
+    void cancel_text() override { entry_.reset(); }
+    void finish_delivery() override {
+        if (entry_) {
+            entry_->stopped = true;
+        }
+    }
+    bool character_in_flight() const override { return false; }
+    // Every poll submits a complete scalar or stops before any of its keys.
+    bool text_failed_unsent() const override { return text_pending(); }
+    bool per_character_delivery() const override { return text_pending(); }
+    std::size_t delivered_characters() const override { return delivered_; }
+    void send(int code, int value) override { deliver_key(code, value); }
+    Delivery deliver_key(int code, int value) override;
+    bool compositor_repeats() const override { return true; }
+    int shortcut_code(xkb_keysym_t symbol, int fallback) override;
+    bool matches_plain_key(int code, xkb_keysym_t symbol, bool shift = false) const override;
+    std::uint32_t focused_window() const override { return focus_.active ? 1 : 0; }
+    std::uint64_t focus_serial() const override { return focus_.serial; }
+    EditKeys edit_keys() const override { return focus_.edit; }
+    bool edit_keys_known() const override { return focus_.active; }
+
+  private:
+    bool ready() const { return status_ == Status::Ready; }
+    void connect(int fd);
+    void portal_events();
+    void device_event(ei_event* event);
+    void release_all();
+    void key(int code, bool pressed);
+    Delivery unicode_modifiers();
+    bool enter_unicode(char32_t scalar);
+    void send_utf8(const char* bytes, std::size_t length);
+    void end(Status reason);
+    std::unique_ptr<oeffis, decltype(&oeffis_unref)> portal_{nullptr, oeffis_unref};
+    std::unique_ptr<DesktopTerminal> terminal_;
+    UnicodeModes modes_;
+    TextSupport support_;
+    ModeTarget target_;
+    FocusReader read_focus_;
+    Focus focus_;
+    Status status_{Status::WaitingForVR};
+    std::chrono::steady_clock::time_point deadline_{};
+    ei* connection_{};
+    ei_seat* seat_{};
+    ei_device* keyboard_{};
+    ei_device* text_{};
+    bool keys_live_{}, text_live_{}, reset_{};
+    struct Entry {
+        std::string text;
+        std::uint64_t focus;
+        std::size_t offset{};
+        bool stopped{};
+        std::uint64_t modifier_sync{};
+        std::chrono::steady_clock::time_point sync_deadline{};
+        bool synced{};
+    };
+    std::optional<Entry> entry_;
+    std::size_t delivered_{};
+    std::function<bool()> text_guard_;
+    bool unicode_entry_{}, private_text_{};
+    std::uint32_t sequence_{};
+    std::set<int> held_;
+    EiXkbContext context_{nullptr, xkb_context_unref};
+    EiXkbMap keymap_{nullptr, xkb_keymap_unref};
+    std::unique_ptr<xkb_state, decltype(&xkb_state_unref)> state_{nullptr, xkb_state_unref};
+    std::unique_ptr<xkb_state, decltype(&xkb_state_unref)> shifted_{nullptr, xkb_state_unref};
+    xkb_layout_index_t group_{};
+};
+} // namespace framekeyboard::pc

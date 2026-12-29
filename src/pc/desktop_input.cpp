@@ -1,0 +1,467 @@
+#include "desktop_input.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <cstdlib>
+#include <fcntl.h>
+#include <glib.h>
+#include <linux/input-event-codes.h>
+#include <poll.h>
+#include <unistd.h>
+
+namespace framekeyboard::pc {
+namespace {
+using Clock = std::chrono::steady_clock;
+constexpr auto negotiation_limit = std::chrono::seconds(5);
+} // namespace
+DesktopInput::DesktopInput(std::filesystem::path directory) : modes_(std::move(directory)) {
+}
+void DesktopInput::request_access() {
+    if (status_ != Status::WaitingForVR) {
+        return;
+    }
+    status_ = Status::Permission;
+    portal_.reset(oeffis_new(nullptr));
+    if (!portal_) {
+        status_ = Status::Denied;
+        return;
+    }
+    // No screen, pointer, clipboard, persistence token or login integration.
+    oeffis_create_session(portal_.get(), OEFFIS_DEVICE_KEYBOARD);
+}
+
+DesktopInput::DesktopInput(int fd, FocusReader reader) : read_focus_(std::move(reader)) {
+    connect(fd);
+}
+
+DesktopInput::~DesktopInput() {
+    end(Status::Lost);
+}
+
+void DesktopInput::connect(int fd) {
+    if (fd < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || !(connection_ = ei_new_sender(nullptr))) {
+        if (fd >= 0) {
+            close(fd);
+        }
+        end(Status::Lost);
+        return;
+    }
+    ei_configure_name(connection_, "Full Keyboard");
+    ei_log_set_handler(connection_, [](ei*, ei_log_priority, const char*, ei_log_context*) {});
+    // libei consumes the fd even on error. Keep the portal session alive.
+    if (ei_setup_backend_fd(connection_, fd) != 0) {
+        end(Status::Lost);
+        return;
+    }
+    deadline_ = Clock::now() + negotiation_limit;
+    status_ = Status::Connecting;
+}
+
+void DesktopInput::portal_events() {
+    pollfd fd{oeffis_get_fd(portal_.get()), POLLIN, 0};
+    if (poll(&fd, 1, 0) > 0) {
+        oeffis_dispatch(portal_.get());
+    }
+    while (portal_) {
+        const auto event = oeffis_get_event(portal_.get());
+        if (event == OEFFIS_EVENT_NONE) {
+            return;
+        }
+        if (event != OEFFIS_EVENT_CONNECTED_TO_EIS || connection_) {
+            end(connection_ ? Status::Lost : Status::Denied);
+            return;
+        }
+        const char* bus = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+        terminal_ = std::make_unique<DesktopTerminal>();
+        if (!bus || !terminal_->attach(bus)) {
+            end(Status::NoFocus);
+            return;
+        }
+        // The temporary KWin listener reports activation changes without
+        // inspecting window titles, fields or typed text. Even a second
+        // window of the same application gets a new activation serial.
+        support_.connect();
+        read_focus_ = [this] {
+            terminal_->process();
+            return Focus{terminal_->activations(), terminal_->reported() && !terminal_->app().empty(),
+                         terminal_->edit_keys()};
+        };
+        connect(oeffis_get_eis_fd(portal_.get()));
+    }
+}
+
+void DesktopInput::key(int code, bool pressed) {
+    ei_device_keyboard_key(keyboard_, static_cast<std::uint32_t>(code), pressed);
+    ei_device_frame(keyboard_, ei_now(connection_));
+}
+
+void DesktopInput::release_all() {
+    if (keys_live_ && !held_.empty()) {
+        for (bool modifiers : {false, true}) {
+            for (int code : held_) {
+                if (is_modifier(code) == modifiers) {
+                    key(code, false);
+                }
+            }
+        }
+        ei_dispatch(connection_);
+    }
+    held_.clear();
+}
+void DesktopInput::end(Status reason) {
+    reset_ |= ready() || !held_.empty();
+    status_ = reason;
+    release_all();
+    if (keys_live_) {
+        ei_device_stop_emulating(keyboard_);
+    }
+    if (text_live_ && text_ != keyboard_) {
+        ei_device_stop_emulating(text_);
+    }
+    if (connection_) {
+        ei_dispatch(connection_);
+    }
+    keys_live_ = text_live_ = false;
+    if (keyboard_) {
+        keyboard_ = ei_device_unref(keyboard_);
+    }
+    if (text_) {
+        text_ = ei_device_unref(text_);
+    }
+    if (seat_) {
+        seat_ = ei_seat_unref(seat_);
+    }
+    if (connection_) {
+        connection_ = ei_unref(connection_);
+    }
+    state_.reset();
+    shifted_.reset();
+    keymap_.reset();
+    focus_ = {};
+    portal_.reset();
+    terminal_.reset();
+}
+void DesktopInput::device_event(ei_event* event) {
+    if (ei_event_get_type(event) == EI_EVENT_PONG) {
+        if (entry_ && entry_->modifier_sync == ei_ping_get_id(ei_event_pong_get_ping(event))) {
+            entry_->synced = true;
+        }
+        return;
+    }
+    auto* d = ei_event_get_device(event);
+    switch (ei_event_get_type(event)) {
+    case EI_EVENT_SEAT_ADDED: {
+        auto* seat = ei_event_get_seat(event);
+        if (!seat_ && ei_seat_has_capability(seat, EI_DEVICE_CAP_KEYBOARD) &&
+            ei_seat_has_capability(seat, EI_DEVICE_CAP_TEXT)) {
+            seat_ = ei_seat_ref(seat);
+            ei_seat_bind_capabilities(seat_, EI_DEVICE_CAP_KEYBOARD, EI_DEVICE_CAP_TEXT, nullptr);
+        }
+        break;
+    }
+    case EI_EVENT_DEVICE_ADDED:
+        if (!seat_ || ei_device_get_seat(d) != seat_) {
+            break;
+        }
+        if (!keyboard_ && ei_device_has_capability(d, EI_DEVICE_CAP_KEYBOARD)) {
+            keyboard_ = ei_device_ref(d);
+            group_ = 0;
+            read_ei_keymap(d, context_, keymap_);
+            state_.reset(keymap_ ? xkb_state_new(keymap_.get()) : nullptr);
+            shifted_.reset(keymap_ ? xkb_state_new(keymap_.get()) : nullptr);
+            if (shifted_) {
+                xkb_state_update_key(shifted_.get(), KEY_LEFTSHIFT + 8, XKB_KEY_DOWN);
+            }
+        }
+        if (!text_ && ei_device_has_capability(d, EI_DEVICE_CAP_TEXT)) {
+            text_ = ei_device_ref(d);
+        }
+        break;
+    case EI_EVENT_KEYBOARD_MODIFIERS:
+        if (d == keyboard_ && state_) {
+            group_ = ei_event_keyboard_get_xkb_group(event);
+            xkb_state_update_mask(state_.get(), ei_event_keyboard_get_xkb_mods_depressed(event),
+                                  ei_event_keyboard_get_xkb_mods_latched(event),
+                                  ei_event_keyboard_get_xkb_mods_locked(event), 0, 0, group_);
+            const auto shift = xkb_keymap_mod_get_index(keymap_.get(), XKB_MOD_NAME_SHIFT);
+            if (shifted_ && shift < 32) {
+                xkb_state_update_mask(shifted_.get(),
+                                      ei_event_keyboard_get_xkb_mods_depressed(event) |
+                                          (xkb_mod_mask_t{1} << shift),
+                                      ei_event_keyboard_get_xkb_mods_latched(event),
+                                      ei_event_keyboard_get_xkb_mods_locked(event), 0, 0, group_);
+            }
+        }
+        break;
+    case EI_EVENT_DEVICE_RESUMED:
+        if (d == keyboard_ || d == text_) {
+            ei_device_start_emulating(d, ++sequence_);
+            if (d == keyboard_) {
+                keys_live_ = true;
+            }
+            if (d == text_) {
+                text_live_ = true;
+            }
+        }
+        break;
+    case EI_EVENT_DEVICE_PAUSED:
+    case EI_EVENT_DEVICE_REMOVED:
+        if (d == keyboard_ || d == text_) {
+            reset_ = true;
+            // Pause/removal releases keys at the compositor. Loss of just
+            // the text device must still release the separate keyboard.
+            if (d == keyboard_) {
+                keys_live_ = false;
+            }
+            if (d == text_) {
+                text_live_ = false;
+            }
+            release_all();
+            if (ei_event_get_type(event) == EI_EVENT_DEVICE_REMOVED) {
+                if (d == keyboard_) {
+                    keyboard_ = ei_device_unref(keyboard_);
+                    state_.reset();
+                    shifted_.reset();
+                    keymap_.reset();
+                }
+                if (d == text_) {
+                    text_ = ei_device_unref(text_);
+                }
+            }
+            status_ = Status::Connecting;
+            deadline_ = Clock::now() + negotiation_limit;
+        }
+        break;
+    case EI_EVENT_DISCONNECT:
+        keys_live_ = text_live_ = false;
+        status_ = Status::Lost;
+        reset_ = true;
+        break;
+    default:
+        break;
+    }
+}
+
+bool DesktopInput::pump() {
+    if (portal_) {
+        portal_events();
+    }
+    if (!connection_) {
+        return false;
+    }
+    ei_dispatch(connection_);
+    while (auto* event = ei_get_event(connection_)) {
+        device_event(event);
+        ei_event_unref(event);
+        if (status_ == Status::Lost) {
+            end(status_);
+            return false;
+        }
+    }
+    const auto next = read_focus_();
+    if (portal_ && (!terminal_->attached() || (!terminal_->reported() && Clock::now() >= deadline_))) {
+        end(Status::NoFocus);
+        return false;
+    }
+    if (focus_.serial && (next.serial != focus_.serial || next.active != focus_.active)) {
+        release_all();
+        reset_ = true;
+    }
+    focus_ = next;
+    if (terminal_) {
+        const auto supports = support_.poll(focus_.serial);
+        if (focus_.active) {
+            target_ = modes_.target(terminal_->app(), supports);
+        }
+        // An in-progress request owns its route until completed or cancelled.
+        if (!entry_) {
+            unicode_entry_ = target_.compatibility;
+        }
+    }
+    if (keys_live_ && text_live_ && (!portal_ || terminal_->reported())) {
+        status_ = Status::Ready;
+    } else if (Clock::now() >= deadline_) {
+        end(Status::Unsupported);
+    }
+    return ready();
+}
+
+Delivery DesktopInput::deliver_key(int code, int value) {
+    if (code <= 0 || code > KEY_MAX) {
+        return Delivery::Failure;
+    }
+    // Never gate releases on the new focus or on a pending reset.
+    if (value == 0) {
+        if (held_.erase(code) && keys_live_) {
+            key(code, false);
+            ei_dispatch(connection_);
+        }
+        return Delivery::Success;
+    }
+    if (!pump() || reset_ || !focus_.active || entry_) {
+        return Delivery::Failure;
+    }
+    // EIS supplies physical transitions. KWin and the receiving application
+    // own repeat. A synthetic repeat must never become a second key-down.
+    if (value == 2) {
+        return held_.contains(code) ? Delivery::Success : Delivery::Failure;
+    }
+    if (value != 1) {
+        return Delivery::Failure;
+    }
+    if (held_.insert(code).second) {
+        key(code, true);
+        ei_dispatch(connection_);
+    }
+    return Delivery::Success;
+}
+
+Delivery DesktopInput::unicode_modifiers() {
+    if (!state_ || !keymap_) {
+        return Delivery::Failure;
+    }
+    // A poll can land between KWin's modifier reports for the previous
+    // Ctrl+Shift+U and its releases. Synchronize only on that conflict.
+    // A matching pong orders earlier key events and their modifier reports.
+    const bool modified = xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_DEPRESSED) ||
+                          xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LATCHED);
+    if (entry_->modifier_sync) {
+        if (!entry_->synced) {
+            return Clock::now() < entry_->sync_deadline ? Delivery::Waiting : Delivery::Failure;
+        }
+        entry_->modifier_sync = 0;
+        entry_->synced = false;
+        // Never ignore a modifier still down after the round trip.
+        return modified ? Delivery::Failure : Delivery::Success;
+    }
+    if (!modified) {
+        return Delivery::Success;
+    }
+    auto* ping = ei_new_ping(connection_);
+    entry_->modifier_sync = ei_ping_get_id(ping);
+    entry_->sync_deadline = Clock::now() + std::chrono::milliseconds(250);
+    ei_ping(ping);
+    ei_ping_unref(ping);
+    ei_dispatch(connection_);
+    return Delivery::Waiting;
+}
+
+bool DesktopInput::enter_unicode(char32_t scalar) {
+    // Resolve the whole sequence before pressing anything. A Latin key in
+    // some *other* group is not evidence that the focused app will see it.
+    const auto code_for = [&](xkb_keysym_t sym) {
+        const int code = shortcut_code(sym, 0);
+        if (code <= 0 || code > KEY_MAX) {
+            return 0;
+        }
+        const auto actual =
+            xkb_state_key_get_one_sym(state_.get(), static_cast<xkb_keycode_t>(code + 8));
+        return xkb_keysym_to_lower(actual) == sym ? code : 0;
+    };
+    const int u = code_for(XKB_KEY_u), space = code_for(XKB_KEY_space);
+    char hex[6];
+    const auto result = std::to_chars(hex, hex + sizeof(hex), static_cast<unsigned>(scalar), 16);
+    if (!u || !space || result.ec != std::errc{}) {
+        return false;
+    }
+    int digits[6];
+    int count = 0;
+    for (auto* c = hex; c != result.ptr; ++c) {
+        const int code = code_for(static_cast<xkb_keysym_t>(*c));
+        if (!code) {
+            return false;
+        }
+        digits[count++] = code;
+    }
+    // One balanced sequence per scalar. No modifier or half-written code
+    // is left for another frame, a focus change or a later cancellation.
+    const auto tap = [&](int code) {
+        key(code, true);
+        key(code, false);
+    };
+    key(KEY_LEFTCTRL, true);
+    key(KEY_LEFTSHIFT, true);
+    tap(u);
+    key(KEY_LEFTSHIFT, false);
+    key(KEY_LEFTCTRL, false);
+    for (int i = 0; i < count; ++i) {
+        tap(digits[i]);
+    }
+    tap(space);
+    ei_dispatch(connection_);
+    return true;
+}
+
+void DesktopInput::send_utf8(const char* bytes, std::size_t length) {
+    ei_device_text_utf8_with_length(text_, bytes, length);
+    ei_device_frame(text_, ei_now(connection_));
+    ei_dispatch(connection_);
+}
+
+bool DesktopInput::commit_text(const std::string& text) {
+    if (entry_ && entry_->stopped) {
+        entry_.reset();
+        return true; // Collect a retired request without sending its suffix.
+    }
+    if (!entry_) {
+        delivered_ = 0;
+    }
+    if (text.empty() || text.size() > 254 ||
+        !g_utf8_validate(text.data(), static_cast<gssize>(text.size()), nullptr) || !pump() || reset_ ||
+        !focus_.active || !held_.empty() || (text_guard_ && !text_guard_())) {
+        entry_.reset();
+        return false;
+    }
+    // Normal commits stay whole. The compatibility route is explicit:
+    // libei cannot tell us whether an application accepted the first try.
+    const auto ascii = [](unsigned char c) { return c < 128; };
+    if (!entry_) {
+        if (!unicode_entry_ || private_text_ || std::all_of(text.begin(), text.end(), ascii)) {
+            send_utf8(text.data(), text.size());
+            return true;
+        }
+        entry_ = Entry{text, focus_.serial};
+    }
+    if (entry_->text != text || entry_->focus != focus_.serial || private_text_ || !unicode_entry_) {
+        entry_.reset();
+        return false;
+    }
+    // Only progress on the output queue's poll. Recheck focus before the
+    // next scalar and keep an exact prefix for cancellation and retry.
+    auto& offset = entry_->offset;
+    const char* first = text.data() + offset;
+    if (ascii(*first)) {
+        const auto start = offset;
+        while (offset < text.size() && ascii(text[offset])) {
+            ++offset;
+        }
+        send_utf8(first, offset - start);
+        delivered_ += offset - start;
+    } else {
+        const auto modifiers = unicode_modifiers();
+        if (modifiers == Delivery::Waiting) {
+            return false;
+        }
+        if (modifiers == Delivery::Failure || !enter_unicode(g_utf8_get_char(first))) {
+            entry_.reset();
+            return false;
+        }
+        offset = static_cast<std::size_t>(g_utf8_next_char(first) - text.data());
+        ++delivered_;
+    }
+    if (offset < text.size()) {
+        return false;
+    }
+    entry_.reset();
+    return true;
+}
+int DesktopInput::shortcut_code(xkb_keysym_t symbol, int fallback) {
+    return ei_shortcut_code(keymap_.get(), group_, symbol, fallback);
+}
+bool DesktopInput::matches_plain_key(int code, xkb_keysym_t symbol, bool shift) const {
+    // Linux evdev -> XKB; shortcuts use the same target keymap in reverse.
+    auto* state = shift ? shifted_.get() : state_.get();
+    return code > 0 && code <= KEY_MAX && state &&
+           xkb_state_key_get_one_sym(state, static_cast<xkb_keycode_t>(code + 8)) == symbol;
+}
+} // namespace framekeyboard::pc

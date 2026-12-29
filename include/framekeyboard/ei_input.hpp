@@ -7,6 +7,11 @@
 #include <libei.h>
 
 namespace framekeyboard {
+// The Frame socket and the PC portal both receive a keymap from the EIS keyboard.
+using EiXkbContext = std::unique_ptr<xkb_context, decltype(&xkb_context_unref)>;
+using EiXkbMap = std::unique_ptr<xkb_keymap, decltype(&xkb_keymap_unref)>;
+void read_ei_keymap(ei_device* keyboard, EiXkbContext& context, EiXkbMap& map);
+int ei_shortcut_code(xkb_keymap* keymap, xkb_layout_index_t group, xkb_keysym_t symbol, int fallback);
 // Infer only the documented gamescope-N-ei naming convention. Unknown names
 // require an explicit text socket; an empty result disables text delivery.
 fs::path gamescope_text_socket(const fs::path& input_socket, const fs::path& explicit_text = {});

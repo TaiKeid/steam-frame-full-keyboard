@@ -781,10 +781,13 @@ bool EiSink::pump() {
     return resumed_ && !disconnected_;
 }
 void EiSink::read_keymap() {
-    keymap_.reset();
     group_ = 0;
     num_lock_.reset();
-    auto* map = ei_device_keyboard_get_keymap(keyboard_);
+    read_ei_keymap(keyboard_, xkb_, keymap_);
+}
+void read_ei_keymap(ei_device* keyboard, EiXkbContext& xkb, EiXkbMap& keymap) {
+    keymap.reset();
+    auto* map = ei_device_keyboard_get_keymap(keyboard);
     if (!map || ei_keymap_get_type(map) != EI_KEYMAP_TYPE_XKB) {
         return;
     }
@@ -796,33 +799,37 @@ void EiSink::read_keymap() {
     if (pread(ei_keymap_get_fd(map), text.data(), size, 0) != static_cast<ssize_t>(size)) {
         return;
     }
-    if (!xkb_) {
-        xkb_.reset(xkb_context_new(XKB_CONTEXT_NO_FLAGS));
+    if (!xkb) {
+        xkb.reset(xkb_context_new(XKB_CONTEXT_NO_FLAGS));
     }
-    if (!xkb_) {
+    if (!xkb) {
         return;
     }
-    keymap_.reset(xkb_keymap_new_from_string(xkb_.get(), text.c_str(), XKB_KEYMAP_FORMAT_TEXT_V1,
-                                             XKB_KEYMAP_COMPILE_NO_FLAGS));
+    keymap.reset(xkb_keymap_new_from_string(xkb.get(), text.c_str(), XKB_KEYMAP_FORMAT_TEXT_V1,
+                                            XKB_KEYMAP_COMPILE_NO_FLAGS));
 }
 int EiSink::shortcut_code(xkb_keysym_t symbol, int fallback) {
     pump();
-    if (!keymap_) {
+    return ei_shortcut_code(keymap_.get(), group_, symbol, fallback);
+}
+int ei_shortcut_code(xkb_keymap* keymap, xkb_layout_index_t active_group, xkb_keysym_t symbol,
+                     int fallback) {
+    if (!keymap) {
         return fallback;
     }
     // Prefer the current target group. If it is non-Latin, applications usually
     // use a Latin group's physical counterpart for Ctrl shortcuts. Never switch
     // the compositor's group or alter its keyboard configuration here.
-    const auto groups = xkb_keymap_num_layouts(keymap_.get());
+    const auto groups = xkb_keymap_num_layouts(keymap);
     for (xkb_layout_index_t pass = 0; pass <= groups; ++pass) {
-        const auto group = pass == 0 ? group_ : pass - 1;
-        if (group >= groups || (pass && group == group_)) {
+        const auto group = pass == 0 ? active_group : pass - 1;
+        if (group >= groups || (pass && group == active_group)) {
             continue;
         }
-        for (auto code = xkb_keymap_min_keycode(keymap_.get());
-             code <= xkb_keymap_max_keycode(keymap_.get()); ++code) {
+        for (auto code = xkb_keymap_min_keycode(keymap); code <= xkb_keymap_max_keycode(keymap);
+             ++code) {
             const xkb_keysym_t* symbols = nullptr;
-            const int count = xkb_keymap_key_get_syms_by_level(keymap_.get(), code, group, 0, &symbols);
+            const int count = xkb_keymap_key_get_syms_by_level(keymap, code, group, 0, &symbols);
             for (int i = 0; i < count; ++i) {
                 if (xkb_keysym_to_lower(symbols[i]) == symbol && code >= 8) {
                     return static_cast<int>(code - 8);
