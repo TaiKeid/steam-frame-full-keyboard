@@ -42,6 +42,11 @@ void dashboard_routes() {
           "missing overlays cannot imply a switch");
     check(pc::pc_page(Desktop) && pc::pc_page(Steam) && !pc::pc_page(Gamescope),
           "only local windows return the panel to Frame");
+    check(!pc::dismiss_transfer(Steam, true, false) && !pc::dismiss_transfer(Desktop, true, false),
+          "Focus mode keeps a transferred panel across PC tabs");
+    check(pc::dismiss_transfer(Steam, false, false) && pc::dismiss_transfer(Steam, true, true) &&
+              pc::dismiss_transfer(Desktop, true, true),
+          "native keyboards always displace a transfer");
 }
 
 Session closing() {

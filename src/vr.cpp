@@ -2737,9 +2737,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
     // a crash or a kill, which skip the exit, lose nothing that ended (R301).
     auto placement_to_save = [&] {
         SavedPlacement now{displayed.transform(), displayed.width(), placement_universe};
-        now.dashboard = previous_dashboard;
-        now.dashboard_bar = dashboard_anchor.bar();
-        now.dashboard_full_rotation = true;
+        now.set_dashboard(previous_dashboard, dashboard_anchor);
         now.curvature = placement.curvature();
         return now;
     };
@@ -3905,7 +3903,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                 }
             }
             if (app.pc_desktop() && lifecycle.transferred() &&
-                (page == pc::DashboardPage::Steam || stock_visible())) {
+                pc::dismiss_transfer(page, app.keep_open(), native_page_keyboard || stock_visible())) {
                 lifecycle.cancel_transfer();
             }
         }
@@ -5699,6 +5697,8 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                 frame_started + period - std::chrono::steady_clock::now());
             pollfd descriptor{shell->fd(), POLLIN, 0};
             ::poll(&descriptor, 1, static_cast<int>(std::max<std::int64_t>(0, remaining.count())));
+        } else if (app.desktop_settings_open() && app.options().desktop_wait) {
+            replacement.wait_until(frame_started + period, app.options().desktop_wait);
         } else {
             replacement.wait_until(frame_started + period);
         }

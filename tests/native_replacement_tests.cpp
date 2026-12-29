@@ -84,6 +84,16 @@ void hidden_session_wakeup() {
         put(pair[1], idle);
         replacement.poll(monotonic_seconds());
         {
+            int waits = 0;
+            const auto start = Clock::now();
+            replacement.wait_until(start + 250ms, [&](int timeout) {
+                require(timeout > 0 && timeout <= 30, "editor delayed a guard check");
+                return ++waits == 2;
+            });
+            require(waits == 2 && Clock::now() - start < 150ms,
+                    "editor event did not wake a hidden overlay");
+        }
+        {
             std::jthread helper([&] {
                 std::this_thread::sleep_for(20ms);
                 put(pair[1], idle);

@@ -12,6 +12,7 @@ class SettingsWindow {
     bool focused() const;
     void event(const SDL_Event& event);
     bool tick();
+    bool animating() const { return language_drag_.has_value() || release_.has_value(); }
     SDL_Window* handle() const { return window_.get(); }
 
   private:

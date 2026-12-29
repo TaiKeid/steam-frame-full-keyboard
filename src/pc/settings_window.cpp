@@ -87,7 +87,9 @@ bool SettingsWindow::tick() {
         }
         redraw_ = true;
     }
-    text_input(focused() && (page_ == Page::Address || search_focus_ ||
+    // Enable the input method before a search-field click. The event handler
+    // still accepts text only while the field actually owns focus.
+    text_input(focused() && (page_ == Page::Address || page_ == Page::Languages ||
                              (!pairing_.empty() && pairing_ != "sync-reopen")));
     // Content updates (including sync, previews and download progress) are
     // not navigation. Keep a valid menu, scroll position and active page.

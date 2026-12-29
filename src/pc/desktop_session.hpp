@@ -22,6 +22,11 @@ constexpr DashboardPage dashboard_page(bool desktop_known, bool desktop_selected
 constexpr bool pc_page(DashboardPage page) {
     return page == DashboardPage::Desktop || page == DashboardPage::Steam;
 }
+constexpr bool dismiss_transfer(DashboardPage page, bool focus_mode, bool stock_visible) {
+    // Focus mode can keep a purely visual panel over the library. Steam
+    // Search and other native keyboards always take priority.
+    return stock_visible || (page == DashboardPage::Steam && !focus_mode);
+}
 
 // No OS input or OpenVR calls here. The independent guard owns the runtime and
 // keeps the exact Desktop handle until dismissal, hand-back or a target change.

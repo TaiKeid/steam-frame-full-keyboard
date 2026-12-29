@@ -34,7 +34,8 @@ class NativeReplacement : public KeySink {
     };
     void poll(double now);
     // Between hidden frames, wake the idle sleep when session metadata changes.
-    void wait_until(std::chrono::steady_clock::time_point deadline);
+    void wait_until(std::chrono::steady_clock::time_point deadline,
+                    const std::function<bool(int)>& desktop_wait = {});
     // `shown`: the panel is on screen. A click on a streamed game moves typing to the game only then.
     void update(bool enabled, bool ready, std::uint64_t acknowledgement, bool fallback, double now,
                 bool watch_main_loop = false, bool standby = false, bool shown = false);

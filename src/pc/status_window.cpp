@@ -67,6 +67,10 @@ void StatusWindow::target(const ModeTarget& target) {
         modes_.target = target;
     }
 }
+bool StatusWindow::wait_for_editor(int timeout) const {
+    const bool animate = editor_ && editor_->animating();
+    return SDL_WaitEventTimeout(nullptr, animate ? std::min(timeout, 16) : timeout) || animate;
+}
 bool StatusWindow::focused() const {
     return (editor_ && editor_->focused()) ||
            (SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_INPUT_FOCUS) != 0;
@@ -87,6 +91,11 @@ bool StatusWindow::poll(bool ready, bool visible, bool raise, InputStatus input)
         }
         if (editor_) {
             editor_->event(event);
+            // Establish a newly opened text field before draining the next
+            // event in the same batch.
+            if (event.type == SDL_MOUSEBUTTONUP && !editor_->tick()) {
+                editor_.reset();
+            }
         }
         if (app_ && (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
             event.button.button == SDL_BUTTON_LEFT &&

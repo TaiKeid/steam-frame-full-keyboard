@@ -71,6 +71,8 @@ struct Options {
     // Poll once per VR frame. The desktop window requests an orderly quit by
     // returning false. A second PC launch raises this window without summoning VR.
     std::function<bool(bool ready, bool visible, bool raise)> desktop_window;
+    // Wait up to the given milliseconds for a desktop editor event or animation.
+    std::function<bool(int)> desktop_wait;
     // Desktop entry point excludes its status window and absent focus.
     std::function<bool()> desktop_accepts_input;
     std::string output, target_language;

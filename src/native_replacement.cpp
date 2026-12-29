@@ -138,10 +138,11 @@ const char* session_code(const char* code) {
     return nullptr;
 }
 } // namespace
-void NativeReplacement::wait_until(std::chrono::steady_clock::time_point deadline) {
+void NativeReplacement::wait_until(std::chrono::steady_clock::time_point deadline,
+                                   const std::function<bool(int)>& desktop_wait) {
     const auto previous = state_;
     while (std::chrono::steady_clock::now() < deadline) {
-        if (fd_ < 0) {
+        if (fd_ < 0 && !desktop_wait) {
             std::this_thread::sleep_until(deadline);
             return;
         }
@@ -151,7 +152,17 @@ void NativeReplacement::wait_until(std::chrono::steady_clock::time_point deadlin
             return;
         }
         pollfd endpoint{fd_, POLLIN, 0};
-        if (::poll(&endpoint, 1, static_cast<int>(remaining.count())) <= 0) {
+        const int timeout = static_cast<int>(remaining.count());
+        const int pending = ::poll(&endpoint, 1, desktop_wait ? 0 : timeout);
+        if (desktop_wait && !pending) {
+            // SDL pumps events on the owning thread. Bound only the gap
+            // between guard checks, not the hidden overlay's frame rate.
+            if (desktop_wait(std::min(30, timeout))) {
+                return;
+            }
+            continue;
+        }
+        if (pending <= 0) {
             return;
         }
         const auto now =

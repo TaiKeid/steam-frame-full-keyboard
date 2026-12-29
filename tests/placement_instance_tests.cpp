@@ -678,6 +678,16 @@ void persistence_tests() {
             "dashboard bar reference survives close and reopen");
     require(fk::load_placement(path)->dashboard_full_rotation, "full-rotation marker persists");
     require(fk::load_placement(path)->curvature == 0, "an unbent keyboard saves flat");
+    fk::DashboardAnchor calibration;
+    calibration.restore(anchored.dashboard, anchored.dashboard_bar);
+    auto scene = anchored;
+    scene.width = 1.34;
+    scene.set_dashboard(calibration.update({}, {}), calibration);
+    fk::save_placement(path, scene);
+    const auto arrival = fk::load_placement(path);
+    require(calibration.bar() && arrival && !arrival->dashboard && !arrival->dashboard_bar,
+            "a scene handoff must not save a stale dashboard bar");
+    near(arrival->width, scene.width, "scene handoff survives exit before the dashboard opens");
     auto curved = anchored;
     curved.curvature = .1;
     fk::save_placement(path, curved);

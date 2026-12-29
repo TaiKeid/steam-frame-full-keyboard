@@ -24,6 +24,7 @@ class StatusWindow {
         modes_ = std::move(modes);
     }
     bool focused() const;
+    bool wait_for_editor(int timeout) const;
     void target(const ModeTarget& target);
 
   private:

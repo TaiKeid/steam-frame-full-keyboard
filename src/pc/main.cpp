@@ -175,6 +175,7 @@ int run(const fs::path& root, bool check) {
         return window.poll(ready, visible, raise, sink.status());
     };
     options.desktop_accepts_input = [&] { return !window.focused() && sink.focused_window() != 0; };
+    options.desktop_wait = [&](int timeout) { return window.wait_for_editor(timeout); };
     GuardProcess guard;
     // PC requests are always local. The guard controls panel ownership;
     // the actual sink returns delivery failures directly to the output queue.

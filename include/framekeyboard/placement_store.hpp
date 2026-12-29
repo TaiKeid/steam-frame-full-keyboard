@@ -20,6 +20,13 @@ struct SavedPlacement {
     bool dashboard_full_rotation{};
     // The curved keyboard's bend, kept while Curved keyboard is off; 0 flat.
     double curvature{};
+    void set_dashboard(const std::optional<Transform>& reference, const DashboardAnchor& calibration) {
+        // A scene-only transfer has no dashboard. The in-memory calibration
+        // can still retain an old bar for the next time the dashboard opens.
+        dashboard = reference;
+        dashboard_bar = reference ? calibration.bar() : std::nullopt;
+        dashboard_full_rotation = true;
+    }
 };
 // A link never imports room coordinates, tracking universe IDs or a raw HMD pose.
 // The rigid offset is relative to the dashboard or a local recenter fallback.
