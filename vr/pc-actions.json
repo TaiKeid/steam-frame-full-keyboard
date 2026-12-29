@@ -1,0 +1,33 @@
+{
+  "action_sets": [
+    {
+      "name": "/actions/feedback",
+      "usage": "leftright"
+    }
+  ],
+  "actions": [
+    {
+      "name": "/actions/feedback/out/key",
+      "type": "vibration"
+    },
+    {
+      "name": "/actions/feedback/in/grab",
+      "type": "boolean",
+      "requirement": "optional"
+    }
+  ],
+  "default_bindings": [
+    {
+      "controller_type": "frame_controller",
+      "binding_url": "pc-frame-controller.json"
+    }
+  ],
+  "localization": [
+    {
+      "language_tag": "en_US",
+      "/actions/feedback": "Keyboard",
+      "/actions/feedback/in/grab": "Grab to move",
+      "/actions/feedback/out/key": "Keyboard haptics"
+    }
+  ]
+}

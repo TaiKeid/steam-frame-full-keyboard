@@ -137,9 +137,10 @@ void GripLatch::reset() {
     held_ = false;
     armed_ = false;
 }
-void TriggerReleaseGuard::begin(double now) {
+void TriggerReleaseGuard::begin(double now, bool require_observed_hold) {
     *this = {};
     started_ = now;
+    require_observed_hold_ = require_observed_hold;
 }
 bool TriggerReleaseGuard::update(std::optional<double> angle_degrees, double now) {
     if (!angle_degrees || !std::isfinite(*angle_degrees) || !std::isfinite(now) || now < started_) {
@@ -158,6 +159,18 @@ bool TriggerReleaseGuard::update(std::optional<double> angle_degrees, double now
     if (*angle_degrees >= .5) {
         released_since_.reset();
         return false;
+    }
+    // A streamed PC controller can have a usable laser but a neutral model.
+    // Only trust that model after a real pull and sustained release. Native
+    // mouse-up still ends the drag immediately, independent of this fallback.
+    if (require_observed_hold_) {
+        if (!seen_held_) {
+            return false;
+        }
+        if (!released_since_) {
+            released_since_ = now;
+        }
+        return now - *released_since_ >= .08;
     }
     // Preserve immediate normal-release recovery after seeing a hold,
     // including a genuine click shorter than the initial grace period.

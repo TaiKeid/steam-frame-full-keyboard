@@ -634,6 +634,7 @@ void NativeReplacement::update(bool enabled, bool ready, std::uint64_t acknowled
         ",\"watch\":" + (watch_main_loop ? "true" : "false") +
         ",\"standby\":" + (standby ? "true" : "false") + ",\"shown\":" + (shown ? "true" : "false") +
         ",\"stream\":" + (streaming_support_ ? "true" : "false") +
+        (desktop_keep_ ? ",\"desktopKeep\":true" : "") + (desktop_stay_ ? ",\"desktopStay\":true" : "") +
         ",\"fallbackRequest\":" + std::to_string(state_.request) +
         ",\"fallback\":" + (use_fallback ? "true}" : "false}");
     // Dropped heartbeats never extend a lease. A dropped explicit fallback closes

@@ -46,6 +46,13 @@ class NativeReplacement : public KeySink {
     // Whether Streaming support is on: the helper keeps the streaming client's
     // socket only while it is (R176). Sent with every frame.
     void set_streaming_support(bool on) { streaming_support_ = on; }
+    void set_desktop_visibility(bool keep, bool stay) {
+        desktop_keep_ = keep;
+        desktop_stay_ = stay;
+    }
+    // An intentional PC exit ends the test session. Unexpected loss of the
+    // transport still requires the guard to restore the native keyboard.
+    void shutdown_desktop() { stop(false); }
     bool single_line_target() const override { return remote_ && state_.active && !state_.multiline; }
     bool steam_field_target() const override { return remote_ && state_.active; }
     // The routed request is a stream session, whose keys go out as presses
@@ -192,6 +199,7 @@ class NativeReplacement : public KeySink {
     State state_;
     Failure failure_{Failure::None};
     bool remote_{}, reset_{}, force_fallback_{}, unsupported_control_{}, streaming_support_{};
+    bool desktop_keep_{}, desktop_stay_{};
     ButtonPress button_;
     double last_reply_{}, install_until_{}, next_start_{}, now_{}, pending_since_{}, adopt_until_{};
     // How long the pending text may wait for its result: a second, or for a text into a stream,

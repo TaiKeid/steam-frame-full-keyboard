@@ -80,12 +80,12 @@ class GripLatch {
 // samples without a preceding held sample. Missing samples break that streak.
 class TriggerReleaseGuard {
   public:
-    void begin(double now);
+    void begin(double now, bool require_observed_hold = false);
     bool update(std::optional<double> angle_degrees, double now);
 
   private:
     double started_{};
-    bool seen_held_{};
+    bool seen_held_{}, require_observed_hold_{};
     std::optional<double> released_since_, sampled_at_;
 };
 } // namespace framekeyboard

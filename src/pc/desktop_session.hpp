@@ -1,0 +1,45 @@
+#pragma once
+#include <cstdint>
+
+namespace framekeyboard::pc {
+// No OS input or OpenVR calls here. The independent guard owns the runtime and
+// keeps the exact Desktop handle until dismissal, hand-back or a target change.
+class DesktopSession {
+  public:
+    using Handle = std::uint64_t;
+    enum class Action { None, HideStock, RestoreStock };
+    struct Snapshot {
+        Handle desktop{};
+        bool selected{}, gamepad{}, legacy{}, panel{};
+        bool dashboard{true};
+        bool stock_visible() const { return gamepad || legacy; }
+    };
+    struct Report {
+        std::uint64_t request{};
+        bool open{}, active{};
+        bool operator==(const Report&) const = default;
+    };
+
+    void keyboard(bool opened, Handle owner, Handle desktop, double age, double now);
+    void frame(double sent, bool ready, std::uint64_t ack, std::uint64_t fallback, bool keep = false,
+               bool stay = false);
+    void dashboard_closed();
+    void dismiss(std::uint64_t request);
+    void cancel();
+    void stop();
+    Action step(const Snapshot& state, double now);
+    Report report() const;
+    bool busy() const { return phase_ != Phase::Idle; }
+    bool returning() const { return phase_ == Phase::Reopened || phase_ == Phase::Restoring; }
+    bool fresh(double now) const { return ready_ && now >= sent_ && now - sent_ < .65; }
+
+  private:
+    enum class Phase { Idle, Pending, Closing, Presenting, Active, Returning, Restoring, Reopened };
+    Phase phase_{Phase::Idle};
+    Handle handle_{};
+    std::uint64_t id_{}, ack_{};
+    double sent_{}, deadline_{};
+    bool ready_{}, stopping_{}, closed_{}, give_back_{}, toggle_{};
+    bool keep_{}, stay_{}, parked_{};
+};
+} // namespace framekeyboard::pc

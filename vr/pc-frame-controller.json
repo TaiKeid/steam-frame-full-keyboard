@@ -1,0 +1,39 @@
+{
+  "controller_type": "frame_controller",
+  "description": "Per-hand grip and key haptics",
+  "name": "Full Keyboard PC",
+  "bindings": {
+    "/actions/feedback": {
+      "haptics": [
+        {
+          "output": "/actions/feedback/out/key",
+          "path": "/user/hand/left/output/haptic"
+        },
+        {
+          "output": "/actions/feedback/out/key",
+          "path": "/user/hand/right/output/haptic"
+        }
+      ],
+      "sources": [
+        {
+          "mode": "trigger",
+          "path": "/user/hand/left/input/grip",
+          "inputs": {
+            "click": {
+              "output": "/actions/feedback/in/grab"
+            }
+          }
+        },
+        {
+          "mode": "trigger",
+          "path": "/user/hand/right/input/grip",
+          "inputs": {
+            "click": {
+              "output": "/actions/feedback/in/grab"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
