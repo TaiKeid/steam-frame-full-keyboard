@@ -4302,6 +4302,9 @@ void App::reload() {
     // shortcuts.json may have been edited too; once the language is chosen,
     // so a fault is reported in it.
     load_shortcuts(true);
+    if (device_sync_) {
+        device_sync_->command("profiles-reloaded");
+    }
     configure_bar();
     swipe_prepared_.clear(); // Reread an edited word list.
     prepare_swipe();

@@ -196,6 +196,25 @@ class TestPolicy(unittest.TestCase):
                 self.assertGreater(r.version(), revision)
                 self.assertFalse(r.recovering())
 
+    def test_setup_retry_keeps_edits_across_new_first_copy_timestamps(self):
+        for source, receiver in (("pc", "frame"), ("frame", "pc")):
+            root = self.replica.config.parent / receiver
+            r = sync.Replica(root, root / "models", receiver)
+            original = r.version()
+            config, bars = r.local()
+            incoming = [{**config, "vibration": False}, bars]
+            r.begin_import([original[0] + 1, source], incoming, "first")
+            sync.write(r.files[0], incoming[0])
+            # The app lost the receipt. An offline shortcut edit follows.
+            edit = {**bars, "profiles": [{"id": "tools", "name": "New", "buttons": []}]}
+            sync.write(r.files[1], edit)
+            r = sync.Replica(root, root / "models", receiver)
+            revision = [max(r.stamps()) + 100, source]
+            self.assertEqual(r.retry_data(incoming, revision, "first"), [incoming[0], edit])
+            self.assertEqual(r.retry_data(incoming, revision, "other"), incoming)
+            changed = [config, bars]
+            self.assertEqual(r.retry_data(changed, revision, "first"), changed)
+
     def test_speech_is_local_except_for_explicit_setup(self):
         for role in ("pc", "frame"):
             root = self.replica.config.parent
@@ -235,6 +254,34 @@ class TestPolicy(unittest.TestCase):
         self.assertEqual(self.events.messages, ["setup-download 0 one"])
         svc.command("download-accepted 0 one")
         self.assertNotIn("setup_download", sync.Links(r, self.events).saved["one"])
+
+    def test_invalid_import_waits_for_changed_profiles(self):
+        svc = self.service
+        svc.headset = svc.active = "one"
+        svc.links.saved = {"one": {"name": "First"}}
+        r = self.replica
+        original = r.version()
+        config, bars = r.local()
+        data = [{**config, "active": {**config["active"], "theme": "missing"}}, bars]
+        packet = {"version": [original[0] + 1, "frame"], "data": data}
+        svc.ui.wait = AsyncMock(side_effect=[s for i in range(1, 5)
+                                             for s in (f"accept {i}", f"invalid {i}")])
+        attempt = lambda: asyncio.run(svc.import_data(packet, original, "frame"))
+        self.assertFalse(attempt())
+        with patch.object(sync.os, "replace") as replace, patch.object(sync.os, "fsync") as fsync:
+            for _ in range(3):
+                packet["version"][0] += 1
+                self.assertFalse(attempt())
+            replace.assert_not_called()
+            fsync.assert_not_called()
+        self.assertEqual(svc.serial, 1)
+        data[0]["active"]["theme"] = "another"
+        self.assertFalse(attempt())
+        svc.command("profiles-reloaded")
+        self.assertFalse(attempt())
+        sync.write(r.files[0], config)
+        self.assertFalse(attempt())
+        self.assertEqual(svc.serial, 4)
 
     def test_busy_drafts_never_stage_or_flush(self):
         svc = self.service

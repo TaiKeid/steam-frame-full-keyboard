@@ -222,29 +222,35 @@ class Replica:
             os.close(directory)
         self.meta = meta
 
-    def begin_import(self, revision, data):
+    def begin_import(self, revision, data, setup_link=None):
         if not self.recovering():
             # A missing reply is ambiguous. Keep per-document fingerprints
             # of both versions until the app confirms a complete save.
-            pending = {"revision": revision,
+            pending = {"revision": revision, "setup_link": setup_link,
                        "before": [digest(encode(x)) for x in self.local()],
                        "incoming": [digest(encode(x)) for x in data]}
             self.checkpoint({**self.meta, "pending": pending})
             return True
         return False
 
-    def retry_data(self, data, revision):
+    def retry_data(self, data, revision, setup_link=None):
         pending = self.meta.get("pending")
         if not isinstance(pending, dict):
             return data  # First attempt, or a legacy marker without fingerprints.
         result = list(data)
+        # An explicit first copy mints a timestamp newer than both clocks.
+        # A retry gets a different timestamp even when nothing changed.
+        # Match the approved link, direction and the two portable documents.
+        same_setup = (setup_link is not None and pending.get("setup_link") == setup_link and
+                      revision[1] == pending["revision"][1] and
+                      pending["incoming"] == [digest(encode(x)) for x in data])
         for index, current in enumerate(self.local()):
             fingerprint = digest(encode(current))
             if fingerprint in (pending["before"][index], pending["incoming"][index]):
                 # Unwritten or partially imported. Complete it from the peer,
                 # never promote the untouched sibling to a new local revision.
                 continue
-            if revision == pending["revision"] or self.cache[0][index] > revision[0]:
+            if same_setup or revision == pending["revision"] or self.cache[0][index] > revision[0]:
                 # A separate edit landed while the receipt was missing. Keep
                 # that document and publish only after BOTH saves succeed.
                 result[index] = current
@@ -540,6 +546,8 @@ class Service:
         self.active = None
         self.pause_until = 0
         self.serial = 0
+        self.refused_import = None
+        self.reload_id = 0
         self.status = "idle"
         self.last_address = None
         self.local_panel = self.remote_panel = "0"
@@ -552,6 +560,10 @@ class Service:
         self.links.publish()
 
     def command(self, message):
+        if message == "profiles-reloaded":
+            self.reload_id += 1
+            self.refused_import = None
+            return
         if message.startswith("download-accepted ") and self.r.role == "pc":
             _, generation, key = message.split()
             peer = self.links.saved.get(key)
@@ -795,6 +807,14 @@ class Service:
         incoming = version(packet["version"])
         if self.r.version() != original:
             raise ValueError
+        # A missing profile will not validate on the next heartbeat. Key
+        # the refusal by content (first-copy timestamps change on retry).
+        signature = (self.active, self.generation, initial, self.reload_id, self.r.stamps(),
+                     digest(encode(packet["data"])), packet.get("setup_device") is True)
+        if self.refused_import == signature:
+            self.ui.state("invalid")
+            return False
+        self.refused_import = None
         self.serial += 1
         key = str(self.serial)
         # Most refusals last as long as an editor or composition is open.
@@ -808,11 +828,13 @@ class Service:
         setup_device = (self.r.role == "pc" and initial == "frame" and
                         packet.get("setup_device") is True)
         data = [preferences(packet["data"][0]), profiles(packet["data"][1])]
-        retry = self.r.retry_data(data, incoming)
+        setup_link = self.active if initial != "auto" else None
+        retry = self.r.retry_data(data, incoming, setup_link)
         self.r.stage(retry, self.r.cache[0], key, setup_device)
-        started = self.r.begin_import(incoming, data)
+        started = self.r.begin_import(incoming, data, setup_link)
         self.ui.state(f"apply {self.generation} {key}")
-        reply = await self.ui.wait(lambda msg: msg in ("busy " + key, "invalid " + key) or
+        reply = await self.ui.wait(lambda msg: msg in ("busy " + key, "invalid " + key,
+                                                       "write-failed " + key) or
                                    msg.startswith("saved " + key + " "), 12)
         if started and not reply.startswith("saved"):
             self.r.rejected(reply.startswith("busy"))
@@ -820,6 +842,10 @@ class Service:
             self.ui.state("finish")
             return False
         if not reply.startswith("saved"):
+            # A disk failure can be transient and needs journal recovery.
+            # Only a validation refusal may suppress an unchanged import.
+            if reply.startswith("invalid "):
+                self.refused_import = signature
             self.ui.state("invalid")
             return False
         self.r.finish_import(incoming, data, reply.split()[2:], retry != data)

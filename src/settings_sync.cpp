@@ -369,6 +369,8 @@ void SettingsSync::command(const std::string& op) {
                 start();
             }
         }
+    } else if (op == "profiles-reloaded" && enabled_) {
+        send(op);
     } else if (op.starts_with("forget ") && peers_.contains(op.substr(7))) {
         send(op);
     } else if (enabled_ && pc_) {
@@ -496,7 +498,7 @@ void SettingsSync::poll(App& app, double now) {
         app.update_save_status();
         app.take_shortcuts_result();
         const bool edited = app.settings_writer_.submissions() != import_submissions_;
-        send(failed_ ? "invalid " + writing_
+        send(failed_ ? "write-failed " + writing_
                      : "saved " + writing_ + (edited ? " edited" : " clean") + " " +
                            std::to_string(changed(config_ / "config.json")) + " " +
                            std::to_string(changed(config_ / "shortcuts.json")));
