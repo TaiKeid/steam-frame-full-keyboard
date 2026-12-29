@@ -2330,7 +2330,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         }
     });
     VrHaptics haptics;
-    KeySounds key_sounds;
+    KeySounds key_sounds(app.pc_desktop() ? KeySounds::Output::Pc : KeySounds::Output::Frame);
     KeySoundActivity sound_activity;
     std::optional<SoundPreview> delayed_release;
     double delayed_release_at = 0, next_worn_check = 0;

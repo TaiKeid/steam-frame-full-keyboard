@@ -92,7 +92,7 @@ class SettingsWindow {
     std::uint64_t revision_{}, desktop_revision_{};
     std::vector<Hit> hits_;
     std::optional<Hit> pressed_;
-    KeySounds sounds_;
+    KeySounds sounds_{KeySounds::Output::Pc};
     std::optional<SoundPreview> release_;
     double release_at_{}, quiet_at_{};
 };

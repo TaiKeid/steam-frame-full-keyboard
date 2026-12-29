@@ -6,8 +6,10 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstdarg>
 #include <mutex>
 #include <pipewire/pipewire.h>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -58,7 +60,21 @@ std::size_t framekeyboard_test_sound_samples(float* destination, std::size_t cap
 }
 void pw_init(int*, char***) {
 }
-pw_properties* pw_properties_new(const char*, ...) {
+pw_properties* pw_properties_new(const char* first, ...) {
+    std::lock_guard record(observations);
+    snapshot.notification = snapshot.pc_application = false;
+    va_list args;
+    va_start(args, first);
+    for (const char* key = first; key; key = va_arg(args, const char*)) {
+        std::string_view value = va_arg(args, const char*);
+        if (std::string_view(key) == PW_KEY_MEDIA_ROLE) {
+            snapshot.notification = value == "Notification";
+        }
+        if (std::string_view(key) == PW_KEY_APP_ID) {
+            snapshot.pc_application = value == "org.framekeyboard.pc.desktop";
+        }
+    }
+    va_end(args);
     return nullptr;
 }
 pw_thread_loop* pw_thread_loop_new(const char*, const spa_dict*) {

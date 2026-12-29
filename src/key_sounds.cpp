@@ -143,7 +143,7 @@ struct PipeWire {
 } // namespace
 
 struct KeySounds::Player {
-    Player() : worker([this] { run(); }) {}
+    explicit Player(Output destination) : output(destination), worker([this] { run(); }) {}
     ~Player() {
         {
             std::lock_guard lock(mutex);
@@ -234,12 +234,20 @@ struct KeySounds::Player {
             result.process = [](void* player) { static_cast<Player*>(player)->process(); };
             return result;
         }();
-        stream = pw.stream_new_simple(
-            pw.thread_loop_get_loop(loop), "Haptic sounds",
-            pw.properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback",
-                              PW_KEY_MEDIA_ROLE, "Notification", PW_KEY_APP_NAME, "Full Keyboard",
-                              PW_KEY_NODE_LATENCY, sound_latency, nullptr),
-            &events, this);
+        // On KDE, screen sharing can silence the Notification role. PC
+        // key clicks are application playback. Keep the system-selected sink
+        // (including VR Link) and respect the user's per-application mixer.
+        auto* properties =
+            output == Output::Pc
+                ? pw.properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback",
+                                    PW_KEY_APP_ID, "org.framekeyboard.pc.desktop", PW_KEY_APP_NAME,
+                                    "Full Keyboard", PW_KEY_NODE_NAME, "framekeyboard-pc-haptics",
+                                    PW_KEY_NODE_LATENCY, sound_latency, nullptr)
+                : pw.properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback",
+                                    PW_KEY_MEDIA_ROLE, "Notification", PW_KEY_APP_NAME, "Full Keyboard",
+                                    PW_KEY_NODE_LATENCY, sound_latency, nullptr);
+        stream = pw.stream_new_simple(pw.thread_loop_get_loop(loop), "Haptic sounds", properties,
+                                      &events, this);
         if (!stream || pw.thread_loop_start(loop) < 0) {
             return false;
         }
@@ -330,6 +338,7 @@ struct KeySounds::Player {
         std::size_t position{};
         float gain{};
     };
+    const Output output;
     PipeWire pw;
     pw_thread_loop* loop{};
     pw_stream* stream{};
@@ -343,12 +352,14 @@ struct KeySounds::Player {
 };
 #else
 struct KeySounds::Player {
+    explicit Player(Output) {}
     void set_awake(bool) {}
     void request(KeyFeedback, const std::string&, int) {}
 };
 #endif
 
-KeySounds::KeySounds() = default;
+KeySounds::KeySounds(Output output) : output_(output) {
+}
 KeySounds::~KeySounds() = default;
 void KeySounds::set_awake(bool awake) {
     if (awake == awake_) {
@@ -356,7 +367,7 @@ void KeySounds::set_awake(bool awake) {
     }
     awake_ = awake;
     if (!player_) {
-        player_ = std::make_unique<Player>();
+        player_ = std::make_unique<Player>(output_);
     }
     player_->set_awake(awake);
 }

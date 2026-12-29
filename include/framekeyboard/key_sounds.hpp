@@ -77,7 +77,8 @@ class KeySoundActivity {
 // PipeWire stays silent. Both calls are cheap enough for the VR frame.
 class KeySounds {
   public:
-    KeySounds();
+    enum class Output { Frame, Pc };
+    explicit KeySounds(Output output = Output::Frame);
     ~KeySounds();
     // While awake the stream stays warm between sounds. The caller applies
     // pointer activity, mute and visibility policy; false closes the connection.
@@ -86,6 +87,7 @@ class KeySounds {
 
   private:
     struct Player;
+    Output output_;
     std::unique_ptr<Player> player_;
     bool awake_{};
 };

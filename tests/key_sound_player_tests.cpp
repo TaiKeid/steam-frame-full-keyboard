@@ -91,6 +91,8 @@ void playback_and_sleep(Fake& fake) {
     require(fake.snapshot().connections == 0, "sleeping initially does not create a stream");
     player.set_awake(true);
     wait_for([&] { return fake.snapshot().connections == 1; }, "the warm output connects");
+    require(fake.snapshot().notification && !fake.snapshot().pc_application,
+            "Frame retains the original notification stream");
     require(fake.snapshot().active_connections == 1 && fake.snapshot().realtime_connections == 1,
             "the stream starts active with real-time processing");
     quiet_but_warm(fake);
@@ -125,6 +127,20 @@ void playback_and_sleep(Fake& fake) {
     const auto offset = static_cast<std::size_t>(fake.snapshot().queued_frames);
     player.play(KeyFeedback::Press, "e", 100);
     complete_sound(fake, offset, KeyFeedback::Press);
+}
+void pc_playback(Fake& fake) {
+    const auto before = fake.snapshot();
+    KeySounds player(KeySounds::Output::Pc);
+    player.set_awake(true);
+    wait_for([&] { return fake.snapshot().connections > before.connections; },
+             "PC haptic output connects");
+    require(fake.snapshot().pc_application && !fake.snapshot().notification,
+            "PC feedback uses application playback independently of system notifications");
+    for (auto kind : {KeyFeedback::Press, KeyFeedback::Release}) {
+        auto offset = static_cast<std::size_t>(fake.snapshot().queued_frames);
+        player.play(kind, "e", 100);
+        complete_sound(fake, offset, kind);
+    }
 }
 void shutdown_while_playing(Fake& fake) {
     const auto before = fake.snapshot();
@@ -168,6 +184,7 @@ int main() {
     try {
         Fake fake;
         playback_and_sleep(fake);
+        pc_playback(fake);
         shutdown_while_playing(fake);
         failed_connection_recovery(fake);
         require(fake.snapshot().connections == fake.snapshot().disconnections,

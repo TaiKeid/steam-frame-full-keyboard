@@ -32,7 +32,7 @@ Choose **Settings** in the PC window. The PC and VR views open independently and
 - In **Languages and Layouts → Additional languages**, choose a layout and search for a language by name. Drag a language to the insertion line in **Cycle order**, drag within the list to reorder, or drop on **Main language** to change the default. Drag an entry back to the available list to remove it. Press **Esc** to cancel a drag.
 - You can also click **+** to add a language, the arrows to reorder, **×** to remove, or a name in the cycle to swap it with the main language.
 - In **General → Theme**, click a preview to select it. The gallery stays open so you can compare themes. Go back to keep editing or choose **Apply** to save.
-- In **Typing**, turn on **Haptic sounds** to choose the effect and volume on the two segmented controls.
+- In **Typing**, turn on **Haptic sounds** to choose the effect and volume on the two segmented controls. The PC mixer lists clicks and previews as **Full Keyboard** application audio. They follow the selected playback device, including VR Link, independently of notification sounds.
 - In **Dictation**, review the model size before confirming a download. The model row shows its progress and lets you cancel it.
 
 With **Grab to move** enabled, point at the panel before squeezing the grip. The movement line stays available on PC, including when the dashboard reserves a controller's grip.

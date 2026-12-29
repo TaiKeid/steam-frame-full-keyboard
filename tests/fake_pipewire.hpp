@@ -4,6 +4,7 @@
 #include <cstdint>
 
 struct SoundPlayerSnapshot {
+    bool notification{}, pc_application{};
     unsigned connections{}, disconnections{}, callbacks{};
     unsigned active_connections{}, realtime_connections{}, connect_failures{};
     std::uint64_t queued_frames{}, audible_frames{};
