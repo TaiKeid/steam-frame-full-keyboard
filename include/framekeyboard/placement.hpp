@@ -11,6 +11,8 @@ Transform compose(const Transform& a, const Transform& b);
 std::optional<Transform> dashboard_anchor(const Transform& scaled_bottom);
 Transform move_with_dashboard(const Transform& panel, const Transform& previous,
                               const Transform& current);
+// Pose in the reference's local coordinates.
+Transform relative_to(const Transform& reference, const Transform& pose);
 // A level room frame facing the viewer (columns right, up, toward), turned by the
 // dashboard's change of heading and placed at `panel`'s center, so a keyboard
 // carried along with the dashboard keeps its room leveling reference.
@@ -20,13 +22,23 @@ Transform turn_with_dashboard(const Transform& facing, const Transform& previous
 // bottom-center anchor with the persistent dashboard bar during those tabs.
 class DashboardAnchor {
   public:
+    // The two PC tabs have different bottom edges. Each offset maps a
+    // tab's live transform to the same dashboard mount when the bar is hidden.
+    struct Tabs {
+        std::optional<Transform> desktop, steam;
+        bool operator==(const Tabs&) const = default;
+    };
     void restore(std::optional<Transform> anchor, std::optional<Transform> bar,
-                 bool full_rotation = true);
+                 bool full_rotation = true, Tabs tabs = {});
     std::optional<Transform> update(std::optional<Transform> main, std::optional<Transform> bar);
+    std::optional<Transform> update_pc(std::optional<Transform> desktop, std::optional<Transform> steam,
+                                       std::optional<Transform> bar);
     const std::optional<Transform>& bar() const { return bar_; }
+    const Tabs& tabs() const { return tabs_; }
 
   private:
     std::optional<Transform> anchor_, bar_;
+    Tabs tabs_;
     bool full_rotation_{true};
 };
 // Leveling assistance for the panel's long (right) edge. Feed the uncorrected

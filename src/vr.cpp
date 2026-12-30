@@ -2754,7 +2754,8 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
     std::optional<Transform> previous_dashboard;
     DashboardAnchor dashboard_anchor;
     if (saved && (!saved->universe || !panel.universe() || saved->universe == panel.universe())) {
-        dashboard_anchor.restore(saved->dashboard, saved->dashboard_bar, saved->dashboard_full_rotation);
+        dashboard_anchor.restore(saved->dashboard, saved->dashboard_bar, saved->dashboard_full_rotation,
+                                 saved->tabs);
     }
     // The placement as placement.json keeps it: the pose shown, with the saved
     // bend also while Curved keyboard is off and the panel shows flat. It is
@@ -2904,7 +2905,8 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         });
     auto hide_panel = [&] { lifecycle.hide(); };
     auto* link = app.panel_sync();
-    bool linked = false, panel_away = false, last_pc_page = false;
+    bool linked = false, panel_away = false;
+    pc::DashboardHandoff handoff;
     std::optional<Transform> incoming_origin;
     std::optional<SavedPlacement> mirrored_pose;
     std::optional<PanelSnapshot> mirrored_panel;
@@ -3863,14 +3865,19 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                                   vr_overlay()->IsOverlayVisible(main);
             native_page_keyboard = (!on_desktop || on_steam) && stock_visible();
             page = pc::dashboard_page(desktop.handle != 0, on_desktop, on_steam, native_page_keyboard);
-            if (link && page != pc::DashboardPage::Unknown) {
-                if (linked && !panel_away && last_pc_page && !pc::pc_page(page)) {
-                    if (auto current = page_pose(lifecycle.visible() || lifecycle.transferred())) {
-                        link->publish_panel(*current);
-                    }
+        }
+        if (app.pc_desktop() && link) {
+            // Only transfer ownership waits for a stable page. Input,
+            // Steam's native keyboard and visibility use the live state.
+            const auto decision =
+                handoff.observe(page, lifecycle.visible() || lifecycle.transferred(), now);
+            if (linked && !panel_away && decision.departing_open) {
+                if (auto current = page_pose(*decision.departing_open)) {
+                    link->publish_panel(*current);
                 }
-                last_pc_page = pc::pc_page(page);
-                link->desktop_page(last_pc_page);
+            }
+            if (decision.pc) {
+                link->desktop_page(*decision.pc);
             }
         }
         lifecycle.begin_frame({.replacement_enabled = replace,
@@ -5171,16 +5178,19 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                 }
                 // Dashboard tracking is local, independent of pairing.
                 // Only a shell-hosted panel gets its pose from elsewhere.
-                // Desktop can be the only live tab on PC. Carry its bottom
-                // center with the bar when the user changes tabs.
+                // Ignore inactive Desktop overlays lingering behind the Steam tab.
                 std::optional<Transform> dashboard;
                 if (!hosted && dashboard_visible) {
                     auto bar = panel.read_dashboard("valve.steam.gamepadui.bar", false);
                     if (app.pc_desktop()) {
-                        dashboard = panel.read_dashboard(pc::desktop_key, true, desktop_window);
-                    }
-                    if (dashboard) {
-                        dashboard_anchor.restore(dashboard, bar);
+                        const auto desk =
+                            desktop.selected && page != pc::DashboardPage::Steam
+                                ? panel.read_dashboard(pc::desktop_key, true, desktop_window)
+                                : std::nullopt;
+                        const auto steam = page == pc::DashboardPage::Steam
+                                               ? panel.read_dashboard("valve.steam.gamepadui.main", true)
+                                               : std::nullopt;
+                        dashboard = dashboard_anchor.update_pc(desk, steam, bar);
                     } else {
                         dashboard = dashboard_anchor.update(
                             panel.read_dashboard("valve.steam.gamepadui.main", true), bar);
@@ -5629,8 +5639,8 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         }
         const bool panel_open = lifecycle.visible() || lifecycle.transferred();
         if (link && link->enabled() && (!app.pc_desktop() || linked) && !panel_away &&
-            (now >= publish_at || panel_open != published_open || drag.active()) && !done &&
-            !app.quitting() && !interrupted) {
+            !handoff.pending() && (now >= publish_at || panel_open != published_open || drag.active()) &&
+            !done && !app.quitting() && !interrupted) {
             if (drag.active()) {
                 // A local grab always wins over an offset waiting for a dashboard.
                 pending_panel.reset();

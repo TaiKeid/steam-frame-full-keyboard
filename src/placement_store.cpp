@@ -67,6 +67,12 @@ void validate(const SavedPlacement& saved) {
         require(saved.dashboard.has_value());
         validate_transform(*saved.dashboard_bar);
     }
+    for (const auto* offset : {&saved.tabs.desktop, &saved.tabs.steam}) {
+        if (*offset) {
+            require(saved.dashboard.has_value());
+            validate_transform(**offset);
+        }
+    }
 }
 Transform read_transform(json_object* rows) {
     require(json_object_is_type(rows, json_type_array) && json_object_array_length(rows) == 3);
@@ -112,8 +118,7 @@ PanelSnapshot panel_snapshot(bool open, const SavedPlacement& pose,
     PanelSnapshot result{open, pose.width, pose.curvature};
     const auto& reference = pose.dashboard ? pose.dashboard : fallback;
     if (reference) {
-        constexpr Transform identity{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
-        auto relative = move_with_dashboard(pose.transform, *reference, identity);
+        auto relative = relative_to(*reference, pose.transform);
         if (std::hypot(relative[0][3], relative[1][3], relative[2][3]) <= 5) {
             result.offset = relative;
             result.dashboard = pose.dashboard.has_value();
@@ -206,6 +211,13 @@ std::optional<SavedPlacement> load_placement(const std::filesystem::path& path) 
     if (json_object_object_get_ex(document.get(), "dashboard_bar", &bar)) {
         saved.dashboard_bar = read_transform(bar);
     }
+    json_object* offset{};
+    if (json_object_object_get_ex(document.get(), "desktop_mount", &offset)) {
+        saved.tabs.desktop = read_transform(offset);
+    }
+    if (json_object_object_get_ex(document.get(), "steam_mount", &offset)) {
+        saved.tabs.steam = read_transform(offset);
+    }
     json_object* full_rotation{};
     if (json_object_object_get_ex(document.get(), "dashboard_full_rotation", &full_rotation)) {
         require(json_object_is_type(full_rotation, json_type_boolean));
@@ -233,6 +245,12 @@ void save_placement(const std::filesystem::path& path, const SavedPlacement& sav
     }
     if (saved.dashboard_bar) {
         json_object_object_add(document.get(), "dashboard_bar", write_transform(*saved.dashboard_bar));
+    }
+    if (saved.tabs.desktop) {
+        json_object_object_add(document.get(), "desktop_mount", write_transform(*saved.tabs.desktop));
+    }
+    if (saved.tabs.steam) {
+        json_object_object_add(document.get(), "steam_mount", write_transform(*saved.tabs.steam));
     }
     json_object_object_add(document.get(), "dashboard_full_rotation",
                            json_object_new_boolean(saved.dashboard_full_rotation));

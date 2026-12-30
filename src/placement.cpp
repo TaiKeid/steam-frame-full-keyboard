@@ -237,10 +237,49 @@ std::optional<Transform> dashboard_anchor(const Transform& scaled_bottom) {
     return anchor;
 }
 void DashboardAnchor::restore(std::optional<Transform> anchor, std::optional<Transform> bar,
-                              bool full_rotation) {
+                              bool full_rotation, Tabs tabs) {
     anchor_ = anchor;
     bar_ = bar;
+    tabs_ = tabs;
     full_rotation_ = full_rotation;
+}
+std::optional<Transform> DashboardAnchor::update_pc(std::optional<Transform> desktop,
+                                                    std::optional<Transform> steam,
+                                                    std::optional<Transform> bar) {
+    const auto& tab = desktop ? desktop : steam;
+    if (!tab) {
+        if (anchor_ && bar && !bar_) {
+            // The bar itself can appear between the two tab surfaces.
+            bar_ = bar;
+            full_rotation_ = true;
+            return anchor_;
+        }
+        return update({}, bar);
+    }
+    auto& offset = desktop ? tabs_.desktop : tabs_.steam;
+    if (bar && bar_ && anchor_) {
+        // A continuous bar measures motion even on the first change of tab.
+        update({}, bar);
+    } else if (offset) {
+        anchor_ = compose(*tab, *offset);
+    } else if (!anchor_ || (!tabs_.desktop && !tabs_.steam && !bar_)) {
+        anchor_ = tab;
+    } else {
+        // The first switch without a bar gives us the difference in tab
+        // heights. Learn only the vertical separation in the tab's own
+        // axes, never a change of heading or a walk across the room.
+        const auto delta = relative_to(*tab, *anchor_);
+        anchor_ = tab;
+        for (std::size_t row = 0; row < 3; ++row) {
+            (*anchor_)[row][3] += (*tab)[row][1] * delta[1][3];
+        }
+    }
+    if (!offset) {
+        offset = relative_to(*tab, *anchor_);
+    }
+    bar_ = bar;
+    full_rotation_ = true;
+    return anchor_;
 }
 std::optional<Transform> DashboardAnchor::update(std::optional<Transform> main,
                                                  std::optional<Transform> bar) {
@@ -402,6 +441,9 @@ std::optional<PanelHit> panel_ray_hit(const Transform& panel, double width, doub
 }
 Transform move_with_dashboard(const Transform& panel, const Transform& previous,
                               const Transform& current) {
+    return compose(current, relative_to(previous, panel));
+}
+Transform relative_to(const Transform& previous, const Transform& panel) {
     // Invert only the rigid anchor, never Steam's scaled overlay matrix.
     Transform inverse{};
     for (std::size_t r = 0; r < 3; ++r) {
@@ -410,7 +452,7 @@ Transform move_with_dashboard(const Transform& panel, const Transform& previous,
             inverse[r][3] -= previous[c][r] * previous[c][3];
         }
     }
-    return compose(current, compose(inverse, panel));
+    return compose(inverse, panel);
 }
 Transform turn_with_dashboard(const Transform& facing, const Transform& previous,
                               const Transform& current, const Transform& panel) {

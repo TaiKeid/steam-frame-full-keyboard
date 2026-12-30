@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <optional>
 
 namespace framekeyboard::pc {
 // SteamVR Desktop and the Steam library both belong to the streaming PC.
@@ -22,6 +23,45 @@ constexpr DashboardPage dashboard_page(bool desktop_known, bool desktop_selected
 constexpr bool pc_page(DashboardPage page) {
     return page == DashboardPage::Desktop || page == DashboardPage::Steam;
 }
+// SteamVR may announce a reopened dashboard before selecting its tab.
+// A short gap must not hand the keyboard to Steam Frame and back, which
+// would replace the position carried by the moving dashboard.
+class DashboardHandoff {
+  public:
+    struct Decision {
+        std::optional<bool> pc;
+        std::optional<bool> departing_open;
+    };
+    Decision observe(DashboardPage page, bool open, double now) {
+        if (page != DashboardPage::Gamescope) {
+            missing_since_.reset();
+            if (page == DashboardPage::Unknown) {
+                return {}; // Closed or no reliable overlay information.
+            }
+            pc_ = true;
+            return {true, {}};
+        }
+        if (!pc_) {
+            return {false, {}};
+        }
+        if (!missing_since_) {
+            missing_since_ = now;
+            open_ = open; // The Desktop guard can retire the request while we wait.
+        }
+        if (now - *missing_since_ < .15) {
+            return {};
+        }
+        pc_ = false;
+        missing_since_.reset();
+        return {false, open_};
+    }
+    bool pending() const { return missing_since_.has_value(); }
+
+  private:
+    std::optional<double> missing_since_;
+    bool pc_{}, open_{};
+};
+
 constexpr bool dismiss_transfer(DashboardPage page, bool focus_mode, bool stock_visible) {
     // Focus mode can keep a purely visual panel over the library. Steam
     // Search and other native keyboards always take priority.

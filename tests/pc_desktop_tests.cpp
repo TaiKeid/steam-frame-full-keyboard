@@ -1,6 +1,7 @@
 #include "framekeyboard/app.hpp"
 #include "framekeyboard/grip.hpp"
 #include "framekeyboard/native_replacement.hpp"
+#include "framekeyboard/placement.hpp"
 #include "pc/desktop_session.hpp"
 #include "pc/desktop_view.hpp"
 #include "pc/drag_scroll.hpp"
@@ -43,6 +44,47 @@ void dashboard_routes() {
           "missing overlays cannot imply a switch");
     check(pc::pc_page(Desktop) && pc::pc_page(Steam) && !pc::pc_page(Gamescope),
           "only local windows return the panel to Frame");
+    for (const auto selected : {Desktop, Steam}) {
+        pc::DashboardHandoff handoff;
+        check(handoff.observe(selected, true, 1).pc == true, "missing initial PC page");
+        DashboardAnchor tracker;
+        const auto sample = [&](const Transform& tab) {
+            return selected == Desktop ? tracker.update_pc(tab, {}, {}) : tracker.update_pc({}, tab, {});
+        };
+        const Transform old{{{1, 0, 0, 0}, {0, 1, 0, 1.15}, {0, 0, 1, -1}}};
+        const Transform moved{{{0, 0, 1, -.93}, {0, 1, 0, 1.10}, {-1, 0, 0, -.25}}};
+        const Transform offset{{{1, 0, 0, .012}, {0, 1, 0, -.29}, {0, 0, 1, .24}}};
+        const auto before = *sample(old);
+        check(!handoff.observe(Unknown, true, 2).pc, "closing the dashboard changed owners");
+        check(!handoff.observe(Gamescope, true, 3).pc && handoff.pending(),
+              "reopen without an active tab triggered a false handoff");
+        check(!handoff.observe(Gamescope, true, 3.05).pc, "brief tab gap lost the PC mount");
+        check(!tracker.update_pc({}, {}, {}), "read an inactive tab during reopen");
+        const auto ready = handoff.observe(selected, true, 3.08);
+        check(ready.pc == true && !ready.departing_open && !handoff.pending(),
+              "reappearing tab did not keep the original placement");
+        const auto after = *sample(moved);
+        const auto panel = move_with_dashboard(compose(before, offset), before, after);
+        const auto actual = relative_to(moved, panel);
+        for (std::size_t r = 0; r < 3; ++r) {
+            for (std::size_t c = 0; c < 4; ++c) {
+                check(std::abs(actual[r][c] - offset[r][c]) < 1e-7,
+                      "keyboard stayed behind after dashboard reopened elsewhere");
+            }
+        }
+        check(!handoff.observe(Gamescope, true, 4).pc, "first local observation was final");
+        check(!handoff.observe(Unknown, false, 4.1).pc && !handoff.pending(),
+              "missing overlay did not interrupt a pending handoff");
+        check(!handoff.observe(Gamescope, true, 5).pc, "old handoff deadline survived closure");
+        const auto away = handoff.observe(Gamescope, false, 5.2);
+        check(away.pc == false && away.departing_open == true && !handoff.pending(),
+              "real local window lost visibility to the Desktop guard");
+        check(!handoff.observe(Gamescope, false, 6).departing_open, "duplicate departure");
+        check(handoff.observe(selected, false, 7).pc == true, "return to PC was delayed");
+        handoff.observe(Gamescope, false, 8);
+        check(handoff.observe(Gamescope, false, 8.2).departing_open == false,
+              "a closed keyboard reopened on the local page");
+    }
     check(!pc::dismiss_transfer(Steam, true, false) && !pc::dismiss_transfer(Desktop, true, false),
           "Focus mode keeps a transferred panel across PC tabs");
     check(pc::dismiss_transfer(Steam, false, false) && pc::dismiss_transfer(Steam, true, true) &&

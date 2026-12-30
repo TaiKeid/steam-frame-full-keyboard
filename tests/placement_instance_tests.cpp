@@ -47,6 +47,50 @@ struct TemporaryDirectory {
 fk::Transform head() {
     return {{{1, 0, 0, 1}, {0, 1, 0, 1.7}, {0, 0, 1, 2}}};
 }
+void pc_dashboard_tabs() {
+    const fk::Transform desktop{{{1, 0, 0, 0}, {0, 1, 0, 1.1064}, {0, 0, 1, -1}}};
+    auto steam = desktop;
+    steam[1][3] = .9145;
+    const fk::Transform movement{{{0, 0, 1, 1.3}, {0, 1, 0, .4}, {-1, 0, 0, -2}}};
+    for (const bool desktop_first : {true, false}) {
+        fk::DashboardAnchor tracker;
+        auto sample = [&](bool desk) {
+            return desk ? tracker.update_pc(desktop, {}, {}) : tracker.update_pc({}, steam, {});
+        };
+        auto mount = *sample(desktop_first);
+        auto panel = desktop;
+        panel[1][3] = .8981;
+        panel[0][3] = -.14;
+        for (int i = 0; i < 10; ++i) {
+            require(!tracker.update_pc({}, {}, {}), "an empty tab transition supplied a pose");
+            const auto next = *sample(i % 2 ? desktop_first : !desktop_first);
+            panel = fk::move_with_dashboard(panel, mount, next);
+            near(panel[1][3], .8981, "changing tab bottoms moved the keyboard");
+            near(panel[0][3], -.14, "changing tabs lost the horizontal offset");
+            mount = next;
+        }
+        TemporaryDirectory temp;
+        const auto path = temp.path / "placement.json";
+        fk::SavedPlacement saved{panel, .8069, 7};
+        saved.set_dashboard(mount, tracker);
+        fk::save_placement(path, saved);
+        const auto disk = fk::load_placement(path);
+        require(disk && disk->tabs == tracker.tabs(), "lost PC tab calibration on restart");
+        fk::DashboardAnchor reopened;
+        reopened.restore(disk->dashboard, disk->dashboard_bar, disk->dashboard_full_rotation,
+                         disk->tabs);
+        auto other = desktop_first ? reopened.update_pc({}, fk::compose(movement, steam), {})
+                                   : reopened.update_pc(fk::compose(movement, desktop), {}, {});
+        auto carried = fk::move_with_dashboard(disk->transform, *disk->dashboard, *other);
+        auto expected = fk::compose(movement, panel);
+        for (std::size_t r = 0; r < 3; ++r) {
+            for (std::size_t c = 0; c < 4; ++c) {
+                near(carried[r][c], expected[r][c], "calibrated tab lost dashboard motion");
+            }
+        }
+    }
+}
+
 void dashboard_tab_tests() {
     fk::DashboardAnchor tracker;
     const fk::Transform main{{{1, 0, 0, 0}, {0, 1, 0, 1}, {0, 0, 1, -1}}};
@@ -1775,6 +1819,7 @@ int main() {
         resizer_tests();
         passthrough_tests();
         dashboard_tab_tests();
+        pc_dashboard_tabs();
         drag_tests();
         horizon_tests();
         dashboard_leveling_tests();

@@ -20,11 +20,13 @@ struct SavedPlacement {
     bool dashboard_full_rotation{};
     // The curved keyboard's bend, kept while Curved keyboard is off; 0 flat.
     double curvature{};
+    DashboardAnchor::Tabs tabs{};
     void set_dashboard(const std::optional<Transform>& reference, const DashboardAnchor& calibration) {
         // A scene-only transfer has no dashboard. The in-memory calibration
         // can still retain an old bar for the next time the dashboard opens.
         dashboard = reference;
         dashboard_bar = reference ? calibration.bar() : std::nullopt;
+        tabs = reference ? calibration.tabs() : DashboardAnchor::Tabs{};
         dashboard_full_rotation = true;
     }
 };
