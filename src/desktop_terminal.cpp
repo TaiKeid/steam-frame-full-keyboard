@@ -15,12 +15,62 @@
 #include <sstream>
 #include <string_view>
 #include <sys/stat.h>
+#if defined(FRAMEKEYBOARD_OPTIONAL_SD_BUS) && !__has_include(<systemd/sd-bus.h>)
+#define FRAMEKEYBOARD_NO_SD_BUS
+#else
 #include <systemd/sd-bus.h>
+#endif
 #include <type_traits>
 #include <unistd.h>
 #include <vector>
 
 namespace framekeyboard {
+std::uint32_t DesktopTerminal::compositor_parent(std::uint32_t compositor) {
+    if (compositor == 0) {
+        return {};
+    }
+    std::ifstream stat("/proc/" + std::to_string(compositor) + "/stat");
+    std::string line;
+    std::getline(stat, line);
+    const auto name_end = line.rfind(')'); // The name may hold spaces and parentheses.
+    if (name_end == std::string::npos || name_end + 2 > line.size()) {
+        return {};
+    }
+    std::istringstream fields(line.substr(name_end + 2));
+    char state{};
+    std::uint32_t parent = 0;
+    fields >> state >> parent;
+    return parent > 1 ? parent : 0;
+}
+
+#ifdef FRAMEKEYBOARD_NO_SD_BUS
+// Match an unavailable runtime library. Skip KWin discovery entirely but
+// keep compositor_parent available to the independent clipboard path.
+struct DesktopTerminal::Bus {};
+DesktopTerminal::DesktopTerminal() = default;
+DesktopTerminal::~DesktopTerminal() = default;
+std::string DesktopTerminal::bus_address(std::uint32_t) {
+    return {};
+}
+bool DesktopTerminal::attach(const std::string&) {
+    return false;
+}
+bool DesktopTerminal::attached(const std::string&) const {
+    return false;
+}
+int DesktopTerminal::fd() const {
+    return -1;
+}
+short DesktopTerminal::events() const {
+    return 0;
+}
+int DesktopTerminal::timeout() const {
+    return -1;
+}
+bool DesktopTerminal::process() {
+    return false;
+}
+#else
 namespace {
 // Debugging: a journal line for each of KWin's reports, with its monotonic
 // time and "none" or "app N", N numbering the distinct app IDs in the order
@@ -214,23 +264,6 @@ struct DesktopTerminal::Bus {
 DesktopTerminal::DesktopTerminal() = default;
 DesktopTerminal::~DesktopTerminal() {
     detach();
-}
-std::uint32_t DesktopTerminal::compositor_parent(std::uint32_t compositor) {
-    if (compositor == 0) {
-        return {};
-    }
-    std::ifstream stat("/proc/" + std::to_string(compositor) + "/stat");
-    std::string line;
-    std::getline(stat, line);
-    const auto name_end = line.rfind(')'); // The name may hold spaces and parentheses.
-    if (name_end == std::string::npos || name_end + 2 > line.size()) {
-        return {};
-    }
-    std::istringstream fields(line.substr(name_end + 2));
-    char state{};
-    std::uint32_t parent = 0;
-    fields >> state >> parent;
-    return parent > 1 ? parent : 0;
 }
 std::string DesktopTerminal::bus_address(std::uint32_t compositor) {
     const auto parent = compositor_parent(compositor);
@@ -426,4 +459,5 @@ void DesktopTerminal::lose_kwin() {
     app_.clear();
     gamescope_pid_ = 0;
 }
+#endif
 } // namespace framekeyboard
