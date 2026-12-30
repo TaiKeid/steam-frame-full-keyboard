@@ -635,9 +635,9 @@ class Engine:
                                  "prompt": prompt or ""}, ensure_ascii=False).encode() + b"\n"
             self.ended = False
             try:
-                self.process.stdin.write(header + pcm)
-                self.process.stdin.flush()
-                line = self._line(connection.device_time_left())
+                line = None
+                if self._write(header + pcm, connection):
+                    line = self._line(connection.device_time_left())
             except OSError:
                 line, self.ended = None, True  # a broken pipe: it is gone
             self.used = time.monotonic()
@@ -714,6 +714,26 @@ class Engine:
                 return True
         self._stop()
         return False
+
+    def _write(self, request, connection):
+        # A ready engine can stall before reading even the first audio block.
+        # Never buffer a partial request in Python: closing a buffered writer
+        # would try to flush it again during timeout cleanup.
+        fd = self.process.stdin.fileno()
+        os.set_blocking(fd, False)
+        remaining = memoryview(request)
+        while remaining:
+            left = connection.device_time_left()
+            if connection.aborted or left <= 0 or not select.select([], [fd], [], left)[1]:
+                return False
+            try:
+                sent = os.write(fd, remaining)
+            except BlockingIOError:
+                continue
+            if not sent:
+                raise BrokenPipeError()
+            remaining = remaining[sent:]
+        return True
 
     def _line(self, timeout):
         """The engine's next reply line, or None when it ends or is too slow."""

@@ -1343,7 +1343,7 @@ class Device(unittest.TestCase):
     def test_a_slow_engine_times_out_and_a_dead_one_failed(self):
         engine, model, _ = fake_engine(self)
         slow = engine.parent / "slow"
-        slow.write_text("#!/bin/sh\necho '{\"ready\":true}'\nexec sleep 30\n")
+        slow.write_text("#!/bin/sh\necho '{\"ready\":true}'\nexec sleep 3\n")
         slow.chmod(0o755)
         dead = engine.parent / "dead"
         dead.write_text("#!/bin/sh\necho '{\"ready\":true}'\nread line\nexit 1\n")
@@ -1354,7 +1354,18 @@ class Device(unittest.TestCase):
         for path, reason in ((slow, "timeout"), (dead, "device-failed")):
             e = d.Engine(str(path))
             self.addCleanup(e.close)
-            self.assertEqual(e.recognize(str(model), "en", "", PCM, d.Connection()), ("error", reason))
+            # Exceed even a 64 KiB pipe. A blocking write would wait for
+            # the slow child's exit and misclassify it as a dead engine.
+            self.assertEqual(e.recognize(str(model), "en", "", PCM * 8, d.Connection()), ("error", reason))
+            self.assertIsNone(e.process)
+
+    def test_partial_audio_writes_reach_the_engine(self):
+        runner, model, _ = fake_engine(self)
+        engine = d.Engine(str(runner))
+        self.addCleanup(engine.close)
+        write = os.write
+        with mock.patch.object(d.os, "write", side_effect=lambda fd, data: write(fd, data[:1024])):
+            self.assertEqual(engine.recognize(str(model), "en", "", PCM, d.Connection())[0], "text")
 
     def test_cancel_kills_the_engine(self):
         engine, model, _ = fake_engine(self)
