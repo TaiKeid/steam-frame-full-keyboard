@@ -500,6 +500,24 @@ def panel_value(data):
     return data
 
 
+def panel_fields(field, value):
+    # Older workers understand the viewer offset and ignore extra JSON fields.
+    primary, separator, bar = value.partition(" d ")
+    if separator and " h " in primary:
+        return {field: primary, "bar_offset": bar}
+    return {field: value}
+
+
+def packet_panel(packet, field):
+    value = panel_value(packet[field])
+    if "bar_offset" not in packet:
+        return value
+    bar = packet["bar_offset"]
+    if " h " not in value or not isinstance(bar, str):
+        raise ValueError
+    return panel_value(value + " d " + bar)
+
+
 async def receive(reader, timeout=15):
     if isinstance(reader, asyncio.Queue):
         return await asyncio.wait_for(reader.get(), timeout)
@@ -879,7 +897,7 @@ class Service:
                 self.local_panel = panel_value(value)
                 writer = self.panel_writer
                 if writer and not writer.is_closing() and writer.transport.get_write_buffer_size() < MAX:
-                    write_packet(writer, panel=self.local_panel)
+                    write_packet(writer, **panel_fields("panel", self.local_panel))
             return
         if message.startswith("route "):
             self.local_panel = "0"
@@ -1160,7 +1178,7 @@ class Service:
             write_packet(writer, page="pc", sequence=self.page_id)
         else:
             self.pc_owns = False
-            write_packet(writer, page="frame", sequence=self.page_id, panel=self.local_panel)
+            write_packet(writer, page="frame", sequence=self.page_id, **panel_fields("panel", self.local_panel))
             self.transfer("away")
 
     async def finish_transfer(self, key, host, generation):
@@ -1206,7 +1224,7 @@ class Service:
         else:
             opening = self.local_panel
         self.check_route()
-        await send(writer, opening=opening)
+        await send(writer, **panel_fields("opening", opening))
         if (await receive(reader, 5)).get("take") is not True:
             raise ValueError
         self.check_route()
@@ -1248,17 +1266,17 @@ class Service:
                         self.pc_owns = True
                         self.remote_panel = await self.sample_panel(opening=False)
                         self.check_route()
-                        await send(writer, arrival=self.remote_panel, sequence=sequence)
+                        await send(writer, sequence=sequence, **panel_fields("arrival", self.remote_panel))
                     elif packet["page"] == "frame":
                         self.pc_owns = False
-                        self.local_panel = panel_value(packet["panel"])
+                        self.local_panel = packet_panel(packet, "panel")
                         self.transfer("home " + self.local_panel)
                     else:
                         raise ValueError
                 elif pc and "arrival" in packet:
                     self.check_route()
                     if self.awaiting_panel and self.page_id == packet["sequence"]:
-                        self.local_panel = panel_value(packet["arrival"])
+                        self.local_panel = packet_panel(packet, "arrival")
                         self.awaiting_panel = False
                         self.pc_owns = True
                         if self.desktop:
@@ -1267,7 +1285,7 @@ class Service:
                             self.switch_page()
                 elif not pc and "panel" in packet:
                     if self.pc_owns:
-                        self.remote_panel = panel_value(packet["panel"])
+                        self.remote_panel = packet_panel(packet, "panel")
                 else:
                     if queue.full():
                         raise ValueError
@@ -1706,7 +1724,7 @@ class Service:
         self.pc_owns = self.desktop or not self.pages
         await send(writer, direction=initial, panels=panels, desktop=self.pc_owns)
         if panels:
-            opening = panel_value((await receive(reader, 6))["opening"])
+            opening = packet_panel(await receive(reader, 6), "opening")
             self.check_route()
             await send(writer, take=True)
             self.local_panel = opening

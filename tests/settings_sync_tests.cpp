@@ -330,6 +330,7 @@ void session(const fs::path& worker, bool from_frame) {
     auto cached = opening;
     (*cached.offset)[1][3] = -.48; // Frame bar height differs from the PC Desktop.
     opening.dashboard = false;
+    opening.bar_offset = cached.offset;
     (*opening.offset)[1][3] = -.04;
     auto sample_opening = [&] {
         wait([&] { return server.sample_requested(); }, "no fresh initial placement requested");
@@ -392,6 +393,7 @@ void session(const fs::path& worker, bool from_frame) {
         client->desktop_page(true);
         wait([&] { return server.away(); }, "outgoing Gamescope panel");
         local.dashboard = false;
+        local.bar_offset = local.offset;
         (*local.offset)[1][3] = -.06;
         server.depart(local);
         wait([&] { return server.away() && !client->away(); }, "in-stream handoff to Desktop");

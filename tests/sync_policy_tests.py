@@ -31,6 +31,21 @@ class TestPolicy(unittest.TestCase):
         self.service = sync.Service(self.replica, self.events)
         self.events.messages.clear()
 
+    def test_panel_backward_compatibility(self):
+        bar = "1 0 0 0 0 1 0 -.2 0 0 1 .23"
+        viewer = "1 .95 .1 h 1 0 0 .1 0 1 0 -.3 0 0 1 0"
+        for field in ("opening", "arrival", "panel"):
+            for legacy in ("0", viewer, "1 .95 .1 d " + bar):
+                self.assertEqual(sync.panel_fields(field, legacy), {field: legacy})
+                self.assertEqual(sync.packet_panel({field: legacy}, field), legacy)
+            both = viewer + " d " + bar
+            packet = sync.panel_fields(field, both)
+            self.assertEqual(packet[field], viewer)
+            self.assertEqual(sync.packet_panel(packet, field), both)
+            for invalid in (123, "bad", "0" * 512):
+                with self.assertRaises(ValueError):
+                    sync.packet_panel({field: viewer, "bar_offset": invalid}, field)
+
     def test_no_secret_or_run_actions(self):
         data = {"schema_version": 1, "active": {"layout": "en-us-full", "theme": "graphite",
                 "language": "en-us"}, "dictation_server": "local-only", "start_with_steamos": True,

@@ -42,6 +42,7 @@ class SettingsSync {
     void play_client(unsigned pid);
     CompanionLink& companion() { return play_; }
     bool streaming() const { return streaming_; }
+    unsigned panel_route() const { return route_; }
     bool away() const { return streaming_ && away_; }
     void desktop_page(bool selected);
     bool sample_requested() const { return sample_requested_; }

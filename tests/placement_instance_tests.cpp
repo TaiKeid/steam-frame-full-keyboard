@@ -683,6 +683,129 @@ void panel_transfer_tests() {
         require(!fk::PanelSnapshot::decode(bad), "invalid sync placement");
     }
 }
+void dashboard_heading_tests() {
+    // The PC and Steam Frame have unrelated room origins. On connection
+    // their head samples can be separated by a turn of about 21 degrees.
+    const fk::Transform identity{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
+    const fk::Transform pc_mount{{{0, 0, 1, -7}, {0, 1, 0, .91}, {-1, 0, 0, 3}}};
+    auto yaw = [](double degrees) {
+        const double a = degrees * std::numbers::pi / 180, c = std::cos(a), s = std::sin(a);
+        return fk::Transform{{{c, 0, s, 0}, {0, 1, 0, 0}, {-s, 0, c, 0}}};
+    };
+    const double pitch = 40 * std::numbers::pi / 180, c = std::cos(pitch), s = std::sin(pitch);
+    const fk::Transform bar{{{1, 0, 0, 0}, {0, c, s, -.11581}, {0, -s, c, .13531}}};
+    auto eye = identity;
+    eye[0][3] = .07;
+    eye[1][3] = .6;
+    eye[2][3] = 1.19;
+    for (double turn : {21.47, -35., 0.}) {
+        for (double right : {0., .01713, -.19}) {
+            auto grip = yaw(right == 0 ? 0 : -12);
+            grip[0][3] = right;
+            grip[1][3] = -.25076;
+            grip[2][3] = .0618;
+            fk::SavedPlacement local{fk::compose(bar, grip), .8069, 91, identity, bar};
+            fk::PanelHandoff frame(false), pc(true);
+            auto opening = frame.snapshot(true, local, eye);
+            auto pc_eye = fk::compose(pc_mount, fk::compose(eye, yaw(turn)));
+            // First the scene appears, then the selected dashboard tab.
+            require(pc.restore(opening, {}, {}, pc_eye).has_value(), "no scene fallback");
+            auto first = pc.restore(opening, pc_mount, {}, pc_eye);
+            require(first.has_value(), "missing keyboard on first PC tab");
+            auto in_dashboard = fk::relative_to(pc_mount, *first);
+            near(in_dashboard[0][3], right,
+                 "first handoff baked the viewer's turn into the lateral offset");
+            fk::SavedPlacement remote{*first, local.width, 56, pc_mount};
+            auto returned = frame.restore(pc.snapshot(true, remote, pc_eye), identity, bar, {});
+            require(returned.has_value(), "missing dashboard-relative return");
+            for (unsigned r = 0; r < 3; ++r) {
+                for (unsigned col = 0; col < 4; ++col) {
+                    near(in_dashboard[r][col], local.transform[r][col],
+                         "viewer turn changed the keyboard placement");
+                    near((*returned)[r][col], local.transform[r][col],
+                         "return to Steam Frame changed a custom placement");
+                }
+            }
+        }
+    }
+}
+void dashboard_return_tests() {
+    const fk::Transform frame_bar{{{1, 0, 0, 1}, {0, .8, -.6, 1.35}, {0, .6, .8, -1}}};
+    const fk::Transform pc_mount{{{0, 0, 1, -7}, {0, 1, 0, .91}, {-1, 0, 0, 3}}};
+    const fk::Transform offset{{{1, 0, 0, .0114}, {0, 1, 0, -.23}, {0, 0, 1, .27}}};
+    auto frame_viewer = frame_bar;
+    frame_viewer[1][3] += .08;
+    auto pc_viewer = pc_mount;
+    pc_viewer[1][3] += .43;
+    fk::PanelHandoff frame(false), pc(true);
+    fk::SavedPlacement local{fk::compose(frame_bar, offset), .94, 91, frame_bar, frame_bar};
+    auto opening = frame.snapshot(true, local, frame_viewer);
+    require(opening.offset && opening.bar_offset, "missing bar offset on departure");
+    auto first = pc.restore(opening, pc_mount, {}, pc_viewer);
+    fk::PanelPlacement origin;
+    origin.recenter(pc_viewer);
+    const auto expected_first = fk::compose(origin.transform(), *opening.offset);
+    require(first.has_value(), "initial transfer missing");
+    for (unsigned r = 0; r < 3; ++r) {
+        for (unsigned col = 0; col < 4; ++col) {
+            near((*first)[r][col], expected_first[r][col], "already aligned handoff moved");
+        }
+    }
+    fk::SavedPlacement remote{*first, local.width, 56, pc_mount};
+    auto check_return = [&](const fk::Transform& expected, const fk::Transform& bar) {
+        auto returning = pc.snapshot(true, remote, pc_viewer);
+        auto decoded = fk::PanelSnapshot::decode(returning.encode());
+        require(decoded && decoded->bar_offset && decoded->width == remote.width &&
+                    decoded->encode() == returning.encode(),
+                "failed to round-trip a calibrated return");
+        auto shifted = frame_viewer;
+        shifted[0][3] -= .0603;
+        shifted[1][3] -= .0516;
+        auto actual = frame.restore(*decoded, bar, bar, shifted);
+        require(actual && *actual == frame.restore(*decoded, bar, bar, {}),
+                "disconnect depended on the final headset pose");
+        auto relative = fk::relative_to(bar, *actual);
+        for (unsigned r = 0; r < 3; ++r) {
+            for (unsigned c = 0; c < 4; ++c) {
+                near(relative[r][c], expected[r][c],
+                     "keyboard shifted relative to the bar on disconnect");
+            }
+        }
+        origin.recenter(shifted);
+        require(frame.restore(*decoded, {}, {}, shifted) ==
+                    fk::compose(origin.transform(), *decoded->offset),
+                "scene without dashboard lost its viewer fallback");
+        auto bad = *decoded;
+        (*bad.bar_offset)[0][3] = 6;
+        require(!fk::PanelSnapshot::decode(bad.encode()), "oversized secondary offset");
+        bad.bar_offset = fk::Transform{};
+        require(!fk::PanelSnapshot::decode(bad.encode()), "non-rigid secondary offset");
+        require(!fk::PanelSnapshot::decode(returning.encode() + " d 1"), "trailing bar data");
+    };
+    check_return(offset, frame_bar);
+    // The PC dashboard reopens across the room. The user slides the
+    // keyboard to the right and resizes it, then ends the stream.
+    auto moved = head();
+    remote.transform = fk::move_with_dashboard(remote.transform, pc_mount, moved);
+    remote.dashboard = moved;
+    pc_viewer = moved;
+    remote.width = 1.22;
+    remote.transform[0][3] += .13;
+    auto changed = offset;
+    changed[0][3] += .13;
+    check_return(changed, fk::compose(pc_mount, frame_bar));
+    auto again = pc.restore(opening, moved, {}, {});
+    require(again.has_value(), "already calibrated dashboard needed another viewer sample");
+    auto carried = fk::move_with_dashboard(*first, pc_mount, moved);
+    for (unsigned r = 0; r < 3; ++r) {
+        for (unsigned c = 0; c < 4; ++c) {
+            near((*again)[r][c], carried[r][c], "a repeated transfer lost dashboard motion");
+        }
+    }
+    pc.reset();
+    require(!pc.restore(opening, moved, {}, {}) && !pc.snapshot(true, remote, pc_viewer).bar_offset,
+            "dashboard calibration leaked between headsets");
+}
 void persistence_tests() {
     TemporaryDirectory temp;
     const auto path = temp.path / "placement.json";
@@ -1827,6 +1950,8 @@ int main() {
         grip_tests();
         trigger_release_tests();
         panel_transfer_tests();
+        dashboard_heading_tests();
+        dashboard_return_tests();
         persistence_tests();
         settle_tests();
         writer_tests();

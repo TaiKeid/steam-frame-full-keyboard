@@ -97,6 +97,53 @@ json_object* write_transform(const Transform& transform) {
     }
     return rows;
 }
+Transform viewer_origin(const Transform& head) {
+    // Preserve the original wire reference: the recentered scene keyboard.
+    PanelPlacement base;
+    base.recenter(head);
+    return base.transform();
+}
+std::optional<Transform> aligned_bar(const Transform& bar, const Transform& eye) {
+    // In PC dashboard coordinates the two centerlines coincide and the bar
+    // tilts about the dashboard's right axis. The initial viewer samples
+    // may disagree in heading. Undo that turn about the eye before taking
+    // the depth, otherwise a sideways glance also pulls the keyboard closer.
+    const double horizontal = std::hypot(bar[0][0], bar[2][0]);
+    const double vertical = std::hypot(bar[1][1], bar[1][2]);
+    if (horizontal < .001 || vertical < .001) {
+        return {}; // No usable heading. Keep the viewer fallback.
+    }
+    const double dx = bar[0][3] - eye[0][3], dz = bar[2][3] - eye[2][3];
+    const double depth = eye[2][3] + (bar[0][0] * dz - bar[2][0] * dx) / horizontal;
+    const double c = bar[1][1] / vertical, s = bar[1][2] / vertical;
+    return Transform{{{1, 0, 0, 0}, {0, c, s, bar[1][3]}, {0, -s, c, depth}}};
+}
+std::optional<Transform> bounded_offset(const Transform& reference, const Transform& pose) {
+    auto offset = relative_to(reference, pose);
+    if (std::hypot(offset[0][3], offset[1][3], offset[2][3]) <= 5) {
+        return offset;
+    }
+    return {};
+}
+std::optional<Transform> read_offset(std::istream& in) {
+    Transform m{};
+    for (auto& row : m) {
+        for (auto& value : row) {
+            if (!(in >> value)) {
+                return {};
+            }
+        }
+    }
+    if (std::hypot(m[0][3], m[1][3], m[2][3]) > 5) {
+        return {};
+    }
+    try {
+        validate_transform(m);
+    } catch (const std::runtime_error&) {
+        return {};
+    }
+    return m;
+}
 } // namespace
 bool panel_pose_changed(const SavedPlacement& before, const SavedPlacement& after) {
     if (before.width != after.width || before.curvature != after.curvature ||
@@ -118,13 +165,69 @@ PanelSnapshot panel_snapshot(bool open, const SavedPlacement& pose,
     PanelSnapshot result{open, pose.width, pose.curvature};
     const auto& reference = pose.dashboard ? pose.dashboard : fallback;
     if (reference) {
-        auto relative = relative_to(*reference, pose.transform);
-        if (std::hypot(relative[0][3], relative[1][3], relative[2][3]) <= 5) {
-            result.offset = relative;
-            result.dashboard = pose.dashboard.has_value();
-        }
+        result.offset = bounded_offset(*reference, pose.transform);
+        result.dashboard = result.offset && pose.dashboard;
     }
     return result;
+}
+std::optional<Transform> PanelHandoff::reference(const std::optional<Transform>& dashboard,
+                                                 const std::optional<Transform>& bar) const {
+    if (!dashboard) {
+        return {};
+    }
+    if (!pc_) {
+        return bar;
+    }
+    if (bar_in_pc_) {
+        return compose(*dashboard, *bar_in_pc_);
+    }
+    return {};
+}
+PanelSnapshot PanelHandoff::snapshot(bool open, const SavedPlacement& pose,
+                                     const Transform& head) const {
+    PanelSnapshot result{open, pose.width, pose.curvature,
+                         bounded_offset(viewer_origin(head), pose.transform)};
+    if (const auto mount = reference(pose.dashboard, pose.dashboard_bar); mount && result.offset) {
+        result.bar_offset = bounded_offset(*mount, pose.transform);
+    }
+    return result;
+}
+std::optional<Transform> PanelHandoff::restore(const PanelSnapshot& panel,
+                                               const std::optional<Transform>& dashboard,
+                                               const std::optional<Transform>& bar,
+                                               const std::optional<Transform>& head) {
+    if (!panel.offset) {
+        return {};
+    }
+    if (panel.dashboard) {
+        if (dashboard) {
+            return compose(*dashboard, *panel.offset);
+        }
+        return {};
+    }
+    if (panel.bar_offset) {
+        if (auto mount = reference(dashboard, bar)) {
+            return compose(*mount, *panel.bar_offset);
+        }
+    }
+    if (!head) {
+        return {};
+    }
+    const auto keyboard = compose(viewer_origin(*head), *panel.offset);
+    if (pc_ && dashboard && panel.bar_offset) {
+        // Both offsets describe the same keyboard. Invert bar-to-keyboard
+        // once to locate the bar in this dashboard's coordinate system.
+        constexpr Transform identity{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
+        const auto estimate =
+            compose(relative_to(*dashboard, keyboard), relative_to(*panel.bar_offset, identity));
+        bar_in_pc_ = aligned_bar(estimate, relative_to(*dashboard, *head));
+        if (bar_in_pc_) {
+            // Apply the user's full offset to the aligned bar on this very
+            // frame, including any deliberate sideways drag or rotation.
+            return compose(compose(*dashboard, *bar_in_pc_), *panel.bar_offset);
+        }
+    }
+    return keyboard;
 }
 std::string PanelSnapshot::encode() const {
     std::ostringstream out;
@@ -133,11 +236,17 @@ std::string PanelSnapshot::encode() const {
     if (width > 0) {
         out << std::fixed << std::setprecision(6) << ' ' << width << ' ' << curvature;
         if (offset) {
-            out << (dashboard ? " d" : " h");
-            for (const auto& row : *offset) {
-                for (double value : row) {
-                    out << ' ' << value;
+            auto write_offset = [&](char kind, const Transform& transform) {
+                out << ' ' << kind;
+                for (const auto& row : transform) {
+                    for (double value : row) {
+                        out << ' ' << value;
+                    }
                 }
+            };
+            write_offset(dashboard ? 'd' : 'h', *offset);
+            if (!dashboard && bar_offset) {
+                write_offset('d', *bar_offset);
             }
         }
     }
@@ -163,23 +272,19 @@ std::optional<PanelSnapshot> PanelSnapshot::decode(const std::string& wire) {
                 return {};
             }
             result.dashboard = kind == 'd';
-            Transform m{};
-            for (auto& row : m) {
-                for (auto& value : row) {
-                    if (!(in >> value)) {
-                        return {};
-                    }
+            result.offset = read_offset(in);
+            if (!result.offset) {
+                return {};
+            }
+            if (!in.eof()) {
+                if (result.dashboard || !(in >> kind) || kind != 'd') {
+                    return {};
+                }
+                result.bar_offset = read_offset(in);
+                if (!result.bar_offset || !in.eof()) {
+                    return {};
                 }
             }
-            if (!in.eof() || std::hypot(m[0][3], m[1][3], m[2][3]) > 5) {
-                return {};
-            }
-            try {
-                validate_transform(m);
-            } catch (const std::runtime_error&) {
-                return {};
-            }
-            result.offset = m;
         }
     }
     return result;

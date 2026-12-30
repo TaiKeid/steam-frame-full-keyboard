@@ -37,6 +37,9 @@ struct PanelSnapshot {
     double width{}, curvature{};
     std::optional<Transform> offset{};
     bool dashboard{};
+    // Optional second reference, relative to Steam Frame's dashboard bar.
+    // The viewer offset still works on older peers and outside the dashboard.
+    std::optional<Transform> bar_offset{};
     std::string encode() const;
     static std::optional<PanelSnapshot> decode(const std::string& wire);
     bool operator==(const PanelSnapshot&) const = default;
@@ -44,6 +47,24 @@ struct PanelSnapshot {
 bool panel_pose_changed(const SavedPlacement& before, const SavedPlacement& after);
 PanelSnapshot panel_snapshot(bool open, const SavedPlacement& pose,
                              const std::optional<Transform>& fallback);
+// A paired PC cannot see Steam Frame's bar. The first handoff locates
+// it relative to the PC dashboard, without sharing either room's origin.
+class PanelHandoff {
+  public:
+    explicit PanelHandoff(bool pc) : pc_(pc) {}
+    void reset() { bar_in_pc_.reset(); }
+    PanelSnapshot snapshot(bool open, const SavedPlacement& pose, const Transform& head) const;
+    std::optional<Transform> restore(const PanelSnapshot& panel,
+                                     const std::optional<Transform>& dashboard,
+                                     const std::optional<Transform>& bar,
+                                     const std::optional<Transform>& head);
+
+  private:
+    bool pc_;
+    std::optional<Transform> bar_in_pc_;
+    std::optional<Transform> reference(const std::optional<Transform>& dashboard,
+                                       const std::optional<Transform>& bar) const;
+};
 std::optional<SavedPlacement> load_placement(const std::filesystem::path& path);
 void save_placement(const std::filesystem::path& path, const SavedPlacement& placement);
 
