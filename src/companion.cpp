@@ -111,6 +111,23 @@ std::optional<std::string> CompanionLink::take() {
     queue_.pop_front();
     return message;
 }
+bool CompanionLink::supersedes_key(Id request, Id target, Id chord) const {
+    // A cancellation or request change that arrived during the wait
+    // must take effect before the deferred down can leave the PC.
+    for (const auto& message : queue_) {
+        std::string_view body = message;
+        const auto op = word(body);
+        Id token{}, id{};
+        if (op == "use" && number(body, token) && token != request) {
+            return true;
+        }
+        if (chord && op == "cancel" && number(body, token) && token == target && number(body, id) &&
+            id == chord) {
+            return true;
+        }
+    }
+    return false;
+}
 // The Steam Frame editor always owns its original model. This short-lived
 // view keeps shared keys, replacing private buttons only with known PC refs.
 ShortcutModel CompanionProfiles::project(const ShortcutModel& local) const {
@@ -493,6 +510,7 @@ void CompanionHost::cancel() {
     text_id_ = offset_ = 0;
 }
 void CompanionHost::release() {
+    deferred_.reset();
     cancel();
     for (bool modifiers : {false, true}) {
         for (auto code : held_) {
@@ -551,6 +569,7 @@ void CompanionHost::focus(CompanionLink& link, bool allowed) {
     }
 }
 bool CompanionHost::accept(CompanionLink& link, std::string_view body, bool allowed, double now) {
+    const auto packet = body;
     const auto op = word(body);
     Id token{};
     if (!number(body, token)) {
@@ -589,6 +608,14 @@ bool CompanionHost::accept(CompanionLink& link, std::string_view body, bool allo
         bar_action(link, op, body);
         return true;
     }
+    const auto defer = [&](std::span<const int> codes, Id chord) {
+        if (codes.empty() || !is_modifier(codes.front()) || !sink_.wait_for_modifier_release(codes)) {
+            return false;
+        }
+        deferred_ = DeferredKey{std::string(packet), codes.front(), chord,
+                                sink_.shortcut_layout_revision(), now + .1};
+        return true;
+    };
     if (op == "up" || op == "down") {
         if (body.empty() || body.size() > 48) {
             return false;
@@ -606,6 +633,11 @@ bool CompanionHost::accept(CompanionLink& link, std::string_view body, bool allo
         } else if (std::find(held_.begin(), held_.end(), code) == held_.end()) {
             if (text_id_) {
                 return false;
+            }
+            // A later modifier (e.g. Alt in Ctrl+Alt+C) can be the
+            // selector. Never extend a repeating non-modifier hold.
+            if (std::all_of(held_.begin(), held_.end(), is_modifier) && defer({&code, 1}, 0)) {
+                return true;
             }
             // Physical holds may intentionally switch layouts. Keep their
             // release path, but withhold a letter that would be misread.
@@ -644,6 +676,9 @@ bool CompanionHost::accept(CompanionLink& link, std::string_view body, bool allo
                 return false;
             }
             codes.push_back(code);
+        }
+        if (!busy() && layout && *layout == sink_.shortcut_layout_revision() && defer(codes, id)) {
+            return true;
         }
         const bool ok =
             !busy() && !codes.empty() && sink_.deliver_shortcut(codes, layout) == Delivery::Success;
@@ -708,10 +743,38 @@ void CompanionHost::tick(CompanionLink* link, bool allowed, double now) {
     if (target_ && app_ && model_revision_ != app_->shortcut_revision_) {
         publish(*link, false);
     }
+    if (deferred_) {
+        const auto chord = deferred_->chord;
+        const bool cancelled = link->supersedes_key(request_, target_, chord);
+        if (cancelled || now >= deferred_->expires ||
+            deferred_->layout != sink_.shortcut_layout_revision()) {
+            deferred_.reset();
+            if (!chord) {
+                // Invalidate the whole gesture. Sending a queued C without
+                // its Ctrl could insert text into the focused application.
+                release();
+                focus(*link, allowed);
+            } else if (!cancelled) {
+                link->send(prefix("result ", request_) + std::to_string(chord) + " 0");
+            }
+        } else if (sink_.modifier_release_pending()) {
+            return;
+        } else {
+            auto prior = std::exchange(deferred_, {});
+            if (!accept(*link, prior->packet, allowed, now)) {
+                stop();
+                link->close();
+                return;
+            }
+        }
+    }
     while (auto body = link->take()) {
         if (!accept(*link, *body, allowed, now)) {
             stop();
             link->close();
+            return;
+        }
+        if (deferred_) {
             return;
         }
     }

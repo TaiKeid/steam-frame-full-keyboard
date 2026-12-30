@@ -122,6 +122,10 @@ class KeySink {
     // The PC may not have seen the group report for the preceding
     // modifiers yet. Check their effect before using a mapped position.
     virtual bool preserves_shortcut_layout(std::span<const int>, int) const { return true; }
+    // Companion owns the unsent tap or physical down. The sink checks
+    // the whole sequence once and collects any ordered reply in pump().
+    virtual bool wait_for_modifier_release(std::span<const int>) { return false; }
+    virtual bool modifier_release_pending() const { return false; }
     // A shortcut button can submit a balanced tap as one operation. The
     // companion waits for a host receipt before advancing to the next step.
     virtual bool acknowledges_shortcuts() const { return false; }

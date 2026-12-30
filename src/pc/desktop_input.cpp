@@ -1,6 +1,7 @@
 #include "desktop_input.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <cstdlib>
 #include <fcntl.h>
@@ -224,6 +225,37 @@ void DesktopInput::key(int code, bool pressed) {
     ei_device_frame(keyboard_, ei_now(connection_));
 }
 
+std::uint64_t DesktopInput::send_ping() {
+    // libei assigns increasing IDs at creation. Issue all pings here
+    // immediately so ID order matches the order of requests on this seat.
+    auto* ping = ei_new_ping(connection_);
+    last_ping_ = ei_ping_get_id(ping);
+    ei_ping(ping);
+    ei_ping_unref(ping);
+    return *last_ping_;
+}
+
+void DesktopInput::note_release(xkb_mod_mask_t modifiers) {
+    released_mods_ |= modifiers;
+    release_sync_.reset();
+    for (auto bits = modifiers; bits; bits &= bits - 1) {
+        released_after_[static_cast<std::size_t>(std::countr_zero(bits))] = last_ping_;
+    }
+}
+
+void DesktopInput::confirm_releases(std::uint64_t reply) {
+    for (auto bits = released_mods_; bits; bits &= bits - 1) {
+        const auto bit = static_cast<std::size_t>(std::countr_zero(bits));
+        const auto before = released_after_[bit];
+        if (!before || reply > *before) {
+            released_mods_ &= ~(xkb_mod_mask_t{1} << bit);
+        }
+    }
+    if (release_sync_ && reply >= *release_sync_) {
+        release_sync_.reset();
+    }
+}
+
 void DesktopInput::reconcile_physical_state(xkb_mod_mask_t depressed_mods, bool first) {
     auto* probe = physical_state_.get();
     // A mask update alone leaves XKB's per-key modifier counts intact.
@@ -248,6 +280,36 @@ void DesktopInput::reconcile_physical_state(xkb_mod_mask_t depressed_mods, bool 
     xkb_state_update_mask(
         probe, depressed_mods, xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LATCHED),
         xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LOCKED), depressed, latched, locked);
+}
+
+xkb_mod_mask_t DesktopInput::held_selector_modifiers(int released_code) const {
+    // Normal delivery extracts the released key first. release_all walks the map in place.
+    xkb_mod_mask_t modifiers = 0;
+    for (const auto& [code, held] : held_) {
+        if (code != released_code && held.possible_selector && !held.probe_released) {
+            modifiers |= held.modifiers;
+        }
+    }
+    return modifiers;
+}
+
+bool DesktopInput::probe_layout_key(xkb_keycode_t position, xkb_mod_mask_t depressed,
+                                    PhysicalPress& press) const {
+    KeyState trial(xkb_state_new(keymap_.get()), xkb_state_unref);
+    if (!trial) {
+        press.layout_release = true;
+        return true;
+    }
+    xkb_state_update_mask(trial.get(), depressed,
+                          xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LATCHED),
+                          xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LOCKED), 0, 0, group_);
+    const auto down = xkb_state_update_key(trial.get(), position, XKB_KEY_DOWN);
+    const auto up = xkb_state_update_key(trial.get(), position, XKB_KEY_UP);
+    // Keep the release requirement from any plausible interpretation of this press.
+    if (up & XKB_STATE_LAYOUT_EFFECTIVE) {
+        press.layout_release = true;
+    }
+    return down & XKB_STATE_LAYOUT_EFFECTIVE;
 }
 
 void DesktopInput::physical_key(int code, bool pressed, PhysicalPress& press) {
@@ -285,43 +347,42 @@ void DesktopInput::physical_key(int code, bool pressed, PhysicalPress& press) {
         reconcile_physical_state(predicted, first);
     }
     const auto position = static_cast<xkb_keycode_t>(code + 8);
-    // Left and right keys can share a bit. A new down might claim
-    // a bit already set at the last reply, so a mask diff alone cannot
-    // tell which presses are still awaiting their own feedback.
-    bool reasserted = false;
+    // XKB counts both Shift keys even though the second down doesn't
+    // change the mask. Track shared bits even before the first reply.
+    bool sync_modifiers = false;
     if (first) {
         confirmed_mods_ = 0;
-    } else if (pressed && confirmed_mods_ && !layout_sync_) {
-        KeyState newer(xkb_state_new(keymap_.get()), xkb_state_unref);
-        if (newer) {
-            xkb_state_update_mask(newer.get(), predicted & ~confirmed_mods_, latched_mods, locked_mods,
-                                  0, 0, group_);
-            xkb_state_update_key(newer.get(), position, XKB_KEY_DOWN);
-            press.modifiers =
-                confirmed_mods_ & xkb_state_serialize_mods(newer.get(), XKB_STATE_MODS_DEPRESSED);
-            reasserted = press.modifiers != 0;
-        } else {
-            reasserted = true;
-        }
-    }
-    // A PC modifier can turn this press into a group switch even when
-    // the reported group is unchanged. Its release won't come through
-    // physical_key(), so never import that hold into the persistent probe.
-    bool external_switch = false;
-    if (!pressed) {
-        external_switch = press.layout_release;
-    } else if ((reported & ~predicted) || (layout_sync_ && sticky_changed)) {
+    } else if (pressed && predicted) {
         KeyState trial(xkb_state_new(keymap_.get()), xkb_state_unref);
         if (trial) {
-            xkb_state_update_mask(trial.get(), reported | predicted, latched_mods, locked_mods, 0, 0,
-                                  group_);
-            external_switch =
-                xkb_state_update_key(trial.get(), position, XKB_KEY_DOWN) & XKB_STATE_LAYOUT_EFFECTIVE;
-            press.layout_release =
-                xkb_state_update_key(trial.get(), position, XKB_KEY_UP) & XKB_STATE_LAYOUT_EFFECTIVE;
+            // Put the active modifiers in the trial's locked mask to
+            // select the same key level with an empty depressed mask.
+            xkb_state_update_mask(trial.get(), 0, 0,
+                                  xkb_state_serialize_mods(probe, XKB_STATE_MODS_EFFECTIVE), 0, 0,
+                                  xkb_state_serialize_layout(probe, XKB_STATE_LAYOUT_EFFECTIVE));
+            xkb_state_update_key(trial.get(), position, XKB_KEY_DOWN);
+            press.modifiers =
+                predicted & xkb_state_serialize_mods(trial.get(), XKB_STATE_MODS_DEPRESSED);
+            // Only a previously confirmed bit needs protection from a
+            // delayed clear. Pending pings are renewed below on every down.
+            sync_modifiers = (press.modifiers & confirmed_mods_) != 0;
         } else {
-            external_switch = true;
-            press.layout_release = true;
+            sync_modifiers = confirmed_mods_ != 0;
+        }
+    }
+    auto disputed = layout_sync_ ? layout_sync_->disputed : 0;
+    bool external_switch = press.layout_release;
+    if (pressed) {
+        // PC-only modifiers have no matching local release. Keep them
+        // out of the persistent probe and try their effects separately.
+        const auto combined = reported | predicted;
+        if ((reported & ~predicted) || (layout_sync_ && sticky_changed)) {
+            external_switch = probe_layout_key(position, combined, press);
+        }
+        // Both masks can still say Shift after its real owner went up.
+        // Plain Menu can select a temporary layout where Shift+Menu cannot.
+        if (combined & disputed) {
+            external_switch |= probe_layout_key(position, combined & ~disputed, press);
         }
     }
     const auto changed =
@@ -331,23 +392,42 @@ void DesktopInput::physical_key(int code, bool pressed, PhysicalPress& press) {
     if (pressed) {
         if (changed &
             (XKB_STATE_LAYOUT_DEPRESSED | XKB_STATE_LAYOUT_LATCHED | XKB_STATE_LAYOUT_LOCKED)) {
-            // The trial without the other modifiers can see a normal
-            // modifier where the persistent probe saw a layout selector.
+            // Keep real layout actions until their matching release.
             press.modifiers = 0;
         } else if (changed & XKB_STATE_MODS_DEPRESSED) {
             press.modifiers |= xkb_state_serialize_mods(probe, XKB_STATE_MODS_DEPRESSED) & ~predicted;
         }
-    } else if (confirmed_mods_) {
-        confirmed_mods_ &= xkb_state_serialize_mods(probe, XKB_STATE_MODS_DEPRESSED);
+        press.possible_selector = press.modifiers && (external_switch || press.layout_release);
+    } else if (confirmed_mods_ || press.modifiers) {
+        const auto remaining = xkb_state_serialize_mods(probe, XKB_STATE_MODS_DEPRESSED);
+        confirmed_mods_ &= remaining;
+        if (!press.probe_released && (press.modifiers & ~remaining)) {
+            note_release(press.modifiers & ~remaining);
+        }
+        // A report can confirm Shift without telling us which Shift supplied it.
+        // The remaining Shift might only be a layout selector. Cover this release
+        // even if the previous ping is still in flight, before Menu can switch groups.
+        const auto shared = press.probe_released ? 0 : press.modifiers & remaining;
+        if (shared || disputed) {
+            disputed = (disputed | shared) & remaining & held_selector_modifiers(code);
+            sync_modifiers = (shared & disputed) != 0;
+        }
+        press.possible_selector = false;
     }
-    if (reasserted || external_switch || (changed & XKB_STATE_LAYOUT_EFFECTIVE) ||
-        (pressed && layout_sync_)) {
+    const bool layout_changed = external_switch || (changed & XKB_STATE_LAYOUT_EFFECTIVE);
+    if (sync_modifiers || layout_changed || (pressed && layout_sync_)) {
         // While a switch is in flight, cover each new down with the
         // latest ping. An earlier pong cannot retire a newer modifier.
-        auto* ping = ei_new_ping(connection_);
-        layout_sync_ = ei_ping_get_id(ping);
-        ei_ping(ping);
-        ei_ping_unref(ping);
+        const bool release_only =
+            !pressed && !layout_changed && (!layout_sync_ || layout_sync_->release_only);
+        layout_sync_ = LayoutSync{send_ping(), disputed, release_only};
+    } else if (layout_sync_) {
+        layout_sync_->disputed = disputed;
+        // No intervening down or layout-changing release. Once the last
+        // possible selector is up, the confirmed layout is safe to use.
+        if (layout_sync_->release_only && !disputed) {
+            layout_sync_.reset();
+        }
     }
 }
 
@@ -364,6 +444,8 @@ void DesktopInput::release_all() {
     }
     held_.clear();
     confirmed_mods_ = 0;
+    released_mods_ = 0;
+    release_sync_.reset();
 }
 void DesktopInput::disconnect() {
     cancel_text();
@@ -395,6 +477,7 @@ void DesktopInput::end(Status reason) {
     }
     physical_state_.reset();
     layout_sync_.reset();
+    last_ping_.reset();
     state_.reset();
     keymap_.reset();
     focus_ = {};
@@ -406,7 +489,8 @@ void DesktopInput::end(Status reason) {
 void DesktopInput::device_event(ei_event* event) {
     if (ei_event_get_type(event) == EI_EVENT_PONG) {
         const auto id = ei_ping_get_id(ei_event_pong_get_ping(event));
-        if (layout_sync_ == id) {
+        confirm_releases(id);
+        if (layout_sync_ && layout_sync_->id == id) {
             layout_sync_.reset();
             if (physical_state_ && !held_.empty()) {
                 // The compositor may have used a held key as a selector
@@ -473,7 +557,9 @@ void DesktopInput::device_event(ei_event* event) {
                 // remote selector. Honor a later clear only for bits the
                 // last reply covered, never an unconfirmed local down.
                 const auto cleared = confirmed_mods_ & ~info.depressed;
-                if (cleared && !layout_sync_ && physical_state_) {
+                // A release-only ping covers no new downs and may be
+                // retired without a pong. Don't lose clears in that gap.
+                if (cleared && (!layout_sync_ || layout_sync_->release_only) && physical_state_) {
                     const auto predicted =
                         xkb_state_serialize_mods(physical_state_.get(), XKB_STATE_MODS_DEPRESSED);
                     confirmed_mods_ &= info.depressed;
@@ -669,6 +755,32 @@ FocusedApp DesktopInput::focused_app() const {
     return result;
 }
 
+bool DesktopInput::wait_for_modifier_release(std::span<const int> codes) {
+    if (codes.empty() || !released_mods_ || layout_sync_ || !state_) {
+        return false;
+    }
+    // The selector may be later in a saved tap, or a separate physical
+    // down after modifiers we have already sent. Keep those holds in
+    // both trials even if the compositor hasn't reported them yet.
+    const auto reported = xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_DEPRESSED);
+    const auto latched = xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LATCHED);
+    const auto local = physical_state_ && !held_.empty()
+                           ? xkb_state_serialize_mods(physical_state_.get(), XKB_STATE_MODS_DEPRESSED)
+                           : 0;
+    const auto modifiers = codes.first(codes.size() - 1);
+    if (shortcut_stable(modifiers, codes.back(), local | reported | released_mods_, latched) ==
+        shortcut_stable(modifiers, codes.back(), local | (reported & ~released_mods_), latched)) {
+        return false;
+    }
+    // A cancelled tap can leave a ping in flight. Reuse it only when
+    // this new sequence actually depends on the disputed modifiers.
+    if (!release_sync_) {
+        release_sync_ = send_ping();
+        ei_dispatch(connection_);
+    }
+    return true;
+}
+
 bool DesktopInput::preserves_shortcut_layout(std::span<const int> held, int trigger) const {
     if (layout_sync_) {
         return false;
@@ -676,25 +788,38 @@ bool DesktopInput::preserves_shortcut_layout(std::span<const int> held, int trig
     if (held.empty()) {
         return true;
     }
-    // The compositor can process all downs before reporting a single
-    // modifier change. Replay our physical presses in order on a private
-    // state, starting from the last known group and locks. Some options
-    // switch on release, so check both edges of the chord.
     if (!state_ || !keymap_) {
         return false;
     }
+    // Physical holds already contributed to the PC report. Replay them
+    // from neutral once, without counting the same modifiers twice.
+    if (!shortcut_stable(held, trigger, 0, 0)) {
+        return false;
+    }
+    if (!held_.empty()) {
+        return true;
+    }
+    // A recorded tap hasn't sent anything yet. Account for the PC's
+    // own modifiers on every edge, including a latched Shift by itself.
+    const auto depressed = xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_DEPRESSED);
+    const auto latched = xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LATCHED);
+    return (!depressed && !latched) || shortcut_stable(held, trigger, depressed, latched);
+}
+
+bool DesktopInput::shortcut_stable(std::span<const int> held, int trigger, xkb_mod_mask_t depressed,
+                                   xkb_mod_mask_t latched) const {
     KeyState trial(xkb_state_new(keymap_.get()), xkb_state_unref);
     if (!trial) {
         return false;
     }
     const auto locks = xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LOCKED);
     const auto group = xkb_state_serialize_layout(state_.get(), XKB_STATE_LAYOUT_EFFECTIVE);
-    xkb_state_update_mask(trial.get(), 0, 0, locks, 0, 0, group);
+    xkb_state_update_mask(trial.get(), depressed, latched, locks, 0, 0, group);
     const auto stable = [&](int code, xkb_key_direction edge) {
         xkb_state_update_key(trial.get(), static_cast<xkb_keycode_t>(code + 8), edge);
         return xkb_state_serialize_layout(trial.get(), XKB_STATE_LAYOUT_EFFECTIVE) == group &&
                xkb_state_serialize_mods(trial.get(), XKB_STATE_MODS_LOCKED) == locks &&
-               !xkb_state_serialize_mods(trial.get(), XKB_STATE_MODS_LATCHED);
+               !(xkb_state_serialize_mods(trial.get(), XKB_STATE_MODS_LATCHED) & ~latched);
     };
     for (const int code : held) {
         if (is_modifier(code) && !stable(code, XKB_KEY_DOWN)) {
@@ -773,11 +898,8 @@ Delivery DesktopInput::unicode_modifiers() {
     if (!modified && !layout_sync_) {
         return Delivery::Success;
     }
-    auto* ping = ei_new_ping(connection_);
-    entry_->modifier_sync = ei_ping_get_id(ping);
+    entry_->modifier_sync = send_ping();
     entry_->sync_deadline = Clock::now() + std::chrono::milliseconds(250);
-    ei_ping(ping);
-    ei_ping_unref(ping);
     ei_dispatch(connection_);
     return Delivery::Waiting;
 }

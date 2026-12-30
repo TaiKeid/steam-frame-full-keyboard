@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fstream>
 #include <glib.h>
+#include <initializer_list>
 #include <iostream>
 #include <json-c/json.h>
 #include <libeis.h>
@@ -956,6 +957,323 @@ void companion_group_switch() {
     }
 }
 
+void companion_copy_after_shift() {
+    enum class Case {
+        Copy,
+        LateShift,
+        Mirrored,
+        PcShift,
+        PcSwitch,
+        Cancel,
+        Focus,
+        Layout,
+        Timeout,
+        Disconnect,
+        Request
+    };
+    for (auto scenario :
+         {Case::Copy, Case::LateShift, Case::Mirrored, Case::PcShift, Case::Cancel, Case::PcSwitch,
+          Case::Focus, Case::Layout, Case::Timeout, Case::Disconnect, Case::Request}) {
+        const bool mirrored = scenario == Case::Mirrored;
+        const bool chord = mirrored || scenario == Case::PcShift || scenario == Case::Cancel;
+        Receiver r;
+        r.layout = "us,fr";
+        r.options = mirrored ? "grp:lctrl_lshift_toggle" : "grp:ctrl_shift_toggle";
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        CompanionHost host(input);
+        CompanionClient client;
+        CompanionLink* other{};
+        CompanionLink frame([&](auto& data) { other->event("play-data", data.substr(10), 1); });
+        CompanionLink pc([&](auto& data) { frame.event("play-data", data.substr(10), 1); });
+        other = &pc;
+        frame.begin("test", 1);
+        pc.begin("test", 1);
+        double now = 1;
+        std::uint64_t request = 9;
+        const auto tick = [&] {
+            client.update(&frame, request, now);
+            host.tick(&pc, true, now);
+            client.update(&frame, request, now);
+        };
+        const auto send = [&](int code) {
+            check(client.key(std::abs(code), code > 0), "queue companion selection or shortcut");
+        };
+        constexpr unsigned ctrl = 1u << 2, shift = 1u;
+        const auto report = [&](unsigned mods, unsigned group) {
+            eis_device_keyboard_send_xkb_modifiers(r.keyboard, mods, 0, 0, group);
+            r.dispatch();
+        };
+        tick();
+        if (mirrored) {
+            // PC Ctrl turns Left Shift into a selector. Right Shift owns
+            // the reported bit. Left Ctrl is itself a selector with Shift.
+            report(ctrl, 0);
+            send(KEY_RIGHTSHIFT);
+            tick();
+            report(ctrl | shift, 0);
+            send(KEY_LEFTSHIFT);
+            tick();
+            report(ctrl | shift, 1);
+            r.until([&] {
+                tick();
+                return input.preserves_shortcut_layout({}, KEY_Q) &&
+                       client.shortcut_code(XKB_KEY_a, 0) == KEY_Q;
+            });
+            report(shift, 1);
+            send(-KEY_RIGHTSHIFT);
+            send(-KEY_LEFTSHIFT);
+        } else {
+            send(KEY_LEFTSHIFT);
+            send(KEY_RIGHT);
+            tick();
+            if (scenario != Case::LateShift) {
+                report(shift, 0);
+            }
+            send(-KEY_RIGHT);
+            send(-KEY_LEFTSHIFT);
+        }
+        // All releases and the next shortcut reach the host in a single batch.
+        const int letter = mirrored ? KEY_Q : KEY_C;
+        if (chord) {
+            check(client.chord(17, {KEY_LEFTCTRL, letter}, client.key_layout(letter)),
+                  "submit recorded shortcut after Shift");
+        } else {
+            for (const int edge : {KEY_LEFTCTRL, KEY_C, -KEY_C, -KEY_LEFTCTRL}) {
+                send(edge);
+            }
+        }
+        tick();
+        if (mirrored) {
+            auto earlier = r.dispatch(true);
+            check(earlier != nullptr, "missing shared release check");
+        }
+        auto sync = r.dispatch(true);
+        check(sync && host.busy(), "shortcut did not wait for release feedback");
+        const Keys selection = mirrored ? Keys{{KEY_RIGHTSHIFT, true},
+                                               {KEY_LEFTSHIFT, true},
+                                               {KEY_RIGHTSHIFT, false},
+                                               {KEY_LEFTSHIFT, false}}
+                                        : Keys{{KEY_LEFTSHIFT, true},
+                                               {KEY_RIGHT, true},
+                                               {KEY_RIGHT, false},
+                                               {KEY_LEFTSHIFT, false}};
+        if (scenario == Case::LateShift) {
+            report(shift, 0);
+        }
+        tick();
+        r.dispatch();
+        check(r.keys == selection && host.busy(), "sent Ctrl before the release reply");
+        if (scenario == Case::Focus) {
+            ++r.focus.serial;
+        } else if (scenario == Case::Cancel) {
+            client.cancel();
+        } else if (scenario == Case::Timeout) {
+            now += .15;
+            tick();
+        } else if (scenario == Case::Disconnect) {
+            pc.lost();
+        } else if (scenario == Case::Request) {
+            request = 10;
+            client.update(&frame, request, now);
+        }
+        const bool pc_shift = scenario == Case::PcShift || scenario == Case::PcSwitch;
+        report(pc_shift ? shift : 0, mirrored || scenario == Case::Layout ? 1 : 0);
+        sync.reset();
+        r.until([&] {
+            tick();
+            return !host.busy();
+        });
+        r.dispatch();
+        const bool delivered = mirrored || scenario == Case::Copy || scenario == Case::LateShift;
+        Keys expected = selection;
+        if (delivered) {
+            expected.insert(
+                expected.end(),
+                {{KEY_LEFTCTRL, true}, {letter, true}, {letter, false}, {KEY_LEFTCTRL, false}});
+        } else if (scenario == Case::PcSwitch) {
+            // Physical Ctrl can intentionally switch the layout, but a
+            // letter mapped for the previous layout must not follow it.
+            expected.insert(expected.end(), {{KEY_LEFTCTRL, true}, {KEY_LEFTCTRL, false}});
+        }
+        check(r.keys == expected, "wrong shortcut or stray key after delayed Shift feedback");
+        if (chord && scenario != Case::Cancel) {
+            check(client.result(17) == delivered, "wrong delayed shortcut result");
+        }
+    }
+}
+
+// A private PC seat with both ends of the Companion link. The caller
+// controls when EIS reports and ordered replies reach the host.
+struct CompanionKeys {
+    Receiver r;
+    Input input{r.connect(), [this] { return r.focus; }};
+    CompanionHost host{input};
+    CompanionClient client;
+    CompanionLink frame{[this](const auto& data) { pc.event("play-data", data.substr(10), 1); }};
+    CompanionLink pc{[this](const auto& data) { frame.event("play-data", data.substr(10), 1); }};
+    explicit CompanionKeys(const char* options) {
+        r.layout = "us,fr";
+        r.options = options;
+        r.ready(input);
+        frame.begin("test", 1);
+        pc.begin("test", 1);
+        tick();
+        client.take_reset();
+    }
+    void tick(double now = 1) {
+        client.update(&frame, 9, now);
+        host.tick(&pc, true, now);
+        client.update(&frame, 9, now);
+    }
+    void keys(std::initializer_list<int> edges) {
+        for (const int edge : edges) {
+            check(client.key(std::abs(edge), edge > 0), "queue companion key");
+        }
+    }
+    void report(unsigned depressed, unsigned group = 0, unsigned latched = 0) {
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, depressed, latched, 0, group);
+        r.dispatch();
+    }
+    void select() {
+        keys({KEY_LEFTSHIFT, KEY_RIGHT, -KEY_RIGHT});
+        tick();
+        report(1u);
+        r.keys.clear();
+        keys({-KEY_LEFTSHIFT});
+    }
+};
+
+void later_shortcut_modifier() {
+    for (const bool real_shift : {false, true}) {
+        CompanionKeys k("grp:ctrl_shift_toggle");
+        k.select();
+        check(k.client.chord(11, {KEY_LEFTALT, KEY_LEFTCTRL, KEY_C}, k.client.key_layout(KEY_C)),
+              "submit Alt then Ctrl");
+        k.tick();
+        auto sync = k.r.dispatch(true);
+        check(sync && k.r.keys == Keys{{KEY_LEFTSHIFT, false}},
+              "saved tap sent Alt before checking Ctrl");
+        k.report(real_shift ? 1u : 0);
+        sync.reset();
+        k.r.until([&] {
+            k.tick();
+            return !k.host.busy();
+        });
+        k.r.dispatch();
+        Keys expected{{KEY_LEFTSHIFT, false}};
+        if (!real_shift) {
+            expected.insert(expected.end(), {{KEY_LEFTALT, true},
+                                             {KEY_LEFTCTRL, true},
+                                             {KEY_C, true},
+                                             {KEY_C, false},
+                                             {KEY_LEFTCTRL, false},
+                                             {KEY_LEFTALT, false}});
+        }
+        check(k.client.result(11) == !real_shift && k.r.keys == expected,
+              "wrong saved shortcut after delayed or real Shift");
+    }
+    {
+        CompanionKeys k("grp:ctrl_shift_toggle");
+        k.report(0, 0, 1u);
+        check(k.client.chord(12, {KEY_LEFTCTRL, KEY_A}, k.client.key_layout(KEY_A)),
+              "submit Ctrl+A with latched Shift");
+        k.tick();
+        k.r.dispatch();
+        check(k.client.result(12) == false && k.r.keys.empty(),
+              "latched PC Shift allowed a recorded layout switch");
+    }
+    for (const bool disconnect : {false, true}) {
+        CompanionKeys k("grp:alt_shift_toggle");
+        k.select();
+        k.keys({KEY_LEFTCTRL, KEY_LEFTALT, KEY_C, -KEY_C, -KEY_LEFTALT, -KEY_LEFTCTRL});
+        k.tick();
+        auto sync = k.r.dispatch(true);
+        Keys expected{{KEY_LEFTSHIFT, false}, {KEY_LEFTCTRL, true}};
+        check(sync && k.r.keys == expected, "physical Alt did not wait after Ctrl");
+        if (disconnect) {
+            k.pc.lost();
+        }
+        k.report(1u << 2);
+        sync.reset();
+        k.r.until([&] {
+            k.tick();
+            return !k.host.busy();
+        });
+        k.r.dispatch();
+        if (!disconnect) {
+            expected.insert(expected.end(),
+                            {{KEY_LEFTALT, true}, {KEY_C, true}, {KEY_C, false}, {KEY_LEFTALT, false}});
+        }
+        expected.emplace_back(KEY_LEFTCTRL, false);
+        check(k.r.keys == expected, "lost physical shortcut or stranded Ctrl during Alt wait");
+    }
+}
+
+void ordered_modifier_releases() {
+    for (const bool newer : {false, true}) {
+        CompanionKeys k("grp:ctrl_shift_toggle,grp:menu_toggle");
+        k.select();
+        k.keys({KEY_COMPOSE, -KEY_COMPOSE});
+        k.tick();
+        auto menu = k.r.dispatch(true);
+        check(menu != nullptr, "missing Menu check after selection");
+        k.report(0, 1);
+        if (newer) {
+            // The new Shift down renews the layout check, but its up is
+            // later than both pings. Neither reply can cover that release.
+            k.keys({KEY_LEFTSHIFT, -KEY_LEFTSHIFT});
+            k.tick();
+            auto down = k.r.dispatch(true);
+            check(down != nullptr, "missing Shift check during Menu switch");
+            menu.reset();
+            k.report(1u, 1);
+            down.reset();
+        } else {
+            menu.reset();
+        }
+        k.r.until([&] {
+            k.tick();
+            return k.input.preserves_shortcut_layout({}, KEY_C) &&
+                   k.client.shortcut_code(XKB_KEY_a, 0) == KEY_Q;
+        });
+        k.r.keys.clear();
+        k.keys({KEY_LEFTCTRL, KEY_C, -KEY_C, -KEY_LEFTCTRL});
+        k.tick();
+        auto release = k.r.dispatch(true);
+        check(bool(release) == newer && k.host.busy() == newer,
+              "layout reply settled the wrong Shift release");
+        if (newer) {
+            check(k.r.keys.empty(), "Ctrl preceded the newer Shift clear");
+            k.report(0, 1);
+            release.reset();
+            k.r.until([&] {
+                k.tick();
+                return !k.host.busy();
+            });
+            k.r.dispatch();
+        }
+        check(k.r.keys ==
+                  Keys{{KEY_LEFTCTRL, true}, {KEY_C, true}, {KEY_C, false}, {KEY_LEFTCTRL, false}},
+              "Copy lost after Menu confirmation");
+    }
+
+    CompanionKeys k("grp:ctrl_shift_toggle");
+    k.select();
+    check(k.client.chord(13, {KEY_LEFTCTRL, KEY_A}, k.client.key_layout(KEY_A)),
+          "queue shortcut before cancellation");
+    k.tick();
+    auto release = k.r.dispatch(true);
+    check(release != nullptr, "missing cancellable Shift wait");
+    k.client.cancel();
+    k.keys({KEY_LEFTMETA, -KEY_LEFTMETA});
+    k.tick();
+    k.r.dispatch();
+    check(!k.host.busy() &&
+              k.r.keys == Keys{{KEY_LEFTSHIFT, false}, {KEY_LEFTMETA, true}, {KEY_LEFTMETA, false}},
+          "cancelled Ctrl wait delayed an unrelated Meta tap");
+}
+
 void layout_switch_after_pause() {
     for (bool ctrl : {false, true}) {
         for (bool pause : {false, true}) {
@@ -1307,6 +1625,227 @@ void confirmed_layout_modifier(bool overlap, bool tap_right_shift) {
         check(r.keys == expected && input.shortcut_code(XKB_KEY_a, 0) == (menu ? KEY_A : KEY_Q),
               "unexpected shortcut or layout after Shift release");
     }
+}
+
+void overlapping_remote_shifts() {
+    enum class Sequence { BothBeforeReply, ReplyBetween, OnlyRightSwitches };
+    for (auto sequence :
+         {Sequence::BothBeforeReply, Sequence::ReplyBetween, Sequence::OnlyRightSwitches}) {
+        for (bool menu : {false, true}) {
+            Receiver r;
+            r.layout = "us,fr";
+            const bool both = sequence != Sequence::OnlyRightSwitches;
+            r.options = both ? "grp:ctrl_shift_toggle,grp:menu_toggle"
+                             : "grp:rctrl_rshift_toggle,grp:menu_toggle";
+            Input input(r.connect(), [&] { return r.focus; });
+            r.ready(input);
+            constexpr unsigned ctrl = 1u << 2, shift = 1u;
+            const auto report = [&](unsigned mods, unsigned group) {
+                eis_device_keyboard_send_xkb_modifiers(r.keyboard, mods, 0, 0, group);
+                r.dispatch();
+                check(input.pump(), "missing overlapping Shift report");
+            };
+            // PC Ctrl makes either both Shifts or just Right Shift switch
+            // layouts. In the latter case Left Shift stays a real modifier.
+            report(ctrl, both ? 1 : 0);
+            input.send(KEY_LEFTSHIFT, 1);
+            auto first = r.dispatch(true);
+            check(bool(first) == both, "unexpected first Shift sync");
+            report(both ? ctrl : ctrl | shift, 0);
+            if (sequence == Sequence::ReplyBetween) {
+                first.reset();
+                r.until([&] { return input.pump() && input.preserves_shortcut_layout({}, KEY_A); });
+            }
+            input.send(KEY_RIGHTSHIFT, 1);
+            auto second = r.dispatch(true);
+            check(second != nullptr, "missing second Shift sync");
+            report(both ? ctrl : ctrl | shift, 1);
+            first.reset();
+            second.reset();
+            r.until([&] {
+                return input.pump() && input.preserves_shortcut_layout({}, KEY_Q) &&
+                       input.shortcut_code(XKB_KEY_a, 0) == KEY_Q;
+            });
+            report(both ? 0 : shift, 1); // Release PC Ctrl.
+            input.send(KEY_LEFTSHIFT, 0);
+            report(0, 1);
+            r.until([&] { return input.pump() && input.preserves_shortcut_layout({}, KEY_Q); });
+            // Retapping Left Shift must not revive the count for Right Shift.
+            input.send(KEY_LEFTSHIFT, 1);
+            report(shift, 1);
+            input.send(KEY_LEFTSHIFT, 0);
+            report(0, 1);
+            const auto french = input.shortcut_layout_revision();
+            const int next = menu ? KEY_COMPOSE : KEY_RIGHTCTRL;
+            input.send(next, 1);
+            input.send(next, 0);
+            input.send(KEY_RIGHTSHIFT, 0);
+            const auto result = input.deliver_shortcut({KEY_LEFTCTRL, KEY_Q}, french);
+            check(result == (menu ? Delivery::Failure : Delivery::Success),
+                  menu ? "overlapping Shifts hid Menu switch" : "overlapping Shifts blocked Ctrl+A");
+            r.dispatch();
+            Keys expected{{KEY_LEFTSHIFT, true}, {KEY_RIGHTSHIFT, true}, {KEY_LEFTSHIFT, false},
+                          {KEY_LEFTSHIFT, true}, {KEY_LEFTSHIFT, false}, {next, true},
+                          {next, false},         {KEY_RIGHTSHIFT, false}};
+            if (!menu) {
+                expected.insert(
+                    expected.end(),
+                    {{KEY_LEFTCTRL, true}, {KEY_Q, true}, {KEY_Q, false}, {KEY_LEFTCTRL, false}});
+            }
+            check(r.keys == expected, "unexpected key or lost release after overlapping Shifts");
+        }
+    }
+}
+
+enum class AfterShiftRelease { Shortcut, ToggleMenu, HoldToggle, HoldTemporary };
+
+void delayed_shared_shift_release(AfterShiftRelease action) {
+    for (const bool pending : {false, true}) {
+        Receiver r;
+        r.layout = "us,fr";
+        const bool temporary = action == AfterShiftRelease::HoldTemporary;
+        r.options = temporary ? "grp:rctrl_rshift_toggle,grp:menu_switch"
+                              : "grp:rctrl_rshift_toggle,grp:menu_toggle";
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        constexpr unsigned shift = 1u, ctrl = 1u << 2;
+        const auto report = [&](unsigned mods, unsigned group) {
+            eis_device_keyboard_send_xkb_modifiers(r.keyboard, mods, 0, 0, group);
+            r.dispatch();
+            check(input.pump(), "missing mixed Shift report");
+        };
+        // Only Left Shift supplies the Shift bit. PC Ctrl turns Right Shift
+        // into a selector, even though both count as Shift in the local probe.
+        report(ctrl, 0);
+        input.send(KEY_LEFTSHIFT, 1);
+        report(ctrl | shift, 0);
+        input.send(KEY_RIGHTSHIFT, 1);
+        auto selector = r.dispatch(true);
+        check(selector != nullptr, "missing Right Shift sync");
+        report(ctrl | shift, 1);
+        if (!pending) {
+            selector.reset();
+            r.until([&] { return input.pump() && input.preserves_shortcut_layout({}, KEY_Q); });
+        }
+        report(shift, 1);
+        check(input.shortcut_code(XKB_KEY_a, 0) == KEY_Q, "missing French layout");
+        const auto french = input.shortcut_layout_revision();
+        input.send(KEY_LEFTSHIFT, 0);
+        auto release = r.dispatch(true);
+        check(release != nullptr, "mixed Shift release had no sync");
+        selector.reset();
+        eis_dispatch(r.server);
+        check(input.pump() && !input.preserves_shortcut_layout({}, KEY_Q),
+              "selector reply cleared the newer release guard");
+
+        if (action == AfterShiftRelease::Shortcut) {
+            // Neither key-up changes the layout. A check solely for Shift
+            // can end now, but an earlier unconfirmed switch still matters.
+            input.send(KEY_RIGHTSHIFT, 0);
+            const auto result = input.deliver_shortcut({KEY_LEFTCTRL, KEY_Q}, french);
+            check(result == (pending ? Delivery::Failure : Delivery::Success),
+                  pending ? "final release discarded an earlier switch"
+                          : "final release blocked a confirmed shortcut");
+            report(0, 1);
+            release.reset();
+            r.until([&] { return input.pump() && input.preserves_shortcut_layout({}, KEY_Q); });
+            if (pending) {
+                check(input.deliver_shortcut({KEY_LEFTCTRL, KEY_Q}, french) == Delivery::Success,
+                      "confirmed shortcut still blocked after release reply");
+            }
+            r.dispatch();
+            check(r.keys == Keys{{KEY_LEFTSHIFT, true},
+                                 {KEY_RIGHTSHIFT, true},
+                                 {KEY_LEFTSHIFT, false},
+                                 {KEY_RIGHTSHIFT, false},
+                                 {KEY_LEFTCTRL, true},
+                                 {KEY_Q, true},
+                                 {KEY_Q, false},
+                                 {KEY_LEFTCTRL, false}},
+                  "lost Shift release or unexpected French shortcut");
+            continue;
+        }
+
+        // Menu reaches the compositor before the Shift clear reaches us.
+        input.send(KEY_COMPOSE, 1);
+        auto menu = r.dispatch(true);
+        check(menu != nullptr, "Menu did not renew the mixed Shift guard");
+        const auto release_keys = [&] {
+            input.send(KEY_COMPOSE, 0);
+            input.send(KEY_RIGHTSHIFT, 0);
+        };
+        const bool tap = action == AfterShiftRelease::ToggleMenu;
+        if (tap) {
+            release_keys();
+        }
+        report(0, 1);
+        release.reset();
+        eis_dispatch(r.server);
+        check(input.pump() && !input.preserves_shortcut_layout({}, KEY_Q),
+              "Shift release reply cleared the Menu guard");
+        if (tap) {
+            check(input.deliver_shortcut({KEY_LEFTCTRL, KEY_Q}, french) == Delivery::Failure,
+                  "release reply allowed stale French Ctrl+A after Menu");
+        }
+        report(0, 0);
+        menu.reset();
+        r.until([&] { return input.pump() && input.preserves_shortcut_layout({}, KEY_A); });
+        check(input.shortcut_code(XKB_KEY_a, 0) == KEY_A, "Menu did not select US");
+        if (!tap) {
+            // The US mapping can reach the headset while Menu is held.
+            // Only a momentary selector changes layout again on release.
+            const auto us = input.shortcut_layout_revision();
+            release_keys();
+            auto up = r.dispatch(true);
+            check(bool(up) == temporary, "wrong layout sync on Menu release");
+            if (temporary) {
+                check(input.deliver_shortcut({KEY_LEFTCTRL, KEY_A}, us) == Delivery::Failure,
+                      "temporary Menu release allowed stale US Ctrl+A");
+                report(0, 1);
+                up.reset();
+                r.until([&] { return input.pump() && input.preserves_shortcut_layout({}, KEY_Q); });
+            }
+        }
+        const int current = temporary ? KEY_Q : KEY_A;
+        check(input.shortcut_code(XKB_KEY_a, 0) == current &&
+                  input.deliver_shortcut({KEY_LEFTCTRL, current}, input.shortcut_layout_revision()) ==
+                      Delivery::Success,
+              "fresh Ctrl+A blocked after Menu reply");
+        r.dispatch();
+        check(r.keys == Keys{{KEY_LEFTSHIFT, true},
+                             {KEY_RIGHTSHIFT, true},
+                             {KEY_LEFTSHIFT, false},
+                             {KEY_COMPOSE, true},
+                             {KEY_COMPOSE, false},
+                             {KEY_RIGHTSHIFT, false},
+                             {KEY_LEFTCTRL, true},
+                             {current, true},
+                             {current, false},
+                             {KEY_LEFTCTRL, false}},
+              "stale shortcut or missing release during mixed Shift switch");
+    }
+}
+
+void ordinary_shared_shift_release() {
+    Receiver r;
+    r.layout = "us,fr";
+    r.options = "grp:rwin_toggle";
+    Input input(r.connect(), [&] { return r.focus; });
+    r.ready(input);
+    input.send(KEY_LEFTSHIFT, 1);
+    input.send(KEY_RIGHTSHIFT, 1);
+    // An unrelated layout switch confirms both genuine Shift presses.
+    input.send(KEY_RIGHTMETA, 1);
+    input.send(KEY_RIGHTMETA, 0);
+    eis_device_keyboard_send_xkb_modifiers(r.keyboard, 1u, 0, 0, 1);
+    r.until([&] {
+        return input.pump() && input.preserves_shortcut_layout({}, KEY_Q) &&
+               input.shortcut_code(XKB_KEY_a, 0) == KEY_Q;
+    });
+    input.send(KEY_LEFTSHIFT, 0);
+    input.send(KEY_RIGHTSHIFT, 0);
+    check(!r.dispatch(true) && input.preserves_shortcut_layout({}, KEY_Q),
+          "ordinary Shift release started an unnecessary layout sync");
 }
 
 void overlapping_shift_after_confirmation() {
@@ -2746,6 +3285,9 @@ int main(int argc, char** argv) {
 #endif
         clipboard_mode();
         companion_group_switch();
+        companion_copy_after_shift();
+        later_shortcut_modifier();
+        ordered_modifier_releases();
         layout_switch_after_pause();
         external_layout_change_during_hold();
         momentary_layout_release();
@@ -2759,6 +3301,12 @@ int main(int argc, char** argv) {
             confirmed_layout_modifier(overlap, false);
             confirmed_layout_modifier(overlap, true);
         }
+        overlapping_remote_shifts();
+        delayed_shared_shift_release(AfterShiftRelease::Shortcut);
+        delayed_shared_shift_release(AfterShiftRelease::ToggleMenu);
+        delayed_shared_shift_release(AfterShiftRelease::HoldToggle);
+        delayed_shared_shift_release(AfterShiftRelease::HoldTemporary);
+        ordinary_shared_shift_release();
         overlapping_shift_after_confirmation();
         modifier_after_layout_ping();
         layout_reply_across_pause();

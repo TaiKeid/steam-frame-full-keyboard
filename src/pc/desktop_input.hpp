@@ -7,7 +7,9 @@
 #include "keyboard_portal.hpp"
 #include "kwin_text_input.hpp"
 #include "unicode_mode.hpp"
+#include <array>
 #include <chrono>
+#include <limits>
 #include <map>
 #include <optional>
 #include <utility>
@@ -97,6 +99,8 @@ class DesktopInput final : public KeySink {
     Delivery deliver_key(int code, int value) override;
     Delivery deliver_mapped_key(int code, std::uint64_t revision) override;
     bool preserves_shortcut_layout(std::span<const int> held, int trigger) const override;
+    bool wait_for_modifier_release(std::span<const int> codes) override;
+    bool modifier_release_pending() const override { return release_sync_.has_value(); }
     bool compositor_repeats() const override { return true; }
     std::uint64_t shortcut_layout_revision() const override { return layout_revision_; }
     int shortcut_code(xkb_keysym_t symbol, int fallback) override;
@@ -116,15 +120,24 @@ class DesktopInput final : public KeySink {
     void device_event(ei_event* event);
     void select_devices();
     void release_all();
+    std::uint64_t send_ping();
+    void note_release(xkb_mod_mask_t modifiers);
+    void confirm_releases(std::uint64_t reply);
     void key(int code, bool pressed);
     // Keep each key's predicted modifier and layout effects until its real release.
     struct PhysicalPress {
         xkb_mod_mask_t modifiers{};
         bool probe_released{};
-        // Releasing the key may undo a group selected with a PC modifier.
+        // The probe saw a modifier, but a PC key could have turned it into a selector.
+        bool possible_selector{};
+        // A temporary layout can end on key-up, even after the down was confirmed.
         bool layout_release{};
     };
     void physical_key(int code, bool pressed, PhysicalPress& press);
+    bool probe_layout_key(xkb_keycode_t position, xkb_mod_mask_t depressed, PhysicalPress& press) const;
+    bool shortcut_stable(std::span<const int> held, int trigger, xkb_mod_mask_t depressed,
+                         xkb_mod_mask_t latched) const;
+    xkb_mod_mask_t held_selector_modifiers(int released_code) const;
     void reconcile_physical_state(xkb_mod_mask_t depressed_mods, bool first);
     Delivery unicode_modifiers();
     bool enter_unicode(char32_t scalar);
@@ -207,7 +220,20 @@ class DesktopInput final : public KeySink {
     // Only an ordered layout reply can confirm a local modifier. A
     // later PC report may then disprove it even if its key is still held.
     xkb_mod_mask_t confirmed_mods_{};
-    std::optional<std::uint64_t> layout_sync_;
+    struct LayoutSync {
+        std::uint64_t id;
+        xkb_mod_mask_t disputed;
+        // Only a check for a shared modifier can end before its reply.
+        bool release_only;
+    };
+    std::optional<LayoutSync> layout_sync_;
+    // Any ping ordered after a local up covers it. Each modifier may
+    // have been released again while an earlier ping was in flight.
+    std::optional<std::uint64_t> last_ping_;
+    std::array<std::optional<std::uint64_t>, std::numeric_limits<xkb_mod_mask_t>::digits>
+        released_after_{};
+    xkb_mod_mask_t released_mods_{};
+    std::optional<std::uint64_t> release_sync_;
     xkb_layout_index_t group_{};
     std::uint64_t layout_revision_{};
 };

@@ -48,6 +48,7 @@ class CompanionLink {
     };
     std::shared_ptr<Receipt> submit(const std::string& body, std::uint64_t request, std::uint64_t id);
     std::optional<std::string> take();
+    bool supersedes_key(std::uint64_t request, std::uint64_t target, std::uint64_t chord) const;
 
   private:
     Send send_;
@@ -114,7 +115,7 @@ class CompanionHost {
     ~CompanionHost() { stop(); }
     void tick(CompanionLink* link, bool allowed, double now);
     void stop();
-    bool busy() const { return !held_.empty() || text_id_ != 0; }
+    bool busy() const { return !held_.empty() || text_id_ != 0 || deferred_.has_value(); }
     bool typing() const { return target_ != 0; }
     bool delivering_text() const { return text_id_ != 0; }
 
@@ -132,6 +133,15 @@ class CompanionHost {
     std::uint64_t request_{}, target_{}, serial_{}, sequence_{}, text_id_{};
     // The order matters for group switches such as Ctrl then Shift.
     std::vector<int> held_;
+    // A recorded tap waits as a unit. For physical keys, held_ owns
+    // any earlier modifiers until their ups or cancellation.
+    struct DeferredKey {
+        std::string packet;
+        int code;
+        std::uint64_t chord, layout;
+        double expires;
+    };
+    std::optional<DeferredKey> deferred_;
     double deadline_{};
     std::string text_;
     std::size_t offset_{};
