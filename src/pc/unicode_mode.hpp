@@ -12,7 +12,7 @@ inline constexpr bool default_ctrl_shift_u = true;
 #else
 inline constexpr bool default_ctrl_shift_u = false;
 #endif
-enum class UnicodeMode { Automatic, Direct, Compatibility };
+enum class UnicodeMode { Automatic, Direct, Compatibility, ClipboardPaste };
 struct ModeTarget {
     std::string app;
     UnicodeMode mode{};
@@ -33,7 +33,7 @@ class UnicodeModes {
   public:
     explicit UnicodeModes(std::filesystem::path directory = {});
     const ModeOverrides& overrides() const { return overrides_; }
-    ModeTarget target(const std::string& id) const;
+    ModeTarget target(const std::string& id, bool native_text = false) const;
     bool ctrl_shift_u() const { return ctrl_shift_u_; }
     bool set_ctrl_shift_u(bool enabled);
     bool set(const std::string& app, UnicodeMode mode);

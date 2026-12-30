@@ -283,7 +283,7 @@ configure_file(chinese/char-ranks.txt chinese/char-ranks.txt COPYONLY)
 
 if(NOT CMAKE_CROSSCOMPILING AND PC_BUS_FOUND)
     configure_file(design/framekeyboard.png framekeyboard.png COPYONLY)
-    add_library(pc_input STATIC src/pc/desktop_input.cpp src/pc/keyboard_portal.cpp src/pc/unicode_mode.cpp)
+    add_library(pc_input STATIC src/pc/desktop_input.cpp src/pc/keyboard_portal.cpp src/pc/kwin_text_input.cpp src/pc/unicode_mode.cpp)
     target_include_directories(pc_input PUBLIC src)
     target_link_libraries(pc_input PUBLIC keyboard_core PkgConfig::PC_BUS)
     target_compile_options(pc_input PRIVATE -Wall -Wextra -Wpedantic -Wconversion)

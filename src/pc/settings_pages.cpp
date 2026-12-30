@@ -337,7 +337,7 @@ void SettingsWindow::modes(cairo_t* cr) {
     const auto& app = last_target_.app;
     const auto* overrides = modes_ ? modes_->saved : nullptr;
     const auto other = overrides ? overrides->size() - overrides->count(app) : 0;
-    begin_list(cr, body_, {232, top, 724, bottom - top}, 386 + double(other) * 74.);
+    begin_list(cr, body_, {232, top, 724, bottom - top}, 388 + double(other) * 102.);
     const auto y = top + 12 - body_.offset;
     label(cr, app_.localization().text("pc.unicode"), {257, y, 415, 26}, 16);
     label(cr, app_.localization().text("pc.immediate"), {625, y, 305, 26}, 13, accent,
@@ -355,12 +355,13 @@ void SettingsWindow::modes(cairo_t* cr) {
     fill(cr, {enabled ? 886. : 864., y + 63, 18, 18}, enabled ? background : ink, 9);
     label(cr, app_.localization().text("pc.mode-help"), {257, y + 116, 659, 56}, 14, dim);
     auto row = [&](double top_y, const std::string& target, UnicodeMode mode) {
-        fill(cr, {256, top_y, 675, 64}, box, 9);
-        label(cr, target, {270, top_y, 230, 64}, 15);
-        fill(cr, {512, top_y + 11, 407, 42}, well, 8);
-        for (int i = 0; i < 3; i++) {
-            Rect r{515. + 134 * i, top_y + 14, 133, 36};
-            static constexpr const char* names[]{"pc.auto", "pc.direct", "pc.compatible"};
+        fill(cr, {256, top_y, 675, 92}, box, 9);
+        label(cr, target, {272, top_y + 3, 643, 32}, 15);
+        fill(cr, {266, top_y + 35, 655, 47}, well, 8);
+        static constexpr const char* names[]{"pc.auto", "pc.direct", "pc.compatible",
+                                             "pc.clipboard-paste"};
+        for (int i = 0; i < int(std::size(names)); ++i) {
+            Rect r{269. + 162.5 * i, top_y + 38, 161.5, 41};
             bool over =
                 hit(r, "mode/" + std::to_string(i) + "/" + target, {ControlKind::None, i, target});
             if (int(mode) == i || over) {
@@ -377,19 +378,19 @@ void SettingsWindow::modes(cairo_t* cr) {
         fill(cr, {256, y + 218, 675, 64}, box, 9);
         label(cr, app_.localization().text("pc.focus-app"), {271, y + 223, 644, 54}, 14, dim);
     }
-    label(cr, app_.localization().text("pc.overrides"), {257, y + 305, 350, 26}, 14, dim);
-    label(cr, app_.localization().text("pc.remove"), {530, y + 305, 399, 26}, 13, dim,
+    label(cr, app_.localization().text("pc.overrides"), {257, y + 326, 350, 26}, 14, dim);
+    label(cr, app_.localization().text("pc.remove"), {530, y + 326, 399, 26}, 13, dim,
           PANGO_ALIGN_RIGHT);
-    double pos = y + 341;
+    double pos = y + 360;
     if (overrides) {
         for (const auto& [id, mode] : *overrides) {
             if (id == app) {
                 continue;
             }
-            if (pos < bottom && pos + 64 > top) {
+            if (pos < bottom && pos + 92 > top) {
                 row(pos, id, mode);
             }
-            pos += 74;
+            pos += 102;
         }
     }
     if (!other) {

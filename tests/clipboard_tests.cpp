@@ -337,6 +337,30 @@ template <typename P> void settling_desktop_request() {
     std::filesystem::remove_all(runtime);
 }
 
+void host_desktop() {
+    const auto runtime =
+        std::filesystem::temp_directory_path() / ("framekeyboard-host-" + std::to_string(getpid()));
+    Compositor host, other;
+    start_desktop<Ext>(host, runtime);
+    start_desktop<Wlr>(other, runtime / "nested_plasma");
+    unsetenv("WAYLAND_SOCKET");
+    setenv("XDG_RUNTIME_DIR", runtime.c_str(), 1);
+    for (auto path : {std::filesystem::path("wayland-0"), runtime / "wayland-0"}) {
+        setenv("WAYLAND_DISPLAY", path.c_str(), 1);
+        auto clipboard = make_host_clipboard();
+        require(bool(clipboard), "open host clipboard");
+        const auto number = clipboard->write("mixed 文字");
+        require(host.pump_until([&] { return clipboard->desktop_result(number).value_or(false); }),
+                "own only the host selection");
+        require(paste<Ext>(host) == "mixed 文字" && !other.writes &&
+                    !clipboard->gamescope_result(number).value_or(false),
+                "wrong desktop for PC paste");
+    }
+    unsetenv("WAYLAND_DISPLAY");
+    require(!make_host_clipboard(), "no fallback to another display");
+    std::filesystem::remove_all(runtime);
+}
+
 template <typename P> void nested_desktop() {
     const auto runtime =
         std::filesystem::temp_directory_path() / ("framekeyboard-clipboard-" + std::to_string(getpid()));
@@ -872,6 +896,7 @@ int main(int argc, char** argv) {
         settling_desktop_request<Ext>();
         no_data_control();
         refused_display();
+        host_desktop();
     } catch (const std::exception& error) {
         std::cerr << "clipboard test failed: " << error.what() << '\n';
         return 1;

@@ -876,15 +876,20 @@ while data:=peer.recv(65536):
     click(882, 175);
     check(!global_mode && !prefs.ctrl_shift_u && !prefs.target.compatibility && stored.size() == 1,
           "global Unicode switch only changes Automatic");
-    click(876, 356);
+    click(836, 378);
+    check(stored.at("Example") == pc::UnicodeMode::ClipboardPaste && !prefs.target.compatibility,
+          "clipboard paste override");
+    click(678, 378);
     check(stored.at("Example") == pc::UnicodeMode::Compatibility, "app override");
-    click(690, 356);
+    click(515, 378);
     check(stored.at("Example") == pc::UnicodeMode::Direct, "direct mode");
     click(882, 175);
     check(global_mode && !prefs.target.compatibility, "keep Direct when enabling the default");
-    click(598, 356);
+    click(350, 378);
     check(prefs.target.compatibility, "Automatic follows the switch immediately");
-    click(598, 476);
+    click(836, 520);
+    check(stored.at("Other") == pc::UnicodeMode::ClipboardPaste, "clipboard for a saved app");
+    click(350, 520);
     check(stored.empty(), "reset current and saved overrides");
     click(745, 610);
     check(!app.desktop_settings_open(), "cancel settings");

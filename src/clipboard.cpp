@@ -1,6 +1,4 @@
-// This is used only to write into the clipboard for instant dictation
-// submission (Send set to Paste). It never reads the clipboard: it takes
-// ownership and answers other applications' requests for its own text.
+// Paste modes only offer our own text. Other clipboard offers are discarded unread.
 #include "framekeyboard/clipboard.hpp"
 #include "framekeyboard/desktop_focus.hpp"
 #include "framekeyboard/desktop_terminal.hpp"
@@ -106,10 +104,10 @@ struct DesktopTarget {
 struct Nested {
     std::string path;
     std::uint32_t pid{};
-    bool plasma_socket{};
+    bool designated_socket{};
     bool matches(DesktopTarget target) const {
         if (!target.compositor) {
-            return plasma_socket;
+            return designated_socket;
         }
         return pid && (pid == target.compositor || pid == target.wrapper);
     }
@@ -124,7 +122,7 @@ struct Nested {
     zwlr_data_control_source_v1* source{}; // the current selection, ours
     std::shared_ptr<Offer> offer;
     std::vector<int> queued; // Pipes for this offer, guarded by its mutex.
-    int wake{-1}; // borrowed from XClipboard until its worker joins
+    int wake{-1};            // borrowed from XClipboard until its worker joins
     bool finished{};
     Nested() = default;
     Nested(const Nested&) = delete;
@@ -401,9 +399,10 @@ bool roundtrip(wl_display* display, int milliseconds) {
 
 class XClipboard final : public Clipboard {
   public:
-    XClipboard(std::filesystem::path x11_sockets, std::filesystem::path runtime)
+    XClipboard(std::filesystem::path x11_sockets, std::filesystem::path runtime,
+               std::filesystem::path host_display = {})
         : x11_sockets_(std::move(x11_sockets)), runtime_(std::move(runtime)),
-          wake_(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)),
+          host_display_(std::move(host_display)), wake_(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)),
           events_(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) {}
     ~XClipboard() override {
         running_ = false;
@@ -640,10 +639,57 @@ class XClipboard final : public Clipboard {
             displays_.push_back(display);
         }
     }
+    void connect_wayland(const std::string& path, bool standard, DesktopTarget target) {
+        auto nested = std::make_unique<Nested>();
+        nested->path = path;
+        nested->wake = wake_;
+        nested->display = wl_display_connect(path.c_str()); // absolute: used as is
+        if (!nested->display) {
+            return;
+        }
+        // Match the peer before offering any data. A different compositor
+        // may accept the selection even when the focused one refuses it.
+        nested->designated_socket = standard;
+        ucred peer{};
+        socklen_t size = sizeof(peer);
+        if (getsockopt(wl_display_get_fd(nested->display), SOL_SOCKET, SO_PEERCRED, &peer, &size) == 0 &&
+            peer.pid > 0) {
+            nested->pid = static_cast<std::uint32_t>(peer.pid);
+        }
+        if (!nested->matches(target)) {
+            return;
+        }
+        nested->registry = wl_display_get_registry(nested->display);
+        wl_registry_add_listener(nested->registry, &registry_listener, nested.get());
+        if (!roundtrip(nested->display, 500) || !nested->seat ||
+            (!nested->ext_manager && !nested->manager)) {
+            return;
+        }
+        if (nested->ext_manager) {
+            if (nested->manager) {
+                zwlr_data_control_manager_v1_destroy(nested->manager);
+                nested->manager = nullptr;
+            }
+            nested->ext_device =
+                ext_data_control_manager_v1_get_data_device(nested->ext_manager, nested->seat);
+            ext_data_control_device_v1_add_listener(nested->ext_device, &ext_device_listener,
+                                                    nested.get());
+        } else {
+            nested->device = zwlr_data_control_manager_v1_get_data_device(nested->manager, nested->seat);
+            zwlr_data_control_device_v1_add_listener(nested->device, &device_listener, nested.get());
+        }
+        nested_.push_back(std::move(nested));
+    }
     // Nested desktops put their Wayland socket in a subdirectory of the
     // runtime directory (SteamOS: nested_plasma/wayland-0). Only compositors
     // offering data-control are kept; others are tried again on a later write.
     void connect_nested(DesktopTarget target) {
+        if (!host_display_.empty()) {
+            if (nested_.empty()) {
+                connect_wayland(host_display_.string(), true, target);
+            }
+            return;
+        }
         auto runtime = runtime_;
         if (runtime.empty()) {
             const char* variable = std::getenv("XDG_RUNTIME_DIR");
@@ -671,48 +717,7 @@ class XClipboard final : public Clipboard {
                                 [&](const auto& nested) { return nested->path == path; })) {
                     continue;
                 }
-                auto nested = std::make_unique<Nested>();
-                nested->path = path;
-                nested->wake = wake_;
-                nested->display = wl_display_connect(path.c_str()); // absolute: used as is
-                if (!nested->display) {
-                    continue;
-                }
-                // Match the peer before offering any data. A different compositor
-                // may accept the selection even when the focused one refuses it.
-                nested->plasma_socket = standard;
-                ucred peer{};
-                socklen_t size = sizeof(peer);
-                if (getsockopt(wl_display_get_fd(nested->display), SOL_SOCKET, SO_PEERCRED, &peer,
-                               &size) == 0 &&
-                    peer.pid > 0) {
-                    nested->pid = static_cast<std::uint32_t>(peer.pid);
-                }
-                if (!nested->matches(target)) {
-                    continue;
-                }
-                nested->registry = wl_display_get_registry(nested->display);
-                wl_registry_add_listener(nested->registry, &registry_listener, nested.get());
-                if (!roundtrip(nested->display, 500) || !nested->seat ||
-                    (!nested->ext_manager && !nested->manager)) {
-                    continue;
-                }
-                if (nested->ext_manager) {
-                    if (nested->manager) {
-                        zwlr_data_control_manager_v1_destroy(nested->manager);
-                        nested->manager = nullptr;
-                    }
-                    nested->ext_device =
-                        ext_data_control_manager_v1_get_data_device(nested->ext_manager, nested->seat);
-                    ext_data_control_device_v1_add_listener(nested->ext_device, &ext_device_listener,
-                                                            nested.get());
-                } else {
-                    nested->device =
-                        zwlr_data_control_manager_v1_get_data_device(nested->manager, nested->seat);
-                    zwlr_data_control_device_v1_add_listener(nested->device, &device_listener,
-                                                             nested.get());
-                }
-                nested_.push_back(std::move(nested));
+                connect_wayland(path, standard, target);
             }
         }
     }
@@ -1045,7 +1050,9 @@ class XClipboard final : public Clipboard {
                 gamescope_only = gamescope_only_;
             }
             if (requested != handled && running_) {
-                connect();
+                if (host_display_.empty()) {
+                    connect();
+                }
                 own(offer, gamescope_only);
                 done_ = requested;
                 handled = requested;
@@ -1072,7 +1079,7 @@ class XClipboard final : public Clipboard {
             });
         }
     }
-    std::filesystem::path x11_sockets_, runtime_;
+    std::filesystem::path x11_sockets_, runtime_, host_display_;
     int wake_, events_;
     std::thread thread_;
     mutable std::mutex mutex_;
@@ -1118,5 +1125,22 @@ Clipboard::PasteResult Clipboard::PasteWatch::check(Clipboard* clipboard, Write 
 std::unique_ptr<Clipboard> make_clipboard(std::filesystem::path x11_sockets,
                                           std::filesystem::path runtime) {
     return std::make_unique<XClipboard>(std::move(x11_sockets), std::move(runtime));
+}
+
+std::unique_ptr<Clipboard> make_host_clipboard() {
+    // Never consume a single-use Wayland fd handed to the window toolkit.
+    const char* display = std::getenv("WAYLAND_DISPLAY");
+    if (!display || !*display || std::getenv("WAYLAND_SOCKET")) {
+        return {};
+    }
+    std::filesystem::path path(display);
+    if (!path.is_absolute()) {
+        const char* runtime = std::getenv("XDG_RUNTIME_DIR");
+        if (!runtime || *runtime != '/') {
+            return {};
+        }
+        path = std::filesystem::path(runtime) / path;
+    }
+    return std::make_unique<XClipboard>("", "", std::move(path));
 }
 } // namespace framekeyboard

@@ -1,9 +1,11 @@
 #pragma once
 
+#include "framekeyboard/clipboard.hpp"
 #include "framekeyboard/desktop_terminal.hpp"
 #include "framekeyboard/ei_input.hpp"
 #include "input_status.hpp"
 #include "keyboard_portal.hpp"
+#include "kwin_text_input.hpp"
 #include "unicode_mode.hpp"
 #include <chrono>
 #include <map>
@@ -24,6 +26,7 @@ class DesktopInput final : public KeySink {
         EditKeys edit{EditKeys::Standard};
         std::string app{};
         std::uint32_t gamescope_pid{};
+        std::optional<bool> native_text{false}; // Empty only while detection is pending.
     };
     using FocusReader = std::function<Focus()>;
     explicit DesktopInput(std::filesystem::path directory = {});
@@ -34,7 +37,7 @@ class DesktopInput final : public KeySink {
     const UnicodeModes& modes() const { return modes_; }
     // For isolated tests: adopt an already connected EIS fd, without opening
     // a portal, attaching to KWin, or accessing any desktop input device.
-    DesktopInput(int fd, FocusReader reader);
+    DesktopInput(int fd, FocusReader reader, std::unique_ptr<Clipboard> clipboard = {});
     ~DesktopInput() override;
     // The PC can authorize a session before a stream starts. Standby
     // never acquires focus or emulates an input device.
@@ -72,9 +75,14 @@ class DesktopInput final : public KeySink {
             entry_->stopped = true;
         }
     }
-    bool character_in_flight() const override { return gamescope_ && gamescope_->in_flight(); }
+    bool character_in_flight() const override {
+        return (gamescope_ && gamescope_->in_flight()) ||
+               (entry_ && entry_->paste && entry_->paste->watch.after.has_value());
+    }
     bool text_failed_unsent() const override { return text_pending() && !character_in_flight(); }
-    bool per_character_delivery() const override { return entry_ && !entry_->gamescope; }
+    bool per_character_delivery() const override {
+        return entry_ && !entry_->gamescope && !entry_->paste;
+    }
     bool output_blocked() const override { return gamescope_ && gamescope_->busy(); }
     std::size_t delivered_characters() const override { return delivered_; }
     void send(int code, int value) override { deliver_key(code, value); }
@@ -102,6 +110,8 @@ class DesktopInput final : public KeySink {
     bool enter_unicode(char32_t scalar);
     bool commit(const std::string& text, bool dictation);
     bool gamescope_commit();
+    bool paste_commit();
+    std::unique_ptr<Clipboard> clipboard_;
     std::unique_ptr<GamescopeText> gamescope_;
     std::chrono::steady_clock::duration dictation_gap_{};
     std::chrono::steady_clock::time_point next_character_{};
@@ -111,6 +121,7 @@ class DesktopInput final : public KeySink {
     std::unique_ptr<KeyboardPortal> portal_;
     bool granted_{};
     std::unique_ptr<DesktopTerminal> terminal_;
+    std::optional<KWinTextInput> text_input_;
     UnicodeModes modes_;
     const UnicodeModes* mode_source_{};
     ModeTarget target_;
@@ -133,6 +144,11 @@ class DesktopInput final : public KeySink {
     ei_device* keyboard_{}; // both borrowed from devices_, possibly the same device
     ei_device* text_{};
     bool keys_live_{}, text_live_{}, reset_{};
+    struct Paste {
+        Clipboard::Write write{0, Clipboard::Target::Desktop};
+        Clipboard::PasteWatch watch;
+        double deadline{};
+    };
     struct Entry {
         std::string text;
         std::uint64_t focus;
@@ -144,6 +160,8 @@ class DesktopInput final : public KeySink {
         std::chrono::steady_clock::time_point sync_deadline{};
         bool synced{};
         bool gamescope{};
+        bool detecting{};
+        std::optional<Paste> paste{};
     };
     std::optional<Entry> entry_;
     std::size_t delivered_{};

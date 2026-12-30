@@ -10,8 +10,7 @@
 #include <vector>
 
 namespace framekeyboard {
-// Writes text to the clipboard for dictation's paste Send (docs/dictation.md,
-// Send). The keyboard only ever writes: it takes ownership of the clipboard
+// Supports explicit paste modes. The keyboard only ever writes: it takes ownership of the clipboard
 // and answers requests for its own text, and never asks for anyone else's.
 class Clipboard {
   public:
@@ -114,4 +113,7 @@ class Clipboard {
 // touch a real session's clipboard.
 std::unique_ptr<Clipboard> make_clipboard(std::filesystem::path x11_sockets = "/tmp/.X11-unix",
                                           std::filesystem::path runtime = {});
+// The PC must only publish to its own Wayland session. No display scans
+// or X11 fallback. The session compositor serves its XWayland clients.
+std::unique_ptr<Clipboard> make_host_clipboard();
 } // namespace framekeyboard

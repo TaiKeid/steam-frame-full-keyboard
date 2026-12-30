@@ -181,6 +181,7 @@ void nested_gamescope() {
     TextServer game(fs::path(tmp.path) / "gamescope-3");
     Receiver r;
     r.focus.app = "gamescope";
+    r.focus.native_text = true; // Nested Gamescope wins even with a native field.
     r.focus.gamescope_pid = static_cast<std::uint32_t>(getpid()) + 1;
     Input input(r.connect(), [&] { return r.focus; });
     r.ready(input);
@@ -483,6 +484,103 @@ void companion_loopback(const fs::path& worker) {
     check(remote.view().shortcut_bar->buttons.front().label == "Headset", "local bar was not restored");
 }
 
+void clipboard_mode() {
+    using Mode = pc::UnicodeMode;
+    struct TestClipboard final : Clipboard {
+        std::string text;
+        std::uint64_t serial{}, reads{};
+        std::optional<bool> owned;
+        bool revoked{};
+        std::uint64_t write(const std::string& s) override {
+            text = s;
+            return ++serial;
+        }
+        std::uint64_t served() const override { return reads; }
+        std::optional<bool> result(std::uint64_t n) const override {
+            return n == serial ? owned : std::optional<bool>{false};
+        }
+        std::optional<std::uint64_t> paste_boundary(Write w) override {
+            return revoked || w.number != serial || w.target != Target::Desktop
+                       ? std::nullopt
+                       : std::optional<std::uint64_t>{reads};
+        }
+    };
+    Receiver r;
+    r.focus.app = "org.test.Editor";
+    auto fake = std::make_unique<TestClipboard>();
+    auto& clipboard = *fake;
+    Input input(r.connect(), [&] { return r.focus; }, std::move(fake));
+    r.focus.native_text = true;
+    r.ready(input);
+    const std::string phrase = "Test я😄";
+    check(input.commit_text(phrase), "automatic native commit");
+    r.until([&] { return !r.commits.empty(); });
+    check(r.commits == std::vector<std::string>{phrase} && !clipboard.serial,
+          "Automatic used the clipboard");
+    r.commits.clear();
+    check(input.set_mode(r.focus.app, Mode::ClipboardPaste), "select clipboard mode");
+    check(input.commit_text("ascii"), "ASCII should remain direct");
+    input.set_private_text(true);
+    check(input.commit_text(phrase), "private text must stay direct");
+    input.set_private_text(false);
+    r.until([&] { return r.commits.size() == 2; });
+    check(!clipboard.serial && r.commits == std::vector<std::string>{"ascii", phrase},
+          "unexpected clipboard use");
+    check(!input.commit_text(phrase) && input.text_pending() && clipboard.text == phrase,
+          "mixed commit must use one offer");
+    check(!input.commit_text(phrase) && !input.character_in_flight() && clipboard.serial == 1,
+          "trigger before ownership");
+    clipboard.owned = true;
+    check(!input.commit_text(phrase) && input.character_in_flight(), "trigger paste");
+    r.until([&] { return r.keys.size() >= 4; });
+    const Keys paste{{KEY_LEFTCTRL, true}, {KEY_V, true}, {KEY_V, false}, {KEY_LEFTCTRL, false}};
+    check(r.keys == paste && !input.commit_text(phrase) && clipboard.serial == 1,
+          "duplicate shortcut or replaced unread offer");
+    ++clipboard.reads;
+    r.until([&] { return input.commit_text(phrase); });
+    check(!input.text_pending() && input.delivered_characters() == 7 && clipboard.serial == 1,
+          "wrong paste acknowledgment");
+    clipboard.revoked = true;
+    check(!input.commit_text(phrase) && !input.commit_text(phrase) && !input.text_pending(),
+          "ownership lost before Ctrl+V");
+    clipboard.revoked = false;
+    check(!input.commit_text(phrase) && input.text_pending(), "queue before focus change");
+    ++r.focus.serial;
+    check(!input.commit_text(phrase) && !input.text_pending() && input.take_input_reset(),
+          "focus change did not cancel paste");
+    check(!input.commit_text(phrase) && input.text_pending(), "queue before mode change");
+    check(input.set_mode(r.focus.app, Mode::Direct) && !input.commit_text(phrase) &&
+              !input.text_pending(),
+          "disabled paste still triggered");
+    check(input.set_mode(r.focus.app, Mode::ClipboardPaste), "re-enable paste");
+    const auto before = clipboard.serial;
+    input.set_text_guard([] { return false; });
+    check(!input.commit_text(phrase) && !input.text_pending(), "ignored blocked output");
+    input.set_text_guard({});
+    ++r.focus.serial;
+    r.focus.edit = EditKeys::SelectionOnly;
+    r.ready(input);
+    check(!input.commit_text(phrase) && !input.text_pending() && clipboard.serial == before,
+          "overwrote clipboard without a paste shortcut");
+    r.dispatch();
+    check(r.keys == paste && r.commits.size() == 2, "leaked input after paste cancellation");
+    ++r.focus.serial;
+    r.focus.edit = EditKeys::CtrlShift;
+    r.ready(input);
+    check(!input.commit_dictation_text(phrase) && !input.commit_dictation_text(phrase) &&
+              input.character_in_flight(),
+          "dictation paste");
+    r.until([&] { return r.keys.size() >= 10; });
+    check(Keys(r.keys.begin() + 4, r.keys.end()) == Keys{{KEY_LEFTCTRL, true},
+                                                         {KEY_LEFTSHIFT, true},
+                                                         {KEY_V, true},
+                                                         {KEY_V, false},
+                                                         {KEY_LEFTSHIFT, false},
+                                                         {KEY_LEFTCTRL, false}},
+          "terminal paste shortcut");
+    input.cancel_text();
+}
+
 void companion_input() {
     Receiver r;
     Input input(r.connect(), [&] { return r.focus; });
@@ -737,6 +835,61 @@ void overlapping_devices() {
         r.until([&] { return r.commits.size() == 1; });
     }
 }
+void automatic_unicode() {
+    using Mode = pc::UnicodeMode;
+    Receiver r;
+    r.focus.app = "org.test.Editor";
+    r.focus.native_text = std::nullopt;
+    Input input(r.connect(), [&] { return r.focus; });
+    r.ready(input);
+    const std::string letter = "я";
+    check(input.commit_text("a"), "ASCII blocked on KWin");
+    check(!input.commit_text(letter) && input.text_pending() && !input.character_in_flight(),
+          "unknown field sent input during detection");
+    r.focus.native_text = true;
+    check(input.commit_text(letter) && !input.text_pending(), "native field did not select Direct");
+    r.until([&] { return r.commits.size() >= 2; });
+    check(r.keys.empty() && r.commits == std::vector<std::string>{"a", letter},
+          "unexpected retry or shortcut on a native field");
+
+    // A field change within one window affects the next commit, never a
+    // prefix already sent on the current route.
+    r.focus.native_text = false;
+    check(!input.commit_text(letter + letter) && input.delivered_characters() == 1,
+          "missing shortcut fallback");
+    r.focus.native_text = true;
+    check(input.commit_text(letter + letter), "field change split an in-flight commit");
+    check(input.commit_text(letter), "same-window native field was not detected again");
+    r.until([&] { return r.commits.size() >= 3; });
+    check(r.keys.size() == 28 && r.commits.size() == 3 && r.commits.back() == letter,
+          "route was not stable through a commit");
+
+    check(input.set_mode(r.focus.app, Mode::Compatibility) && input.commit_text(letter),
+          "Compatibility override lost to KWin");
+    r.until([&] { return r.keys.size() >= 42; });
+    r.focus.native_text = false;
+    check(input.set_mode(r.focus.app, Mode::Direct) && input.commit_text(letter),
+          "Direct override ignored");
+    check(input.set_mode(r.focus.app, Mode::Automatic) && input.set_ctrl_shift_u(false) &&
+              input.commit_text(letter),
+          "disabled fallback still sent a shortcut");
+    r.until([&] { return r.commits.size() >= 5; });
+    check(r.keys.size() == 42 && r.commits.size() == 5, "unexpected fallback keys");
+
+    r.focus.native_text.reset();
+    check(input.set_ctrl_shift_u(true) && !input.commit_text(letter) && input.text_pending(),
+          "missing pending snapshot");
+    ++r.focus.serial;
+    check(!input.commit_text(letter) && !input.text_pending() && input.take_input_reset(),
+          "forwarded text after changing windows");
+    check(!input.commit_text(letter) && input.text_pending(), "start another detection");
+    check(input.set_mode(r.focus.app, Mode::ClipboardPaste) && !input.commit_text(letter) &&
+              !input.text_pending(),
+          "mode change rerouted a queued commit");
+    r.dispatch();
+    check(r.keys.size() == 42 && r.commits.size() == 5, "late emission after cancellation");
+}
+
 void unicode_entry() {
     Receiver r;
     Input input(r.connect(), [&] { return r.focus; });
@@ -1044,6 +1197,11 @@ void app_input() {
     check(restored.set("vrchat.exe", UnicodeMode::Direct) &&
               !UnicodeModes(temp.path).target("vrchat.exe").compatibility,
           "an explicit Direct override wins");
+    check(restored.set("steam_app_438100", UnicodeMode::ClipboardPaste) &&
+              UnicodeModes(temp.path).target("steam_app_438100").mode == UnicodeMode::ClipboardPaste &&
+              !UnicodeModes(temp.path).target("steam_app_438100").compatibility &&
+              UnicodeModes(temp.path).target("another").compatibility,
+          "paste is local to the selected app");
     std::ofstream(file) << R"({"apps":{},"ctrl_shift_u":"invalid"})";
     UnicodeModes broken(temp.path);
     check(!broken.set_ctrl_shift_u(false) && !broken.set("codex", UnicodeMode::Direct),
@@ -1163,8 +1321,10 @@ int main(int argc, char** argv) {
 #ifdef FRAMEKEYBOARD_TEST_WAYLAND_SERVER
         nested_gamescope();
 #endif
+        clipboard_mode();
         companion_input();
         overlapping_devices();
+        automatic_unicode();
         unicode_entry();
         unicode_modifiers();
         remapped_modifiers();

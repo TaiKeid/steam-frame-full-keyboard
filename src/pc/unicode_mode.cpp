@@ -54,20 +54,22 @@ UnicodeModes::UnicodeModes(std::filesystem::path directory) {
             return;
         }
         const std::string mode = json_object_get_string(value);
-        if (mode != "direct" && mode != "compatibility") {
+        if (mode != "direct" && mode != "compatibility" && mode != "paste") {
             return;
         }
-        loaded[id] = mode == "direct" ? UnicodeMode::Direct : UnicodeMode::Compatibility;
+        loaded[id] = mode == "paste"    ? UnicodeMode::ClipboardPaste
+                     : mode == "direct" ? UnicodeMode::Direct
+                                        : UnicodeMode::Compatibility;
     }
     overrides_.swap(loaded);
     ctrl_shift_u_ = enabled;
     invalid_ = false;
 }
-ModeTarget UnicodeModes::target(const std::string& id) const {
+ModeTarget UnicodeModes::target(const std::string& id, bool native_text) const {
     auto at = overrides_.find(id);
     const auto mode = at == overrides_.end() ? UnicodeMode::Automatic : at->second;
-    const bool entry =
-        mode == UnicodeMode::Compatibility || (mode == UnicodeMode::Automatic && ctrl_shift_u_);
+    const bool entry = mode == UnicodeMode::Compatibility ||
+                       (mode == UnicodeMode::Automatic && ctrl_shift_u_ && !native_text);
     return {identifiable(id) ? id : std::string{}, mode, entry};
 }
 bool UnicodeModes::set_ctrl_shift_u(bool enabled) {
@@ -102,9 +104,11 @@ bool UnicodeModes::save(const ModeOverrides& overrides, bool ctrl_shift_u) const
     auto* apps = json_object_new_object();
     json_object_object_add(doc.get(), "apps", apps);
     for (const auto& [id, choice] : overrides) {
-        json_object_object_add(
-            apps, id.c_str(),
-            json_object_new_string(choice == UnicodeMode::Direct ? "direct" : "compatibility"));
+        json_object_object_add(apps, id.c_str(),
+                               json_object_new_string(choice == UnicodeMode::ClipboardPaste ? "paste"
+                                                      : choice == UnicodeMode::Direct
+                                                          ? "direct"
+                                                          : "compatibility"));
     }
     const std::string data = json_object_to_json_string_ext(doc.get(), JSON_C_TO_STRING_PRETTY);
     return data.size() <= 128 * 1024 && write_private_file(file_, data, true);

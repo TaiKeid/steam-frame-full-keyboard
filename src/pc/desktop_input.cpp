@@ -93,7 +93,8 @@ void DesktopInput::request_access() {
     portal_ = std::make_unique<KeyboardPortal>(config_);
 }
 
-DesktopInput::DesktopInput(int fd, FocusReader reader) : read_focus_(std::move(reader)) {
+DesktopInput::DesktopInput(int fd, FocusReader reader, std::unique_ptr<Clipboard> clipboard)
+    : clipboard_(std::move(clipboard)), read_focus_(std::move(reader)) {
     connect(fd);
 }
 
@@ -153,10 +154,16 @@ void DesktopInput::portal_events(bool want_input) {
         }
         deadline_ = Clock::now() + negotiation_limit;
         status_ = Status::Connecting;
+        text_input_.emplace();
         read_focus_ = [this] {
             terminal_->process();
-            return Focus{terminal_->activations(), terminal_->reported() && !terminal_->app().empty(),
-                         terminal_->edit_keys(), terminal_->app(), terminal_->gamescope_pid()};
+            const auto serial = terminal_->activations();
+            return Focus{serial,
+                         terminal_->reported() && !terminal_->app().empty(),
+                         terminal_->edit_keys(),
+                         terminal_->app(),
+                         terminal_->gamescope_pid(),
+                         text_input_->poll(serial)};
         };
     }
 }
@@ -176,6 +183,7 @@ void DesktopInput::standby() {
         }
         keys_live_ = text_live_ = false;
         read_focus_ = {};
+        text_input_.reset();
         terminal_.reset();
         focus_ = {};
         target_ = {};
@@ -243,6 +251,7 @@ void DesktopInput::end(Status reason) {
     focus_ = {};
     portal_.reset();
     granted_ = false;
+    text_input_.reset();
     terminal_.reset();
 }
 void DesktopInput::device_event(ei_event* event) {
@@ -437,7 +446,8 @@ bool DesktopInput::pump() {
     }
     if (terminal_ || !focus_.app.empty()) {
         if (focus_.active) {
-            target_ = (mode_source_ ? *mode_source_ : modes_).target(focus_.app);
+            target_ = (mode_source_ ? *mode_source_ : modes_)
+                          .target(focus_.app, focus_.native_text.value_or(false));
         }
         // An in-progress request owns its route until completed or cancelled.
         if (!entry_) {
@@ -690,6 +700,80 @@ bool DesktopInput::gamescope_commit() {
     return true;
 }
 
+bool DesktopInput::paste_commit() {
+    const auto now = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
+    auto& paste = *entry_->paste;
+    const auto fail = [this] {
+        entry_.reset();
+        return false;
+    };
+    if (paste.watch.after) {
+        // Never replay a possibly delivered paste or let the next offer
+        // replace this one while the application is still reading it.
+        switch (paste.watch.check(clipboard_.get(), paste.write, now, paste.deadline)) {
+        case Clipboard::PasteResult::Waiting:
+            return false;
+        case Clipboard::PasteResult::Complete:
+            delivered_ = static_cast<std::size_t>(g_utf8_strlen(entry_->text.c_str(), -1));
+            entry_.reset();
+            return true;
+        default:
+            return fail();
+        }
+    }
+    // commit() has just pumped the focus and checked the queue guard.
+    // A settings change while acquiring ownership also cancels the trigger.
+    if (target_.mode != UnicodeMode::ClipboardPaste || !pastes_clipboard(edit_keys())) {
+        return fail();
+    }
+    const auto modifiers = unicode_modifiers();
+    if (modifiers == Delivery::Waiting) {
+        return false;
+    }
+    if (modifiers != Delivery::Success) {
+        return fail();
+    }
+    if (!paste.write.number) {
+        // An isolated EIS receiver must supply its own test clipboard.
+        if (!clipboard_ && portal_) {
+            clipboard_ = make_host_clipboard();
+        }
+        if (!clipboard_ || !(paste.write.number = clipboard_->write(entry_->text))) {
+            return fail();
+        }
+        paste.deadline = now + 1.;
+        return false;
+    }
+    const auto owned = clipboard_->desktop_result(paste.write.number);
+    if (!owned && now < paste.deadline) {
+        return false;
+    }
+    if (!owned.value_or(false) || now >= paste.deadline) {
+        return fail();
+    }
+    const auto chord = edit_chord(EditAction::Paste, edit_keys());
+    const int trigger = shortcut_code(chord.symbol, key_code(chord.key));
+    if (!trigger) {
+        return fail();
+    }
+    paste.watch.after = clipboard_->paste_boundary(paste.write);
+    if (!paste.watch.after) {
+        return fail();
+    }
+    // Send and release the entire shortcut in a single dispatch.
+    for (int code : chord.modifiers) {
+        key(code, true);
+    }
+    key(trigger, true);
+    key(trigger, false);
+    for (auto it = chord.modifiers.rbegin(); it != chord.modifiers.rend(); ++it) {
+        key(*it, false);
+    }
+    ei_dispatch(connection_);
+    paste.deadline = now + 2.;
+    return false;
+}
+
 bool DesktopInput::commit(const std::string& text, bool dictation) {
     if (entry_ && entry_->stopped) {
         cancel_text();
@@ -704,22 +788,51 @@ bool DesktopInput::commit(const std::string& text, bool dictation) {
         cancel_text();
         return false;
     }
-    // Normal commits stay whole. The compatibility route is explicit:
-    // libei cannot tell us whether an application accepted the first try.
+    // Hold the first automatic Unicode commit through a pending KWin
+    // snapshot. No input has been sent yet. A mode change must never turn
+    // this request into a clipboard write.
+    if (entry_ && entry_->detecting) {
+        if (entry_->text != text || entry_->focus != focus_.serial || private_text_ ||
+            target_.mode != UnicodeMode::Automatic) {
+            cancel_text();
+            return false;
+        }
+        if (!focus_.native_text.has_value() && target_.compatibility &&
+            Clock::now() < entry_->sync_deadline) {
+            return false;
+        }
+        entry_->detecting = false;
+        entry_->compatibility = unicode_entry_ = target_.compatibility;
+        if (!unicode_entry_ && entry_->gap == Clock::duration::zero()) {
+            send_utf8(text.data(), text.size());
+            entry_.reset();
+            return true;
+        }
+    }
+    // Once delivery starts, keep its route for the whole commit. libei
+    // cannot tell us whether an application inserted the first try.
     const auto ascii = [](unsigned char c) { return c < 128; };
     if (!entry_) {
         const auto gap = dictation ? dictation_gap_ : Clock::duration::zero();
-        if (target_.mode == UnicodeMode::Automatic &&
-            g_ascii_strcasecmp(focus_.app.c_str(), "gamescope") == 0 &&
-            !std::all_of(text.begin(), text.end(), ascii)) {
+        const bool non_ascii = !std::all_of(text.begin(), text.end(), ascii);
+        if (!private_text_ && target_.mode == UnicodeMode::ClipboardPaste && non_ascii) {
+            entry_ = Entry{text, focus_.serial, unicode_entry_, gap};
+            entry_->paste.emplace();
+        } else if (target_.mode == UnicodeMode::Automatic &&
+                   g_ascii_strcasecmp(focus_.app.c_str(), "gamescope") == 0 && non_ascii) {
             if (!focus_.gamescope_pid) {
                 return false;
             }
             entry_ = Entry{text, focus_.serial, unicode_entry_, gap};
             entry_->gamescope = true;
+        } else if (!private_text_ && non_ascii && target_.mode == UnicodeMode::Automatic &&
+                   unicode_entry_ && !focus_.native_text.has_value()) {
+            entry_ = Entry{text, focus_.serial, unicode_entry_, gap};
+            entry_->detecting = true;
+            entry_->sync_deadline = Clock::now() + std::chrono::milliseconds(150);
+            return false;
         } else if (private_text_ ||
-                   (gap == Clock::duration::zero() &&
-                    (!unicode_entry_ || std::all_of(text.begin(), text.end(), ascii)))) {
+                   (gap == Clock::duration::zero() && (!unicode_entry_ || !non_ascii))) {
             send_utf8(text.data(), text.size());
             return true;
         } else {
@@ -730,6 +843,9 @@ bool DesktopInput::commit(const std::string& text, bool dictation) {
         (private_text_ && !entry_->gamescope) || entry_->compatibility != unicode_entry_) {
         cancel_text();
         return false;
+    }
+    if (entry_->paste) {
+        return paste_commit();
     }
     if (entry_->gamescope) {
         return gamescope_commit();

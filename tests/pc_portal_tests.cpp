@@ -1,5 +1,6 @@
 // Run in a private dbus-run-session. This fake portal never requests desktop access.
 #include "pc/keyboard_portal.hpp"
+#include "pc/kwin_text_input.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -146,6 +147,93 @@ struct Fake {
         throw std::runtime_error("mock portal state did not arrive");
     }
 };
+// Independent of portal approval. KWin emits its own notify signals for
+// text input even when activation stays on the same application window.
+void text_input_detection() {
+    struct Field {
+        bool supported{}, active{};
+        unsigned reads{};
+        static int get(sd_bus*, const char*, const char*, const char* key, sd_bus_message* reply,
+                       void* data, sd_bus_error*) {
+            auto& field = *static_cast<Field*>(data);
+            ++field.reads;
+            const bool value = std::string_view(key) == "active" ? field.active : field.supported;
+            return sd_bus_message_append(reply, "b", int(value));
+        }
+    } field;
+    constexpr auto object = "/VirtualKeyboard";
+    constexpr auto interface = "org.kde.kwin.VirtualKeyboard";
+    static const sd_bus_vtable table[] = {
+        SD_BUS_VTABLE_START(0),
+        SD_BUS_PROPERTY("active", "b", Field::get, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
+        SD_BUS_PROPERTY("activeClientSupportsTextInput", "b", Field::get, 0,
+                        SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
+        SD_BUS_SIGNAL("activeChanged", "", 0),
+        SD_BUS_SIGNAL("activeClientSupportsTextInputChanged", "", 0),
+        SD_BUS_VTABLE_END};
+    sd_bus* raw{};
+    check(sd_bus_open_user(&raw) >= 0, "open test desktop bus");
+    std::unique_ptr<sd_bus, decltype(&sd_bus_close_unref)> bus(raw, sd_bus_close_unref);
+    check(sd_bus_request_name(raw, "org.kde.KWin", 0) > 0 &&
+              sd_bus_add_object_vtable(raw, nullptr, object, interface, table, &field) >= 0,
+          "install mock KWin");
+    framekeyboard::pc::KWinTextInput monitor;
+    std::uint64_t serial = 1;
+    auto wait = [&](bool expected) {
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        do {
+            while (sd_bus_process(raw, nullptr) > 0) {
+            }
+            if (monitor.poll(serial) == expected) {
+                return;
+            }
+            std::this_thread::sleep_for(1ms);
+        } while (std::chrono::steady_clock::now() < deadline);
+        throw std::runtime_error("missing KWin text input update");
+    };
+    field.supported = true;
+    check(!monitor.poll(serial).has_value(), "initial detection must be asynchronous");
+    // Kate can accept direct text with client support true and active false.
+    wait(true);
+    check(field.reads == 1, "query only the focused client's text support");
+    for (int i = 0; i < 50; ++i) {
+        monitor.poll(serial);
+        sd_bus_process(raw, nullptr);
+    }
+    check(field.reads == 1, "idle polling queried the compositor");
+    // The hidden VR panel may not pump the bus for a full 250 ms. Even a
+    // prompt reply in the socket must still count when the panel next wakes.
+    check(!monitor.poll(++serial).has_value(), "new activation should refresh text support");
+    const auto until = std::chrono::steady_clock::now() + 2s;
+    while (field.reads == 1 && std::chrono::steady_clock::now() < until) {
+        if (sd_bus_process(raw, nullptr) <= 0) {
+            std::this_thread::sleep_for(1ms);
+        }
+    }
+    check(field.reads == 2 && sd_bus_flush(raw) >= 0, "KWin did not send the focus reply");
+    std::this_thread::sleep_for(275ms);
+    check(monitor.poll(serial) == true, "hidden keyboard discarded a queued KWin reply");
+    field.active = true;
+    sd_bus_emit_signal(raw, object, interface, "activeChanged", "");
+    wait(true);
+    field.supported = false;
+    sd_bus_emit_signal(raw, object, interface, "activeClientSupportsTextInputChanged", "");
+    wait(false);
+    field.supported = true;
+    sd_bus_emit_properties_changed(raw, object, interface, "activeClientSupportsTextInput", nullptr);
+    wait(true);
+    // Replace an outstanding request before its reply has been collected.
+    check(!monitor.poll(++serial).has_value(), "carried an old window's flags into a new one");
+    while (sd_bus_process(raw, nullptr) > 0) {
+    }
+    field.supported = false;
+    check(!monitor.poll(++serial).has_value(), "accepted stale focus reply");
+    wait(false);
+    check(sd_bus_release_name(raw, "org.kde.KWin") >= 0, "release mock KWin");
+    ++serial;
+    wait(false);
+}
+
 void test() {
     struct Temp {
         std::string path = "/tmp/fullkeyboard-portal-XXXXXX";
@@ -213,6 +301,7 @@ void test() {
 } // namespace
 int main() {
     try {
+        text_input_detection();
         test();
         std::cout << "Private keyboard portal tests passed.\n";
     } catch (const std::exception& e) {
