@@ -7,13 +7,16 @@
 #include "framekeyboard/shell_sink.hpp"
 
 #include <chrono>
+#include <cstring>
 #include <fcntl.h>
 #include <filesystem>
 #include <future>
 #include <iostream>
 #include <linux/input-event-codes.h>
+#include <poll.h>
 #include <stdexcept>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <thread>
 #include <unistd.h>
 
@@ -687,6 +690,29 @@ void preview_tests() {
 }
 
 // Running instances (docs/integration.md): one eviction, then the lock.
+int instance_client(const std::filesystem::path& runtime, const char* request) {
+    const int client = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    require(client >= 0, "instance client socket");
+    sockaddr_un endpoint{};
+    endpoint.sun_family = AF_UNIX;
+    const auto path = (runtime / "vr.sock").string();
+    require(path.size() < sizeof(endpoint.sun_path), "instance socket path fits");
+    std::memcpy(endpoint.sun_path, path.c_str(), path.size() + 1);
+    require(connect(client, reinterpret_cast<const sockaddr*>(&endpoint), sizeof(endpoint)) == 0,
+            "connect to keyboard instance");
+    const auto size = std::strlen(request) + 1;
+    require(send(client, request, size, MSG_NOSIGNAL) == static_cast<ssize_t>(size),
+            "send instance request");
+    return client;
+}
+std::string instance_answer(int client) {
+    pollfd descriptor{client, POLLIN, 0};
+    require(poll(&descriptor, 1, 1000) > 0 && (descriptor.revents & POLLIN), "instance answer arrives");
+    char answer[64]{};
+    const auto count = recv(client, answer, sizeof(answer) - 1, MSG_DONTWAIT);
+    require(count > 0 && answer[count - 1] == '\0', "instance answer is a terminated message");
+    return answer;
+}
 void instance_tests() {
     char pattern[] = "/tmp/framekeyboard-shell-XXXXXX";
     require(mkdtemp(pattern), "temporary directory");
@@ -743,6 +769,23 @@ void instance_tests() {
         }
         require(hosted.get() == VrInstance::Outcome::LockTaken && quits == 1,
                 "a lock still held after the quit exits with status 12, without evicting again");
+    }
+    {
+        // toggle-v1 hides a visible panel or shows a hidden one in the render loop;
+        // the instance layer acknowledges it for a standalone owner.
+        VrInstance owner(runtime, VrInstance::Launch::Notify);
+        const int client = instance_client(runtime, "toggle-v1");
+        require(owner.poll() == VrInstance::Request::Toggle, "standalone owner takes toggle-v1");
+        require(instance_answer(client) == "accepted", "toggle-v1 is acknowledged");
+        close(client);
+    }
+    {
+        // A hosted owner leaves visibility to its shell and reports a launch instead.
+        VrInstance owner(runtime, VrInstance::Launch::Notify, true);
+        const int client = instance_client(runtime, "toggle-v1");
+        require(owner.poll() == VrInstance::Request::Launched, "hosted owner keeps toggle for its shell");
+        require(instance_answer(client) == "hosted", "hosted owner answers toggle-v1 as hosted");
+        close(client);
     }
     {
         // An update successor adopts the lock its predecessor handed over.

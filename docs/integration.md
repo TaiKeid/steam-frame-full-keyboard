@@ -22,7 +22,7 @@ The keyboard runs in one of two modes, chosen at launch and fixed for the proces
 | --- | --- | --- |
 | Started by | The user, or Start with SteamOS | A shell, with `--hosted FD` |
 | Shell-control protocol | None | Over the connection the shell passed at launch |
-| Instance socket (`vr.sock`) | `recenter-v1`, `quit-v1` | `quit-v1` only |
+| Instance socket (`vr.sock`) | `recenter-v1`, `toggle-v1`, `quit-v1` | `quit-v1` only |
 | Presentation | SteamOS dashboard and passthrough, as today | The shell decides |
 | Integration card (Replace native keyboard, Start with SteamOS, Streaming support, Hidden window tooltip) | Available | Hidden; replacement, boot start and Streaming support inactive |
 | Shortcut bar | As set in Settings | Off: no bar, no toolbar button, no Settings row; `shortcuts.json` is kept |
@@ -81,6 +81,8 @@ One keyboard owns VR per login session. A hosted launch that finds another keybo
 - A keyboard started by the boot unit exits with status 3, so `Restart=always` does not respawn it against the handover.
 - An acknowledgement is not ownership. The hosted launch then waits up to 10 seconds to acquire the instance lock itself. If another launch acquires it first, the hosted launch exits with status 12 and does not send `quit-v1` again. Two shells therefore cannot keep evicting each other through repeated launches.
 - Releases before protocol 1 understand only `recenter-v1` and close the connection without answering. The hosted launch then exits with status 11. The shell may stop that keyboard itself: with `systemctl --user stop framekeyboard-autostart.service` when the boot unit owns it, otherwise with `SIGTERM`, which the keyboard handles as an orderly shutdown. It then launches again.
+
+A standalone owner also accepts `toggle-v1` from an authorized local caller such as a Bracer shortcut. If the panel is visible it hides through the same path as X (or exits when replacement is off); if hidden it recenters and shows. A hosted owner answers `toggle-v1` with `hosted` and sends its shell a `launch` event, just like `recenter-v1`. Older releases close the connection without answering.
 
 The next standalone launch, or the next login with Start with SteamOS, returns to standalone mode.
 
