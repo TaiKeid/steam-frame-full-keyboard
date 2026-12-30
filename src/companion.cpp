@@ -111,6 +111,35 @@ std::optional<std::string> CompanionLink::take() {
     queue_.pop_front();
     return message;
 }
+std::optional<std::string> CompanionLink::take_held_control(Id request, Id target,
+                                                            std::span<const int> controls) {
+    if (controls.empty()) {
+        return {};
+    }
+    // Only advance edges for a hold the PC identified as independent.
+    // Let accept() ignore duplicate downs in order. After its first up,
+    // the key leaves this list and a fresh press stays behind the shortcut.
+    for (auto it = queue_.begin(); it != queue_.end(); ++it) {
+        std::string_view body = *it;
+        const auto op = word(body);
+        Id token{};
+        if (!number(body, token) || (op == "use" && token != request)) {
+            break;
+        }
+        if ((op != "up" && op != "down") || token != target || body.size() > 48) {
+            continue;
+        }
+        const auto name = word(body);
+        if (std::any_of(controls.begin(), controls.end(),
+                        [&](int code) { return key_name(code) == name; })) {
+            auto message = std::move(*it);
+            queue_.erase(it);
+            return message;
+        }
+    }
+    return {};
+}
+
 bool CompanionLink::supersedes_key(Id request, Id target, Id chord) const {
     // A cancellation or request change that arrived during the wait
     // must take effect before the deferred down can leave the PC.
@@ -511,6 +540,7 @@ void CompanionHost::cancel() {
 }
 void CompanionHost::release() {
     deferred_.reset();
+    cancelled_holds_.clear();
     cancel();
     for (bool modifiers : {false, true}) {
         for (auto code : held_) {
@@ -612,8 +642,13 @@ bool CompanionHost::accept(CompanionLink& link, std::string_view body, bool allo
         if (codes.empty() || !is_modifier(codes.front()) || !sink_.wait_for_modifier_release(codes)) {
             return false;
         }
-        deferred_ = DeferredKey{std::string(packet), codes.front(), chord,
-                                sink_.shortcut_layout_revision(), now + .1};
+        deferred_ = DeferredKey{
+            std::string(packet), codes.front(), chord, sink_.shortcut_layout_revision(), now + .1, {}};
+        for (const int code : held_) {
+            if (sink_.can_release_before_shortcut(code)) {
+                deferred_->early_releases.push_back(code);
+            }
+        }
         return true;
     };
     if (op == "up" || op == "down") {
@@ -627,16 +662,28 @@ bool CompanionHost::accept(CompanionLink& link, std::string_view body, bool allo
             return false;
         }
         if (op == "up") {
+            if (deferred_) {
+                std::erase(deferred_->early_releases, code);
+            }
+            std::erase(cancelled_holds_, code);
             if (std::erase(held_, code)) {
                 sink_.deliver_key(code, 0);
             }
         } else if (std::find(held_.begin(), held_.end(), code) == held_.end()) {
+            if (!cancelled_holds_.empty()) {
+                // A skipped Menu key can still mean Super after Ctrl comes
+                // up. Ordinary keys shouldn't prolong the cancellation.
+                if (std::find(cancelled_holds_.begin(), cancelled_holds_.end(), code) ==
+                        cancelled_holds_.end() &&
+                    (is_modifier(code) || sink_.modifies_following_keys(cancelled_holds_, code))) {
+                    cancelled_holds_.push_back(code);
+                }
+                return true;
+            }
             if (text_id_) {
                 return false;
             }
-            // A later modifier (e.g. Alt in Ctrl+Alt+C) can be the
-            // selector. Never extend a repeating non-modifier hold.
-            if (std::all_of(held_.begin(), held_.end(), is_modifier) && defer({&code, 1}, 0)) {
+            if (defer({&code, 1}, 0)) {
                 return true;
             }
             // Physical holds may intentionally switch layouts. Keep their
@@ -748,18 +795,20 @@ void CompanionHost::tick(CompanionLink* link, bool allowed, double now) {
         const bool cancelled = link->supersedes_key(request_, target_, chord);
         if (cancelled || now >= deferred_->expires ||
             deferred_->layout != sink_.shortcut_layout_revision()) {
+            const auto code = deferred_->code;
             deferred_.reset();
-            if (!chord) {
-                // Invalidate the whole gesture. Sending a queued C without
-                // its Ctrl could insert text into the focused application.
+            if (!chord && cancelled) {
+                // A new request is queued. Invalidate all old packets
+                // until its use message establishes the new focus token.
                 release();
-                focus(*link, allowed);
+            } else if (!chord) {
+                // Same target, but this gesture expired or changed layout.
+                // Keep earlier real holds and later independent controls.
+                cancelled_holds_.push_back(code);
             } else if (!cancelled) {
                 link->send(prefix("result ", request_) + std::to_string(chord) + " 0");
             }
-        } else if (sink_.modifier_release_pending()) {
-            return;
-        } else {
+        } else if (!sink_.modifier_release_pending()) {
             auto prior = std::exchange(deferred_, {});
             if (!accept(*link, prior->packet, allowed, now)) {
                 stop();
@@ -768,13 +817,13 @@ void CompanionHost::tick(CompanionLink* link, bool allowed, double now) {
             }
         }
     }
-    while (auto body = link->take()) {
+    // Service releases both in the batch that started the wait and on
+    // later ticks. Keep the pending modifier and its dependent keys together.
+    while (auto body = deferred_ ? link->take_held_control(request_, target_, deferred_->early_releases)
+                                 : link->take()) {
         if (!accept(*link, *body, allowed, now)) {
             stop();
             link->close();
-            return;
-        }
-        if (deferred_) {
             return;
         }
     }

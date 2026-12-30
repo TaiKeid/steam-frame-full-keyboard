@@ -305,6 +305,9 @@ bool DesktopInput::probe_layout_key(xkb_keycode_t position, xkb_mod_mask_t depre
                           xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LOCKED), 0, 0, group_);
     const auto down = xkb_state_update_key(trial.get(), position, XKB_KEY_DOWN);
     const auto up = xkb_state_update_key(trial.get(), position, XKB_KEY_UP);
+    if (down || up) {
+        press.independent_release = false;
+    }
     // Keep the release requirement from any plausible interpretation of this press.
     if (up & XKB_STATE_LAYOUT_EFFECTIVE) {
         press.layout_release = true;
@@ -347,6 +350,11 @@ void DesktopInput::physical_key(int code, bool pressed, PhysicalPress& press) {
         reconcile_physical_state(predicted, first);
     }
     const auto position = static_cast<xkb_keycode_t>(code + 8);
+    if (pressed) {
+        // Use the key's role at press time. For example, the PC can map
+        // Menu to Super or to a temporary group, even on a standard layout.
+        press.independent_release = !is_modifier(code);
+    }
     // XKB counts both Shift keys even though the second down doesn't
     // change the mask. Track shared bits even before the first reply.
     bool sync_modifiers = false;
@@ -367,6 +375,7 @@ void DesktopInput::physical_key(int code, bool pressed, PhysicalPress& press) {
             // delayed clear. Pending pings are renewed below on every down.
             sync_modifiers = (press.modifiers & confirmed_mods_) != 0;
         } else {
+            press.independent_release = false;
             sync_modifiers = confirmed_mods_ != 0;
         }
     }
@@ -398,6 +407,11 @@ void DesktopInput::physical_key(int code, bool pressed, PhysicalPress& press) {
             press.modifiers |= xkb_state_serialize_mods(probe, XKB_STATE_MODS_DEPRESSED) & ~predicted;
         }
         press.possible_selector = press.modifiers && (external_switch || press.layout_release);
+        // A shared modifier can have a zero mask delta. Conversely, a
+        // group action may change state without contributing any modifier.
+        if (changed || press.modifiers || external_switch || press.layout_release) {
+            press.independent_release = false;
+        }
     } else if (confirmed_mods_ || press.modifiers) {
         const auto remaining = xkb_state_serialize_mods(probe, XKB_STATE_MODS_DEPRESSED);
         confirmed_mods_ &= remaining;
@@ -753,6 +767,52 @@ FocusedApp DesktopInput::focused_app() const {
         result.app = std::move(app);
     }
     return result;
+}
+
+bool DesktopInput::can_release_before_shortcut(int code) const {
+    const auto held = held_.find(code);
+    return held != held_.end() && held->second.independent_release;
+}
+
+bool DesktopInput::modifies_following_keys(std::span<const int> skipped, int code) const {
+    if (!state_ || !keymap_) {
+        return true;
+    }
+    const auto reported = xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_DEPRESSED);
+    const auto latched = xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LATCHED);
+    const auto locked = xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LOCKED);
+    const auto local = physical_state_ && !held_.empty()
+                           ? xkb_state_serialize_mods(physical_state_.get(), XKB_STATE_MODS_DEPRESSED)
+                           : 0;
+    const auto changes_state = [&](xkb_mod_mask_t depressed) {
+        // Reconstruct the level and group the skipped keys would select
+        // without changing the live probe or emitting any physical keys.
+        KeyState sequence(xkb_state_new(keymap_.get()), xkb_state_unref);
+        KeyState trial(xkb_state_new(keymap_.get()), xkb_state_unref);
+        if (!sequence || !trial) {
+            return true;
+        }
+        xkb_state_update_mask(sequence.get(), depressed, latched, locked, 0, 0, group_);
+        for (const int prior : skipped) {
+            xkb_state_update_key(sequence.get(), static_cast<xkb_keycode_t>(prior + 8), XKB_KEY_DOWN);
+        }
+        // Start with those modifiers locked so the candidate can still
+        // depress a shared bit, e.g. Menu and Super both contributing Mod4.
+        xkb_state_update_mask(trial.get(), 0, 0,
+                              xkb_state_serialize_mods(sequence.get(), XKB_STATE_MODS_EFFECTIVE), 0, 0,
+                              xkb_state_serialize_layout(sequence.get(), XKB_STATE_LAYOUT_EFFECTIVE));
+        const auto position = static_cast<xkb_keycode_t>(code + 8);
+        const auto down = xkb_state_update_key(trial.get(), position, XKB_KEY_DOWN);
+        const auto up = xkb_state_update_key(trial.get(), position, XKB_KEY_UP);
+        return down || up;
+    };
+    // Feedback can cover some releases but not others. Check the reported
+    // combination as well as the two ends of the pending release sequence.
+    const auto base = local | (reported & ~released_mods_);
+    const auto current = local | reported;
+    const auto possible = base | released_mods_;
+    return changes_state(base) || (current != base && changes_state(current)) ||
+           (possible != current && changes_state(possible));
 }
 
 bool DesktopInput::wait_for_modifier_release(std::span<const int> codes) {

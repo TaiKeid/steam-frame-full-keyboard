@@ -101,6 +101,8 @@ class DesktopInput final : public KeySink {
     bool preserves_shortcut_layout(std::span<const int> held, int trigger) const override;
     bool wait_for_modifier_release(std::span<const int> codes) override;
     bool modifier_release_pending() const override { return release_sync_.has_value(); }
+    bool can_release_before_shortcut(int code) const override;
+    bool modifies_following_keys(std::span<const int> skipped, int code) const override;
     bool compositor_repeats() const override { return true; }
     std::uint64_t shortcut_layout_revision() const override { return layout_revision_; }
     int shortcut_code(xkb_keysym_t symbol, int fallback) override;
@@ -128,6 +130,8 @@ class DesktopInput final : public KeySink {
     struct PhysicalPress {
         xkb_mod_mask_t modifiers{};
         bool probe_released{};
+        // Only a known ordinary press may come up ahead of a queued shortcut.
+        bool independent_release{};
         // The probe saw a modifier, but a PC key could have turned it into a selector.
         bool possible_selector{};
         // A temporary layout can end on key-up, even after the down was confirmed.

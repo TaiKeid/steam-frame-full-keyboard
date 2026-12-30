@@ -1005,6 +1005,8 @@ void companion_copy_after_shift() {
             r.dispatch();
         };
         tick();
+        client.take_reset();
+        const bool unchanged_target = scenario == Case::Timeout || scenario == Case::Layout;
         if (mirrored) {
             // PC Ctrl turns Left Shift into a selector. Right Shift owns
             // the reported bit. Left Ctrl is itself a selector with Shift.
@@ -1041,6 +1043,10 @@ void companion_copy_after_shift() {
         } else {
             for (const int edge : {KEY_LEFTCTRL, KEY_C, -KEY_C, -KEY_LEFTCTRL}) {
                 send(edge);
+            }
+            if (unchanged_target || scenario == Case::Request || scenario == Case::Focus) {
+                send(KEY_F3);
+                send(-KEY_F3);
             }
         }
         tick();
@@ -1095,6 +1101,9 @@ void companion_copy_after_shift() {
             // Physical Ctrl can intentionally switch the layout, but a
             // letter mapped for the previous layout must not follow it.
             expected.insert(expected.end(), {{KEY_LEFTCTRL, true}, {KEY_LEFTCTRL, false}});
+        } else if (unchanged_target) {
+            check(client.ready() && !client.take_reset(), "cancelled Copy reset the focused target");
+            expected.insert(expected.end(), {{KEY_F3, true}, {KEY_F3, false}});
         }
         check(r.keys == expected, "wrong shortcut or stray key after delayed Shift feedback");
         if (chord && scenario != Case::Cancel) {
@@ -1272,6 +1281,235 @@ void ordered_modifier_releases() {
     check(!k.host.busy() &&
               k.r.keys == Keys{{KEY_LEFTSHIFT, false}, {KEY_LEFTMETA, true}, {KEY_LEFTMETA, false}},
           "cancelled Ctrl wait delayed an unrelated Meta tap");
+}
+
+void cancelled_companion_modifiers() {
+    CompanionKeys k("grp:alt_shift_toggle");
+    k.select();
+    k.keys({KEY_LEFTCTRL, KEY_LEFTALT});
+    k.tick();
+    auto sync = k.r.dispatch(true);
+    check(sync && k.host.busy(), "missing Alt wait with Ctrl held");
+    // The layout changes before Alt is sent. Meta joins the failed
+    // chord, but the earlier Ctrl already went down and needs a real up.
+    k.report(1u << 2, 1);
+    k.keys({KEY_LEFTMETA, KEY_C, -KEY_C, -KEY_LEFTALT, -KEY_LEFTCTRL});
+    k.tick();
+    k.r.dispatch();
+    Keys expected{{KEY_LEFTSHIFT, false}, {KEY_LEFTCTRL, true}, {KEY_LEFTCTRL, false}};
+    check(k.r.keys == expected && k.host.busy(), "lost Ctrl up or forgot the second missing modifier");
+    // Meta outlives Alt across host ticks. Drop its dependent key, then
+    // allow an independent control and a fresh press of that same key.
+    k.keys({KEY_F2, -KEY_F2, -KEY_LEFTMETA, KEY_F3, -KEY_F3, KEY_F2, -KEY_F2});
+    k.tick();
+    k.r.dispatch();
+    expected.insert(expected.end(), {{KEY_F3, true}, {KEY_F3, false}, {KEY_F2, true}, {KEY_F2, false}});
+    check(k.r.keys == expected && !k.host.busy() && !k.client.take_reset(),
+          "cancelled modifiers escaped their gesture or swallowed a fresh control");
+}
+
+void cancelled_menu_remaps() {
+    enum class Menu { Plain, Super, SharedSuper, Temporary, WithCtrl };
+    for (const auto role :
+         {Menu::Plain, Menu::Super, Menu::SharedSuper, Menu::Temporary, Menu::WithCtrl}) {
+        for (const bool timeout : {false, true}) {
+            // Ctrl+Menu selects the last layout, so start that case on
+            // the first layout and cancel without changing groups.
+            if (role == Menu::WithCtrl && !timeout) {
+                continue;
+            }
+            const char* options = "grp:ctrl_shift_toggle";
+            if (role == Menu::Super || role == Menu::SharedSuper) {
+                options = "grp:ctrl_shift_toggle,altwin:menu_win";
+            } else if (role == Menu::Temporary) {
+                options = "grp:ctrl_shift_toggle,grp:menu_switch";
+            } else if (role == Menu::WithCtrl) {
+                options = "grp:ctrl_shift_toggle,grp:lctrl_lwin_rctrl_menu";
+            }
+            CompanionKeys k(options);
+            k.select();
+            k.keys({KEY_LEFTCTRL});
+            k.tick();
+            auto sync = k.r.dispatch(true);
+            check(sync && k.host.busy(), "missing Ctrl wait before skipped Menu");
+            if (role == Menu::SharedSuper) {
+                // Menu would add a second owner of the same Mod4 bit.
+                k.keys({KEY_LEFTMETA, KEY_COMPOSE, -KEY_LEFTMETA});
+            } else {
+                k.keys({KEY_COMPOSE});
+            }
+            k.keys({-KEY_LEFTCTRL, KEY_F3, -KEY_F3});
+            if (!timeout) {
+                k.report(0, 1);
+            }
+            const double now = timeout ? 1.15 : 1.01;
+            k.tick(now);
+            k.r.dispatch();
+            Keys expected{{KEY_LEFTSHIFT, false}};
+            if (role == Menu::Plain) {
+                expected.insert(expected.end(), {{KEY_F3, true}, {KEY_F3, false}});
+            }
+            check(k.r.keys == expected && k.host.busy() == (role != Menu::Plain),
+                  "skipped Menu lost its remap or blocked an independent control");
+
+            // A late reply cannot replace the missing Menu down. Only
+            // its real up ends the cancellation, even across host ticks.
+            k.report(0, timeout ? 0 : 1);
+            sync.reset();
+            k.r.until([&] {
+                k.tick(now);
+                return !k.input.modifier_release_pending();
+            });
+            check(k.host.busy() == (role != Menu::Plain), "late reply changed skipped hold ownership");
+            k.keys({-KEY_COMPOSE, KEY_F3, -KEY_F3});
+            k.tick(now);
+            k.r.dispatch();
+            expected.insert(expected.end(), {{KEY_F3, true}, {KEY_F3, false}});
+            check(k.r.keys == expected && !k.host.busy() && !k.client.take_reset(),
+                  "skipped Menu suppressed a fresh F3 or reset the target");
+        }
+    }
+}
+
+void shortcut_while_arrow_held() {
+    enum class Case { SameBatch, Later, StillHeld, PcShift, Timeout, Disconnect };
+    for (const auto scenario : {Case::SameBatch, Case::Later, Case::StillHeld, Case::PcShift,
+                                Case::Timeout, Case::Disconnect}) {
+        CompanionKeys k("grp:ctrl_shift_toggle");
+        k.keys({KEY_LEFTSHIFT, KEY_RIGHT});
+        k.tick();
+        k.report(1u);
+        k.r.keys.clear();
+
+        // One controller lets go of Shift and manually enters Ctrl+C
+        // while the other still holds Right Arrow.
+        k.keys({-KEY_LEFTSHIFT, KEY_LEFTCTRL, KEY_C, -KEY_C, -KEY_LEFTCTRL});
+        if (scenario == Case::SameBatch) {
+            // Only the first up belongs to the original arrow press.
+            k.keys({-KEY_RIGHT, KEY_RIGHT, -KEY_RIGHT});
+        }
+        k.tick();
+        auto sync = k.r.dispatch(true);
+        check(sync && k.host.busy(), "held arrow bypassed the Shift release check");
+        k.r.dispatch();
+        Keys expected{{KEY_LEFTSHIFT, false}};
+        if (scenario == Case::SameBatch) {
+            expected.emplace_back(KEY_RIGHT, false);
+        }
+        check(k.r.keys == expected, "wrong keys before the Shift reply");
+
+        if (scenario == Case::Later || scenario == Case::PcShift || scenario == Case::Timeout) {
+            k.keys({-KEY_RIGHT});
+            k.tick();
+            k.r.dispatch();
+            expected.emplace_back(KEY_RIGHT, false);
+            check(k.r.keys == expected && k.host.busy(), "arrow repeat continued during the wait");
+        }
+        if (scenario == Case::Disconnect) {
+            k.pc.lost();
+            expected.emplace_back(KEY_RIGHT, false);
+        } else if (scenario == Case::Timeout) {
+            k.keys({KEY_F3, -KEY_F3});
+            expected.insert(expected.end(), {{KEY_F3, true}, {KEY_F3, false}});
+        } else {
+            k.report(scenario == Case::PcShift ? 1u : 0);
+            sync.reset();
+            k.r.until([&] {
+                k.tick();
+                return !k.input.modifier_release_pending();
+            });
+            expected.emplace_back(KEY_LEFTCTRL, true);
+            if (scenario != Case::PcShift) {
+                expected.insert(expected.end(), {{KEY_C, true}, {KEY_C, false}});
+            }
+            expected.emplace_back(KEY_LEFTCTRL, false);
+            if (scenario == Case::SameBatch) {
+                expected.insert(expected.end(), {{KEY_RIGHT, true}, {KEY_RIGHT, false}});
+            } else if (scenario == Case::StillHeld) {
+                check(k.host.busy(), "shortcut released an arrow still held on the headset");
+                k.keys({-KEY_RIGHT});
+                expected.emplace_back(KEY_RIGHT, false);
+            }
+        }
+        k.tick(1.15);
+        k.r.dispatch();
+        check(!k.host.busy() && k.r.keys == expected, "wrong shortcut or stranded arrow after Shift");
+    }
+}
+
+void remapped_menu_during_shortcut() {
+    // Menu supplies Super on this PC. Only the ordinary arrow may
+    // leave the queue early, even if Menu up arrived before Arrow up.
+    for (const bool arrow : {false, true}) {
+        CompanionKeys k("grp:ctrl_shift_toggle,altwin:menu_win");
+        k.select();
+        k.keys({KEY_COMPOSE});
+        Keys expected{{KEY_LEFTSHIFT, false}, {KEY_COMPOSE, true}};
+        if (arrow) {
+            k.keys({KEY_RIGHT});
+            expected.emplace_back(KEY_RIGHT, true);
+        }
+        k.keys({KEY_LEFTCTRL, KEY_Q, -KEY_Q, -KEY_LEFTCTRL, -KEY_COMPOSE});
+        if (arrow) {
+            k.keys({-KEY_RIGHT});
+            expected.emplace_back(KEY_RIGHT, false);
+        }
+        k.tick();
+        auto sync = k.r.dispatch(true);
+        k.r.dispatch();
+        check(sync && k.host.busy() && k.r.keys == expected,
+              "remapped Menu came up early or prevented Arrow release");
+        k.report(1u << 6); // Shift is up, Mod4 is still held.
+        sync.reset();
+        k.r.until([&] {
+            k.tick();
+            return !k.host.busy();
+        });
+        k.r.dispatch();
+        expected.insert(expected.end(), {{KEY_LEFTCTRL, true},
+                                         {KEY_Q, true},
+                                         {KEY_Q, false},
+                                         {KEY_LEFTCTRL, false},
+                                         {KEY_COMPOSE, false}});
+        check(k.r.keys == expected, "Super did not span the entire Ctrl+Q shortcut");
+    }
+
+    // Menu can also select French only while held. Its down has no
+    // modifier bit, but its up would change the meaning of the letter.
+    CompanionKeys k("grp:ctrl_shift_toggle,grp:menu_switch");
+    k.keys({KEY_COMPOSE});
+    k.tick();
+    k.report(0, 1);
+    k.r.until([&] {
+        k.tick();
+        return k.input.preserves_shortcut_layout({}, KEY_Q) &&
+               k.client.shortcut_code(XKB_KEY_a, 0) == KEY_Q;
+    });
+    k.keys({KEY_LEFTSHIFT, KEY_RIGHT, -KEY_RIGHT});
+    k.tick();
+    k.report(1u, 1);
+    k.r.keys.clear();
+    k.keys({-KEY_LEFTSHIFT, KEY_LEFTCTRL, KEY_Q, -KEY_Q, -KEY_LEFTCTRL, -KEY_COMPOSE});
+    k.tick();
+    auto sync = k.r.dispatch(true);
+    k.r.dispatch();
+    check(sync && k.r.keys == Keys{{KEY_LEFTSHIFT, false}},
+          "temporary layout ended during the Shift wait");
+    k.report(0, 1);
+    sync.reset();
+    k.r.until([&] {
+        k.tick();
+        return !k.host.busy();
+    });
+    k.r.dispatch();
+    check(k.r.keys == Keys{{KEY_LEFTSHIFT, false},
+                           {KEY_LEFTCTRL, true},
+                           {KEY_Q, true},
+                           {KEY_Q, false},
+                           {KEY_LEFTCTRL, false},
+                           {KEY_COMPOSE, false}} &&
+              !k.input.preserves_shortcut_layout({}, KEY_Q),
+          "Menu failed to preserve the temporary layout through Ctrl+A");
 }
 
 void layout_switch_after_pause() {
@@ -3288,6 +3526,10 @@ int main(int argc, char** argv) {
         companion_copy_after_shift();
         later_shortcut_modifier();
         ordered_modifier_releases();
+        cancelled_companion_modifiers();
+        cancelled_menu_remaps();
+        shortcut_while_arrow_held();
+        remapped_menu_during_shortcut();
         layout_switch_after_pause();
         external_layout_change_during_hold();
         momentary_layout_release();

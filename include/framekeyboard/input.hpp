@@ -126,6 +126,12 @@ class KeySink {
     // the whole sequence once and collects any ordered reply in pump().
     virtual bool wait_for_modifier_release(std::span<const int>) { return false; }
     virtual bool modifier_release_pending() const { return false; }
+    // Only the receiving keymap can tell whether releasing an existing
+    // hold before the deferred shortcut would change that shortcut.
+    virtual bool can_release_before_shortcut(int) const { return false; }
+    // A skipped down has no live press record. Account for remapped
+    // modifiers and layout selectors in the cancelled sequence.
+    virtual bool modifies_following_keys(std::span<const int>, int) const { return false; }
     // A shortcut button can submit a balanced tap as one operation. The
     // companion waits for a host receipt before advancing to the next step.
     virtual bool acknowledges_shortcuts() const { return false; }

@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -48,6 +49,8 @@ class CompanionLink {
     };
     std::shared_ptr<Receipt> submit(const std::string& body, std::uint64_t request, std::uint64_t id);
     std::optional<std::string> take();
+    std::optional<std::string> take_held_control(std::uint64_t request, std::uint64_t target,
+                                                 std::span<const int> controls);
     bool supersedes_key(std::uint64_t request, std::uint64_t target, std::uint64_t chord) const;
 
   private:
@@ -115,7 +118,9 @@ class CompanionHost {
     ~CompanionHost() { stop(); }
     void tick(CompanionLink* link, bool allowed, double now);
     void stop();
-    bool busy() const { return !held_.empty() || text_id_ != 0 || deferred_.has_value(); }
+    bool busy() const {
+        return !held_.empty() || !cancelled_holds_.empty() || text_id_ != 0 || deferred_.has_value();
+    }
     bool typing() const { return target_ != 0; }
     bool delivering_text() const { return text_id_ != 0; }
 
@@ -133,13 +138,17 @@ class CompanionHost {
     std::uint64_t request_{}, target_{}, serial_{}, sequence_{}, text_id_{};
     // The order matters for group switches such as Ctrl then Shift.
     std::vector<int> held_;
-    // A recorded tap waits as a unit. For physical keys, held_ owns
-    // any earlier modifiers until their ups or cancellation.
+    // These downs never reached the PC. Preserve their order so the
+    // receiving keymap can resolve the next skipped press.
+    std::vector<int> cancelled_holds_;
+    // A recorded tap waits as a unit. For physical keys, releases of
+    // earlier controls can still stop compositor repeat during the wait.
     struct DeferredKey {
         std::string packet;
         int code;
         std::uint64_t chord, layout;
         double expires;
+        std::vector<int> early_releases;
     };
     std::optional<DeferredKey> deferred_;
     double deadline_{};
