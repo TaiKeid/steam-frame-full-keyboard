@@ -21,6 +21,16 @@ bool number(std::string_view& value, Id& output) {
     const auto result = std::from_chars(token.data(), end, output);
     return result.ec == std::errc{} && result.ptr == end;
 }
+// Keep the wire reference the same size as a Run ID so mixed versions
+// omit unmatched buttons without interrupting typing. Only public metadata
+// goes into the comparison. The fixed-length ID belongs to one device.
+std::string run_reference(const std::string& id, const std::string& label) {
+    const auto value = id + label;
+    auto* checksum = g_compute_checksum_for_string(G_CHECKSUM_SHA256, value.c_str(), -1);
+    std::string reference(checksum, 32);
+    g_free(checksum);
+    return reference;
+}
 std::string prefix(const char* operation, Id target) {
     return operation + std::to_string(target) + " ";
 }
@@ -89,18 +99,19 @@ ShortcutModel CompanionProfiles::project(const ShortcutModel& local) const {
             }
         }
         if (auto found = runs.find(profile.id); found != runs.end()) {
+            std::map<std::string, const RemoteRun*> known;
+            for (const auto& ref : profile.remote_buttons) {
+                known.emplace(run_reference(ref.id, ref.label), &ref);
+            }
             for (const auto& run : found->second) {
-                const auto it =
-                    std::find_if(profile.remote_buttons.begin(), profile.remote_buttons.end(),
-                                 [&](const auto& ref) { return ref.id == run.id; });
-                if (it == profile.remote_buttons.end() ||
-                    bar.buttons.size() >= shortcut_limits::buttons) {
+                const auto it = known.find(run.reference);
+                if (it == known.end() || bar.buttons.size() >= shortcut_limits::buttons) {
                     continue;
                 }
                 ShortcutButton mirror;
                 mirror.action.kind = ShortcutAction::Kind::Run;
-                mirror.label = it->label;
-                mirror.remote = *it;
+                mirror.label = it->second->label;
+                mirror.remote = *it->second;
                 bar.buttons.insert(bar.buttons.begin() + static_cast<std::ptrdiff_t>(
                                                              std::min(run.index, bar.buttons.size())),
                                    std::move(mirror));
@@ -185,8 +196,13 @@ void CompanionHost::publish(CompanionLink& link, bool focus_changed) {
     const bool hide = app_->settings_.hide_empty_profiles;
     choice_.configure(bars, enabled, true, hide);
     if (focus_changed) {
-        focused_ = sink_.focused_app().app;
-        choice_.focus(bars, focused_);
+        // Window tokens invalidate presses, but a temporary profile belongs
+        // to the app and stays selected across its dialogs.
+        const auto app = sink_.focused_app().app;
+        if (app != focused_) {
+            focused_ = app;
+            choice_.focus(bars, focused_);
+        }
     }
     // Each batch ends with a selection, so the headset sees a complete
     // set of references even when multiple IPC polls are needed.
@@ -197,7 +213,7 @@ void CompanionHost::publish(CompanionLink& link, bool focus_changed) {
                 const auto& b = bar.buttons[i];
                 if (b.action.kind == ShortcutAction::Kind::Run && !b.run_id.empty() &&
                     !shortcut_action_empty(b.action)) {
-                    refs += " " + std::to_string(i) + " " + b.run_id;
+                    refs += " " + std::to_string(i) + " " + run_reference(b.run_id, b.label);
                 }
             }
             if (!refs.empty() && !link.send(prefix("runs ", target_) + bar.id + refs)) {
@@ -394,6 +410,8 @@ void CompanionHost::release() {
 void CompanionHost::stop() {
     release();
     session_.clear();
+    focused_.reset();
+    choice_ = {};
     request_ = 0;
     deadline_ = 0;
 }
@@ -425,6 +443,8 @@ bool CompanionHost::accept(CompanionLink& link, std::string_view body, bool allo
         }
         if (token != request_) {
             release();
+            focused_.reset();
+            choice_ = {};
             request_ = token;
         }
         deadline_ = now + 1.5;

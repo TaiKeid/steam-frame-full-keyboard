@@ -3785,7 +3785,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                 sync->play_client(app.streaming_support() ? native.stream_pid : 0);
             }
             replacement.companion(sync ? &sync->companion() : nullptr, now);
-            app.companion_bar(replacement.active_companion());
+            app.update_companion(replacement.active_companion());
         }
         app.set_replacement_available(native.available, replacement.unavailable_reason());
         app.set_native_session(native.open);
@@ -5756,7 +5756,7 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         }
     }
     cut_exit = true;
-    app.companion_bar(nullptr);
+    app.update_companion(nullptr);
     if (app.pc_desktop()) {
         // A deliberate exit ends the active Desktop handoff. A crash
         // still leaves the independent guard to restore Steam's keyboard.

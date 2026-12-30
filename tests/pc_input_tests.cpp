@@ -325,7 +325,7 @@ void companion_loopback(const fs::path& worker) {
             }
             frame.poll(remote, now);
             keyboard.companion(&frame.companion(), now);
-            remote.companion_bar(keyboard.active_companion());
+            remote.update_companion(keyboard.active_companion());
             return done();
         });
     };
@@ -383,6 +383,14 @@ void companion_loopback(const fs::path& worker) {
     auto& source = *keyboard.active_companion();
     check(source.profiles().assigned == "first" && source.profiles().selected == "first",
           "PC app assignment");
+    // An existing Run can keep its ID after the PC replaces both the
+    // label and the action. Until the next sync, never offer the stale label.
+    auto stale = headset_store.load().model;
+    stale.profiles.front().remote_buttons.front().label = "Before edit";
+    const auto stale_bar = source.profiles().project(stale);
+    check(stale_bar.profiles.front().buttons.size() == 1 &&
+              stale_bar.profiles.front().buttons.front().label == "Shared",
+          "repurposed PC Run still offered under the old label");
     const auto projected = remote.view().shortcut_bar.value();
     check(projected.buttons.size() == 2 && projected.buttons.front().run &&
               projected.buttons.front().label == "Host action" &&
@@ -413,6 +421,11 @@ void companion_loopback(const fs::path& worker) {
     source.choose("second", false);
     wait([&] { return source.profiles().selected == "second"; });
     check(remote.view().shortcut_bar->buttons.front().label == "Other key", "PC pick mismatch");
+    const auto before_dialog = source.profiles().version;
+    ++receiver.focus.serial;
+    wait([&] { return source.profiles().version > before_dialog; });
+    check(source.profiles().selected == "second" && source.profiles().assigned == "first",
+          "same-app activation lost temporary companion choice");
     auto hold = [&] {
         receiver.keys.clear();
         keyboard.send(KEY_LEFTCTRL, 1);
@@ -433,6 +446,7 @@ void companion_loopback(const fs::path& worker) {
         released();
         regular();
         enable();
+        check(source.profiles().selected == "first", "temporary choice survived reconnect");
     }
     // An in-flight message cannot safely be retried. Toggle off and
     // straight back on before either side has polled the old session.
@@ -587,7 +601,9 @@ void companion_input() {
     input.set_unicode_entry(false);
     r.ready(input);
     CompanionHost host(input);
-    NullSink local;
+    struct Local : NullSink {
+        bool text_available() override { return true; }
+    } local;
     int pair[2]{};
     check(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair), "mock stream");
     NativeReplacement keyboard(local, pair[0]);
@@ -618,6 +634,70 @@ void companion_input() {
     };
     pump();
     check(host.typing() && keyboard.compositor_repeats(), "ready target");
+    {
+        // The headset gets a new PC target before the release event, while
+        // its Steam request and dashboard state stay the same.
+        struct Temp {
+            std::string path = "/tmp/fk-companion-app-XXXXXX";
+            Temp() { check(mkdtemp(path.data()), "temporary app profile"); }
+            ~Temp() {
+                std::error_code error;
+                fs::remove_all(path, error);
+            }
+        } temp;
+        Options options;
+        options.mode = Mode::Vr;
+        options.config_dir = temp.path;
+        options.anthy_home = temp.path;
+        options.start_enabled = true;
+        options.input = InputBackend::Ei;
+        Settings settings;
+        settings.key_flicks = true;
+        save_settings(options.config_dir, settings);
+        App app(options, keyboard);
+        app.set_native_session(true);
+        app.set_native_request(9);
+        app.set_interaction_active(true);
+        auto tick = [&] {
+            pump();
+            app.update_companion(keyboard.active_companion());
+            app.tick(now);
+        };
+        tick();
+        auto point = [&](std::string_view action) {
+            const auto view = app.view();
+            for (const auto& key : view.layout->keys) {
+                if (key.action == action) {
+                    const auto rect = panel_rect(view, key.bounds);
+                    return std::pair{rect.x + rect.width / 2, rect.y + rect.height / 2};
+                }
+            }
+            throw std::runtime_error("missing test key");
+        };
+        const auto [x, y] = point("Digit2");
+        check(app.down(1, x, y, now), "hold Pull for Shift");
+        tick();
+        check(r.keys.empty() && r.commits.empty(), "tap was not deferred");
+        ++r.focus.serial;
+        pump();
+        pump();
+        check(keyboard.active_companion(), "new focus not ready");
+        app.update_companion(keyboard.active_companion());
+        app.up(1, x, y);
+        tick(); // The PC processes any release before the usual UI tick.
+        tick();
+        check(r.keys.empty() && r.commits.empty(), "deferred tap reached another window");
+        check(app.down(1, x, y, now), "fresh press after focus change");
+        app.up(1, x, y);
+        r.until([&] {
+            tick();
+            return !r.commits.empty() || !r.keys.empty();
+        });
+        tick();
+        tick();
+        r.keys.clear();
+        r.commits.clear();
+    }
     std::string mixed = std::string(253, 'a') + "😄й日本語";
     check(!keyboard.commit_text(mixed) && keyboard.text_pending(), "UTF-8 acknowledgment");
     r.until([&] {

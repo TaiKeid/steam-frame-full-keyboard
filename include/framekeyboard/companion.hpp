@@ -19,7 +19,7 @@ struct CompanionProfiles {
     bool hide_empty{};
     struct Run {
         std::size_t index;
-        std::string id;
+        std::string reference;
     };
     std::map<std::string, std::vector<Run>> runs;
     ShortcutModel project(const ShortcutModel& local) const;

@@ -4809,6 +4809,33 @@ void learning_waits_for_delivery() {
                 "an asynchronous failure is unlearned and fresh confirmed words still learn");
     }
 }
+void companion_does_not_learn() {
+    TemporaryDirectory directory;
+    TextSink sink;
+    Settings settings;
+    settings.swipe_typing = true;
+    settings.shortcuts = false;
+    CompanionLink link([](const std::string&) {});
+    CompanionClient pc;
+    link.begin("test", 1);
+    link.event("play-data", "test focus 7 1 0", 1);
+    pc.update(&link, 7, 1);
+    require(pc.ready(), "companion test focus");
+    {
+        const auto app = swipe_app(directory.path, sink, settings);
+        app->update_companion(&pc);
+        type(*app, "melon ");
+        type(*app, "banana");
+        app->update_companion(nullptr);
+        tap(*app, "Space", 2);
+        type(*app, "kiwi ");
+    }
+    const auto saved = read_file(directory.path / "words/en-us.tsv");
+    require(saved.starts_with("kiwi\t1\t") && saved.find("melon") == std::string::npos &&
+                saved.find("banana") == std::string::npos,
+            "only a complete local word should be learned after companion typing");
+}
+
 void unobserved_prefix_does_not_learn() {
     TemporaryDirectory directory;
     TextSink sink;
@@ -5638,6 +5665,7 @@ int main(int argc, char** argv) {
             typing_completion_purpose_spacing();
             typing_completion_refusal_does_not_learn();
             learning_waits_for_delivery();
+            companion_does_not_learn();
             unobserved_prefix_does_not_learn();
             return typing_flow();
         }

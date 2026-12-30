@@ -85,7 +85,7 @@ Changes take effect immediately. Full Keyboard saves them in `input-modes.json` 
 
 There is no automatic retry after sending text. The desktop cannot confirm whether a field inserted it.
 
-Cut, Copy and Paste use the target application's shortcuts. Automatic, Direct and Compatibility never copy typed text to the clipboard. Window changes release holds and clear pending input. KDE does not tell the portal which field within an application is focused. Word and conversion learning are disabled for PC input, but the keyboard can still show suggestions. Use a trusted physical keyboard for sensitive fields.
+Cut, Copy and Paste use the target application's shortcuts. Automatic, Direct and Compatibility never copy typed text to the clipboard. Window changes release holds and clear pending input. KDE does not tell the portal which field within an application is focused. During PC input, including Steam Frame Companion mode, neither device learns new words or conversions. The keyboard can still show suggestions. Use a trusted physical keyboard for sensitive fields.
 
 ## Sync with Steam Frame
 

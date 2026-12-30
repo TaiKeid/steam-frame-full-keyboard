@@ -59,6 +59,27 @@ ShortcutButton macro(std::string label, std::vector<MacroStep> steps, MacroRepea
 #endif
 } // namespace
 
+void App::update_companion(CompanionClient* client) {
+    const auto revision = client && client->ready() ? client->revision() : 0;
+    const auto previous = std::exchange(companion_revision_, revision);
+    if (previous != revision) {
+        // A word begun on one route cannot be learned by completing it on
+        // the other. Set the conversion policy before any new pointer press.
+        lose_word();
+        composition_.set_learning(learning_allowed());
+    }
+    if (previous && previous != revision) {
+        // The Steam request can close in the same poll. Its new state
+        // no longer identifies the stream that owns the queued phrase.
+        if (!revision) {
+            pause_direct_for_target();
+        }
+        // NativeReplacement has invalidated the previous target. Collect its
+        // reset now, before a deferred tap can be released into a new window.
+        refresh_typing();
+    }
+    companion_bar(client);
+}
 void App::companion_bar(CompanionClient* client) {
     // This is a transient view of the paired host. Neither its selection
     // nor its application ties may enter the headset's shortcuts file.

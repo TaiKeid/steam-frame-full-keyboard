@@ -4867,9 +4867,10 @@ bool App::owns_anthy() const {
 // is typed: never a password, PIN or terminal, whether the shell's hint or
 // the output's own detection says terminal, as suggestions check (R138).
 bool App::learning_allowed() const {
-    // The desktop portal cannot identify password fields in other processes.
-    return options_.input != InputBackend::DesktopPortal && !hint_no_suggestions() &&
-           edit_keys() == EditKeys::Standard;
+    // The PC portal cannot identify password fields. Apply that limit on
+    // Steam Frame, too, even when its shortcut bar is disabled.
+    return options_.input != InputBackend::DesktopPortal && !companion_revision_ &&
+           !hint_no_suggestions() && edit_keys() == EditKeys::Standard;
 }
 void App::apply_learning() {
     if (owns_anthy() && configure_anthy({true, anthy_home()}) && !restarting_anthy()) {
@@ -5129,9 +5130,11 @@ void App::refresh_typing() {
     const bool can_resume = output_.can_resume();
     if (reset || (backend_ready_ && !ready)) {
         native_num_requested_.reset();
-        // A portal device may pause or disappear without a window change.
-        // Collect the delivered prefix before cancel() clears the queue.
-        if (options_.input == InputBackend::DesktopPortal && direct_active()) {
+        // A companion focus change can reset the headset's Ei sink while
+        // the Steam request stays open. Preserve the unacknowledged suffix
+        // before cancel() clears the queue, just as on a PC portal reset.
+        if (direct_active() &&
+            (options_.input == InputBackend::DesktopPortal || output_.stream_session_target())) {
             if (direct_destination_ && destination_moved(*direct_destination_)) {
                 pause_direct_for_target(window_status);
             } else {

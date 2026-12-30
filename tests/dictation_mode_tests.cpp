@@ -1439,14 +1439,18 @@ void pending_input_blocks_updates() {
     }
 }
 void direct_tests() {
-    enum class Change { Pointer, Window, DeviceReset };
-    for (auto change : {Change::Pointer, Change::Window, Change::DeviceReset}) {
+    enum class Change { Pointer, Window, DeviceReset, Companion, CompanionDiscard, StreamEnd };
+    for (auto change : {Change::Pointer, Change::Window, Change::DeviceReset, Change::Companion,
+                        Change::CompanionDiscard, Change::StreamEnd}) {
+        const bool companion = change == Change::Companion || change == Change::CompanionDiscard ||
+                               change == Change::StreamEnd;
         TemporaryDirectory temp;
         Options opts;
         opts.config_dir = temp.path;
         opts.mode = Mode::Vr;
-        opts.input = InputBackend::DesktopPortal;
-        opts.steamvr_desktop = opts.start_enabled = true;
+        opts.input = companion ? InputBackend::Ei : InputBackend::DesktopPortal;
+        opts.steamvr_desktop = !companion;
+        opts.start_enabled = true;
         use_fake_helper(opts, temp.path, "long");
         write_config(temp.path,
                      R"(,"dictation":"server","dictation_server":"127.0.0.1","dictation_direct":true)");
@@ -1455,19 +1459,42 @@ void direct_tests() {
             bool reset{};
             std::uint64_t focus_serial() const override { return serial; }
             bool take_input_reset() override { return std::exchange(reset, false); }
+            bool stream_session_target() const override { return steam_field; }
         } sink;
-        sink.window = 1;
+        sink.steam_field = companion;
+        sink.window = companion ? 0 : 1;
+        CompanionLink link([](const std::string&) {});
+        CompanionClient client;
         App app(opts, sink);
+        if (companion) {
+            link.begin("fixture", 1);
+            link.event("play-data", "fixture focus 17 1 0", 1);
+            client.update(&link, 17, 1);
+            require(client.ready(), "missing companion target");
+            app.update_companion(&client);
+            app.set_native_session(true);
+            app.set_native_request(17);
+        }
         sink.busy = sink.between_characters = true;
         press(app, "Dictation");
         press(app, "Dictation");
         wait_until(app, [&] { return sink.commit_attempts > 0; });
         if (change != Change::Pointer) {
-            sink.acknowledged = 5;
-            if (change == Change::Window) {
+            sink.acknowledged = companion ? 0 : 5;
+            if (change == Change::Window || companion) {
                 ++sink.serial;
             }
             sink.reset = true;
+            if (change == Change::StreamEnd) {
+                // The bridge reports a closed request before the VR loop
+                // updates App's request number. The old queue still belongs to it.
+                sink.steam_field = false;
+                client.update(&link, 0, 2);
+                app.update_companion(nullptr);
+                app.set_native_session(false);
+                app.set_native_request(0);
+                app.panel_hidden();
+            }
             settle(app);
             require(app.view().status_card && sink.text.empty(),
                     "a portal reset must retain speech for retry");
@@ -1475,6 +1502,20 @@ void direct_tests() {
             app.desktop_pointer_changed();
         }
         sink.busy = false;
+        if (change == Change::StreamEnd) {
+            sink.steam_field = true;
+            app.set_native_session(true);
+            app.set_native_request(18);
+            settle(app);
+            require(sink.text.empty(), "stream change replayed speech without confirmation");
+        }
+        if (change == Change::CompanionDiscard) {
+            press(app, "Escape");
+            settle(app);
+            require(sink.text.empty() && sink.keys.empty() && !app.view().status_card,
+                    "Esc should discard pending companion speech locally");
+            continue;
+        }
         if (change != Change::Pointer) {
             press(app, "Enter");
         }
@@ -1485,7 +1526,7 @@ void direct_tests() {
         }
         const std::string phrase =
             "This phrase is much longer than thirty-two characters, so it goes out in pieces.";
-        require(joined == phrase.substr(change == Change::Pointer ? 0 : 5) && sink.keys.empty(),
+        require(joined == phrase.substr(sink.acknowledged) && sink.keys.empty(),
                 "portal handoff must recover speech without replaying Enter or the prefix");
     }
     TemporaryDirectory directory;

@@ -262,7 +262,8 @@ class App {
     void show_desktop_settings();
     void start_device_sync();
     SettingsSync* panel_sync() { return device_sync_.get(); }
-    void companion_bar(CompanionClient* client);
+    // Apply a companion window change before dispatching this frame's pointer events.
+    void update_companion(CompanionClient* client);
     bool sync_enabled() const { return device_sync_ && device_sync_->enabled(); }
     void sync_headset(std::string id) {
         if (device_sync_) {
@@ -702,6 +703,8 @@ class App {
     // Saves the pending Settings and closes them, as Apply does.
     void apply_settings();
     void refresh_typing();
+    std::uint64_t companion_revision_{};
+    void companion_bar(CompanionClient* client);
     void enter_private_field();
     bool japanese_key(const Key& key, bool execute, const std::set<int>& mods);
     void commit_japanese();
