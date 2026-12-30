@@ -301,6 +301,7 @@ void CompanionClient::change(Id target) {
         }
     }
     target_ = target;
+    letters_ = {};
     profiles_ = {};
     incoming_ = {};
     ++bar_revision_;
@@ -314,6 +315,11 @@ void CompanionClient::update(CompanionLink* link, Id request, double now) {
         link_ = link;
         request_ = request;
         refresh_ = 0;
+        if (!session.empty()) {
+            // Advertise before requesting focus. Older hosts ignore
+            // packets addressed to target zero and return plain focus.
+            link->send("layout 0");
+        }
     }
     if (session.empty()) {
         return;
@@ -335,7 +341,8 @@ void CompanionClient::update(CompanionLink* link, Id request, double now) {
             continue;
         }
         Id scope{}, target{}, value{};
-        if (!number(body, scope) || !number(body, target) || !number(body, value) || !body.empty()) {
+        if (!number(body, scope) || !number(body, target) || !number(body, value) ||
+            (op != "focus" && !body.empty())) {
             link->close();
             break;
         }
@@ -343,12 +350,37 @@ void CompanionClient::update(CompanionLink* link, Id request, double now) {
             continue;
         }
         if (op == "focus" && value <= static_cast<Id>(EditKeys::SelectionOnly)) {
+            std::array<int, 26> mapping{};
+            if (!body.empty()) {
+                for (int& position : mapping) {
+                    const auto name = word(body);
+                    position = key_code(std::string(name));
+                    if (!position || is_modifier(position)) {
+                        link->close();
+                        return;
+                    }
+                }
+                if (!body.empty()) {
+                    link->close();
+                    return;
+                }
+            }
             change(target);
+            letters_ = mapping;
             edit_ = static_cast<EditKeys>(value);
         } else if (op == "result" && target == pending_ && !result_) {
             result_ = value == 1;
         }
     }
+}
+int CompanionClient::shortcut_code(xkb_keysym_t symbol, int fallback) const {
+    if (ready() && symbol >= XKB_KEY_a && symbol <= XKB_KEY_z) {
+        const auto position = letters_[symbol - XKB_KEY_a];
+        if (position) {
+            return position;
+        }
+    }
+    return fallback;
 }
 bool CompanionClient::key(int code, int value) {
     const auto& logical = key_name(code);
@@ -410,6 +442,7 @@ void CompanionHost::release() {
 void CompanionHost::stop() {
     release();
     session_.clear();
+    wants_layout_ = false;
     focused_.reset();
     choice_ = {};
     request_ = 0;
@@ -417,17 +450,32 @@ void CompanionHost::stop() {
 }
 void CompanionHost::focus(CompanionLink& link, bool allowed) {
     const bool ok = allowed && request_ && sink_.focused_window() && sink_.focus_serial();
-    if ((!ok && !target_) || (ok && serial_ == sink_.focus_serial())) {
+    const bool same_window = ok && target_ && serial_ == sink_.focus_serial();
+    if ((!ok && !target_) ||
+        (same_window && (!wants_layout_ || layout_revision_ == sink_.shortcut_layout_revision()))) {
         return;
     }
-    release();
-    if (ok) {
-        serial_ = sink_.focus_serial();
-        target_ = ++sequence_;
+    if (!same_window) {
+        release();
+        if (ok) {
+            serial_ = sink_.focus_serial();
+            target_ = ++sequence_;
+        }
     }
-    link.send(prefix("focus ", request_) + std::to_string(target_) + " " +
-              std::to_string(static_cast<int>(sink_.edit_keys())));
-    if (target_) {
+    auto message = prefix("focus ", request_) + std::to_string(target_) + " " +
+                   std::to_string(static_cast<int>(sink_.edit_keys()));
+    if (target_ && wants_layout_) {
+        // Publish logical positions with focus, never raw evdev codes.
+        // A group change updates only future chords, leaving holds intact.
+        layout_revision_ = sink_.shortcut_layout_revision();
+        for (unsigned i = 0; i < 26; ++i) {
+            const auto& name = key_name(sink_.shortcut_code(XKB_KEY_a + i, 0));
+            message += " ";
+            message += name.empty() ? std::string("Key") + static_cast<char>('A' + i) : name;
+        }
+    }
+    link.send(message);
+    if (target_ && !same_window) {
         publish(link, true);
     }
 }
@@ -436,6 +484,10 @@ bool CompanionHost::accept(CompanionLink& link, std::string_view body, bool allo
     Id token{};
     if (!number(body, token)) {
         return false;
+    }
+    if (op == "layout" && !token && body.empty()) {
+        wants_layout_ = true;
+        return true;
     }
     if (op == "use") {
         if (!body.empty()) {

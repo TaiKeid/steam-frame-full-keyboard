@@ -186,6 +186,11 @@ class NativeReplacement : public KeySink {
     }
     bool output_blocked() const override { return !remote_ && local_.output_blocked(); }
     int shortcut_code(xkb_keysym_t symbol, int fallback) override {
+        // Resolve once on press. KeyboardState holds this exact position
+        // through release even if the PC changes layout in the meantime.
+        if (stream_session_target() && stream_keys_.empty() && companion_.ready()) {
+            return companion_.shortcut_code(symbol, fallback);
+        }
         return local_.shortcut_code(symbol, fallback);
     }
     std::optional<bool> num_lock_state() override { return local_.num_lock_state(); }

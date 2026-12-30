@@ -36,6 +36,7 @@ void check(bool ok, const char* message) {
 // an OS input device in this test. No key or text payloads in diagnostics.
 struct Receiver {
     const char* layout{"de"};
+    const char* variant{""};
     const char* options{""};
     eis* server{eis_new(nullptr)};
     eis_client* client{};
@@ -63,6 +64,7 @@ struct Receiver {
         auto* context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
         xkb_rule_names names{};
         names.layout = layout;
+        names.variant = variant;
         names.options = options;
         auto* map = xkb_keymap_new_from_names(context, &names, XKB_KEYMAP_COMPILE_NO_FLAGS);
         check(map, "test keymap");
@@ -208,6 +210,41 @@ void nested_gamescope() {
     input.cancel_text();
     game.pump();
     check(game.commits.size() <= 3 && !input.text_pending(), "continued a game commit after focus loss");
+    // Interrupt between Wayland dispatch and output queue collection.
+    for (const bool paced : {false, true}) {
+        for (const bool acknowledged : {true, false}) {
+            r.focus.app = "gamescope";
+            r.focus.gamescope_pid = static_cast<std::uint32_t>(getpid());
+            ++r.focus.serial;
+            r.ready(input);
+            OutputController output(input);
+            output.set_enabled(true);
+            output.set_character_gap(paced ? .02 : 0);
+            const std::string sample = "я😄";
+            check(output.commit_dictation_text(sample), "enqueue game speech");
+            double now = 1;
+            r.until([&] {
+                game.pump();
+                output.tick(now += .016);
+                return input.character_in_flight();
+            });
+            if (acknowledged) {
+                game.pump();
+                check(input.pump(), "collect game receipt");
+            }
+            ++r.focus.serial;
+            check(input.pump() && input.take_input_reset(), "game target change");
+            const auto progress = output.pending_text_progress(sample);
+            const auto count = paced ? 1U : 2U;
+            check(progress && progress->delivered == (acknowledged ? count : 0) &&
+                      progress->uncertain == !acknowledged && !input.text_failed_unsent(),
+                  "lost Gamescope progress at focus change");
+            const auto rest = output.interrupt_dictation();
+            check(rest.text == (acknowledged ? (paced ? "😄" : "") : sample) &&
+                      rest.awaiting_bytes == (acknowledged ? 0 : (paced ? 2 : sample.size())),
+                  "wrong Gamescope dictation suffix");
+        }
+    }
     check(input.set_mode("gamescope", pc::UnicodeMode::Direct), "game mode override");
     r.focus.app = "gamescope";
     r.focus.gamescope_pid = static_cast<std::uint32_t>(getpid());
@@ -593,10 +630,76 @@ void clipboard_mode() {
                                                          {KEY_LEFTCTRL, false}},
           "terminal paste shortcut");
     input.cancel_text();
+    for (const char* layout : {"us,ru", "us,ua", "us,gr", "ru"}) {
+        Receiver mapped;
+        mapped.layout = layout;
+        mapped.focus.app = "test.editor";
+        auto test = std::make_unique<TestClipboard>();
+        auto& offer = *test;
+        offer.owned = true;
+        Input target(mapped.connect(), [&] { return mapped.focus; }, std::move(test));
+        mapped.ready(target);
+        if (std::strchr(layout, ',')) {
+            const auto revision = target.shortcut_layout_revision();
+            eis_device_keyboard_send_xkb_modifiers(mapped.keyboard, 0, 0, 0, 1);
+            mapped.until([&] { return target.pump() && target.shortcut_layout_revision() != revision; });
+        }
+        check(target.set_mode(mapped.focus.app, Mode::ClipboardPaste), "paste override");
+        for (const auto keys : {EditKeys::Standard, EditKeys::CtrlShift}) {
+            mapped.focus.edit = keys;
+            const auto writes = offer.serial;
+            check(!target.commit_text(phrase) && offer.serial == writes + 1 &&
+                      !target.commit_text(phrase) && target.character_in_flight(),
+                  "paste rejected the non-Latin shortcut position");
+            const auto expected =
+                keys == EditKeys::Standard ? paste : Keys{{KEY_LEFTCTRL, true},   {KEY_LEFTSHIFT, true},
+                                                          {KEY_V, true},          {KEY_V, false},
+                                                          {KEY_LEFTSHIFT, false}, {KEY_LEFTCTRL, false}};
+            mapped.until([&] { return mapped.keys.size() >= expected.size(); });
+            check(mapped.keys == expected, "unbalanced non-Latin paste");
+            target.cancel_text();
+            mapped.keys.clear();
+        }
+        check(target.set_mode(mapped.focus.app, Mode::Compatibility) && !target.commit_text("я"),
+              "hex entry must still require literal Latin keys");
+        mapped.dispatch();
+        check(mapped.keys.empty(), "typed codes with a non-Latin layout");
+    }
+    for (bool swap : {true, false}) {
+        Receiver mapped;
+        mapped.layout = "us,ru";
+        mapped.options = swap ? "ctrl:swapcaps" : "grp:ctrl_shift_toggle";
+        mapped.focus.app = "test.terminal";
+        mapped.focus.edit = swap ? EditKeys::Standard : EditKeys::CtrlShift;
+        auto test = std::make_unique<TestClipboard>();
+        auto& offer = *test;
+        offer.owned = true;
+        Input target(mapped.connect(), [&] { return mapped.focus; }, std::move(test));
+        mapped.ready(target);
+        check(target.set_mode(mapped.focus.app, Mode::ClipboardPaste), "paste override");
+        check(!target.commit_text(phrase), "paste should require ownership");
+        if (swap) {
+            check(offer.serial == 1 && !target.commit_text(phrase), "alternate Ctrl paste");
+            mapped.until([&] { return mapped.keys.size() >= 4; });
+            check(mapped.keys ==
+                      Keys{{KEY_RIGHTCTRL, true}, {KEY_V, true}, {KEY_V, false}, {KEY_RIGHTCTRL, false}},
+                  "Caps Lock was used instead of Ctrl");
+        } else {
+            check(!offer.serial && !target.text_pending(), "unsafe chord replaced the clipboard");
+            mapped.focus.edit = EditKeys::Standard;
+            check(!target.commit_text(phrase) && offer.serial == 1, "standard safe offer");
+            mapped.focus.edit = EditKeys::CtrlShift;
+            check(!target.commit_text(phrase) && !target.text_pending(), "unsafe trigger after offer");
+            mapped.dispatch();
+            check(mapped.keys.empty(), "paste switched layout");
+        }
+    }
 }
 
 void companion_input() {
     Receiver r;
+    r.layout = "fr,us";
+    r.variant = ",dvorak";
     Input input(r.connect(), [&] { return r.focus; });
     input.set_unicode_entry(false);
     r.ready(input);
@@ -698,6 +801,32 @@ void companion_input() {
         r.keys.clear();
         r.commits.clear();
     }
+    const int a = keyboard.shortcut_code(XKB_KEY_a, KEY_A);
+    check(a == KEY_Q, "companion ignored PC AZERTY layout");
+    keyboard.send(KEY_LEFTCTRL, 1);
+    keyboard.send(a, 1);
+    pump();
+    eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 1);
+    r.until([&] {
+        pump();
+        return keyboard.shortcut_code(XKB_KEY_v, KEY_V) == KEY_DOT;
+    });
+    keyboard.send(a, 0); // Release the position captured before the group change.
+    const auto paste = edit_chord(EditAction::Paste, keyboard.edit_keys());
+    const int v = keyboard.shortcut_code(paste.symbol, KEY_V);
+    keyboard.send(v, 1);
+    keyboard.send(v, 0);
+    keyboard.send(KEY_LEFTCTRL, 0);
+    pump();
+    r.until([&] { return r.keys.size() >= 6; });
+    check(r.keys == Keys{{KEY_LEFTCTRL, true},
+                         {KEY_Q, true},
+                         {KEY_Q, false},
+                         {KEY_DOT, true},
+                         {KEY_DOT, false},
+                         {KEY_LEFTCTRL, false}},
+          "wrong Dvorak Paste or mismatched AZERTY release");
+    r.keys.clear();
     std::string mixed = std::string(253, 'a') + "😄й日本語";
     check(!keyboard.commit_text(mixed) && keyboard.text_pending(), "UTF-8 acknowledgment");
     r.until([&] {

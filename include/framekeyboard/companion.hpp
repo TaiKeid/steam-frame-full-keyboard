@@ -2,6 +2,7 @@
 
 #include "input.hpp"
 #include "shortcuts.hpp"
+#include <array>
 #include <deque>
 #include <functional>
 #include <optional>
@@ -58,6 +59,7 @@ class CompanionClient {
         return link_ && target_ != 0 && link_->connected() && link_->session() == session_;
     }
     bool take_reset() { return std::exchange(reset_, false); }
+    int shortcut_code(xkb_keysym_t symbol, int fallback) const;
     bool key(int code, int value);
     bool text(std::uint64_t id, const std::string& value, bool private_text);
     std::optional<bool> result(std::uint64_t id);
@@ -76,6 +78,7 @@ class CompanionClient {
     double refresh_{};
     bool reset_{};
     EditKeys edit_{};
+    std::array<int, 26> letters_{};
     std::optional<bool> result_;
     void change(std::uint64_t target);
     bool profile_event(std::string_view op, std::string_view body);
@@ -101,6 +104,8 @@ class CompanionHost {
     ShortcutProfileChoice choice_;
     std::optional<AppIdentity> focused_;
     std::uint64_t model_revision_{}, published_{};
+    bool wants_layout_{};
+    std::uint64_t layout_revision_{};
     void publish(CompanionLink& link, bool focus_changed);
     void bar_action(CompanionLink& link, std::string_view op, std::string_view body);
     std::string session_;

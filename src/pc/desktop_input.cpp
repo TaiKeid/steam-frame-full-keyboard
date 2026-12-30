@@ -13,13 +13,26 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr auto negotiation_limit = std::chrono::seconds(5);
 
-// Physical Ctrl and Shift can be locks or layout switches. Try the chord on
-// a private XKB state, never on the compositor. XKB keycodes add 8 to evdev.
-std::optional<std::pair<int, int>> unicode_chord(xkb_keymap* map, xkb_state* active, int u) {
+// Try the actual modifier sequence on a private XKB state. Remapped keys
+// may toggle a lock or group on either edge. XKB keycodes add 8 to evdev.
+std::optional<std::pair<int, int>> control_chord(xkb_state* active, int trigger, xkb_keysym_t symbol,
+                                                 EditKeys keys) {
+    if (!trigger || !active || keys == EditKeys::SelectionOnly) {
+        return {};
+    }
+    auto* map = xkb_state_get_keymap(active);
+    const bool shift = keys == EditKeys::CtrlShift;
+    const char* extra_name = shift ? XKB_MOD_NAME_SHIFT : XKB_MOD_NAME_ALT;
     const auto group = xkb_state_serialize_layout(active, XKB_STATE_LAYOUT_EFFECTIVE);
     const auto locks = xkb_state_serialize_mods(active, XKB_STATE_MODS_LOCKED);
     for (const int ctrl : {KEY_LEFTCTRL, KEY_RIGHTCTRL}) {
-        for (const int shift : {KEY_LEFTSHIFT, KEY_RIGHTSHIFT}) {
+        for (const int side : {0, 1}) {
+            if (side && keys == EditKeys::Standard) {
+                break;
+            }
+            const int extra = keys == EditKeys::Standard ? 0
+                              : shift                    ? (side ? KEY_RIGHTSHIFT : KEY_LEFTSHIFT)
+                                                         : (side ? KEY_RIGHTALT : KEY_LEFTALT);
             std::unique_ptr<xkb_state, decltype(&xkb_state_unref)> trial(xkb_state_new(map),
                                                                          xkb_state_unref);
             if (!trial) {
@@ -32,23 +45,24 @@ std::optional<std::pair<int, int>> unicode_chord(xkb_keymap* map, xkb_state* act
                        xkb_state_serialize_mods(state, XKB_STATE_MODS_LOCKED) == locks &&
                        !xkb_state_serialize_mods(state, XKB_STATE_MODS_LATCHED);
             };
-            xkb_state_update_key(state, ctrl + 8, XKB_KEY_DOWN);
-            if (!stable()) {
+            const auto press = [&](int code, xkb_key_direction direction) {
+                xkb_state_update_key(state, static_cast<xkb_keycode_t>(code + 8), direction);
+                return stable();
+            };
+            const auto held = [&](const char* name) {
+                return xkb_state_mod_names_are_active(state, XKB_STATE_MODS_DEPRESSED,
+                                                      XKB_STATE_MATCH_ALL, XKB_MOD_NAME_CTRL, name,
+                                                      nullptr);
+            };
+            if (!press(ctrl, XKB_KEY_DOWN) || !held(nullptr) ||
+                (extra && (!press(extra, XKB_KEY_DOWN) || !held(extra_name))) ||
+                xkb_keysym_to_lower(xkb_state_key_get_one_sym(state, trigger + 8)) != symbol) {
                 continue;
             }
-            xkb_state_update_key(state, shift + 8, XKB_KEY_DOWN);
-            if (!stable() ||
-                !xkb_state_mod_names_are_active(state, XKB_STATE_MODS_DEPRESSED, XKB_STATE_MATCH_ALL,
-                                                XKB_MOD_NAME_CTRL, XKB_MOD_NAME_SHIFT, nullptr) ||
-                xkb_keysym_to_lower(xkb_state_key_get_one_sym(state, u + 8)) != XKB_KEY_u) {
-                continue;
-            }
-            xkb_state_update_key(state, u + 8, XKB_KEY_DOWN);
-            xkb_state_update_key(state, u + 8, XKB_KEY_UP);
-            xkb_state_update_key(state, shift + 8, XKB_KEY_UP);
-            xkb_state_update_key(state, ctrl + 8, XKB_KEY_UP);
-            if (stable() && !xkb_state_serialize_mods(state, XKB_STATE_MODS_DEPRESSED)) {
-                return std::pair{ctrl, shift};
+            if (press(trigger, XKB_KEY_DOWN) && press(trigger, XKB_KEY_UP) &&
+                (!extra || press(extra, XKB_KEY_UP)) && press(ctrl, XKB_KEY_UP) &&
+                !xkb_state_serialize_mods(state, XKB_STATE_MODS_DEPRESSED)) {
+                return std::pair{ctrl, extra};
             }
         }
     }
@@ -299,7 +313,10 @@ void DesktopInput::device_event(ei_event* event) {
             info.latched = ei_event_keyboard_get_xkb_mods_latched(event);
             info.locked = ei_event_keyboard_get_xkb_mods_locked(event);
             if (d == keyboard_ && state_) {
-                group_ = info.group;
+                if (group_ != info.group) {
+                    ++layout_revision_;
+                    group_ = info.group;
+                }
                 xkb_state_update_mask(state_.get(), info.depressed, info.latched, info.locked, 0, 0,
                                       group_);
             }
@@ -373,6 +390,7 @@ void DesktopInput::select_devices() {
             current = candidate;
             if (capability == EI_DEVICE_CAP_KEYBOARD) {
                 read_ei_keymap(current, context_, keymap_);
+                ++layout_revision_;
                 state_.reset(keymap_ ? xkb_state_new(keymap_.get()) : nullptr);
             }
         }
@@ -381,7 +399,10 @@ void DesktopInput::select_devices() {
             return false;
         }
         if (capability == EI_DEVICE_CAP_KEYBOARD && state_) {
-            group_ = info.group;
+            if (group_ != info.group) {
+                ++layout_revision_;
+                group_ = info.group;
+            }
             xkb_state_update_mask(state_.get(), info.depressed, info.latched, info.locked, 0, 0, group_);
         }
         if (!info.emulating) {
@@ -563,7 +584,7 @@ bool DesktopInput::enter_unicode(char32_t scalar) {
     if (!u || !space || result.ec != std::errc{}) {
         return false;
     }
-    const auto chord = unicode_chord(keymap_.get(), state_.get(), u);
+    const auto chord = control_chord(state_.get(), u, XKB_KEY_u, EditKeys::CtrlShift);
     if (!chord) {
         return false;
     }
@@ -664,6 +685,7 @@ bool DesktopInput::gamescope_commit() {
         }
     }
     if (!gamescope_ || gamescope_->failed()) {
+        delivered_ = delivered_characters();
         gamescope_.reset();
         entry_.reset();
         return false;
@@ -687,9 +709,13 @@ bool DesktopInput::gamescope_commit() {
     if (!gamescope_->commit(std::string(start, end))) {
         if (!gamescope_->pending()) {
             entry_.reset();
+        } else if (!entry.game_ack) {
+            entry.game_ack = gamescope_->pending_ack();
+            entry.game_count = static_cast<std::size_t>(count);
         }
         return false;
     }
+    entry.game_ack.reset();
     delivered_ += static_cast<std::size_t>(count);
     entry.offset += static_cast<std::size_t>(end - start);
     next_character_ = Clock::now() + entry.gap;
@@ -733,6 +759,34 @@ bool DesktopInput::paste_commit() {
     if (modifiers != Delivery::Success) {
         return fail();
     }
+    if (paste.write.number) {
+        const auto owned = clipboard_->desktop_result(paste.write.number);
+        if (!owned && now < paste.deadline) {
+            return false;
+        }
+        if (!owned.value_or(false) || now >= paste.deadline) {
+            return fail();
+        }
+    }
+    // Validate before replacing the clipboard and again when ownership
+    // arrives. The keymap or the terminal's shortcut may have changed.
+    const auto paste_keys = edit_chord(EditAction::Paste, edit_keys());
+    const int trigger = shortcut_code(paste_keys.symbol, key_code(paste_keys.key));
+    // Paste is a physical shortcut. A Cyrillic or Greek layout can have
+    // another letter at the Latin V position. Rehearse that letter while
+    // still rejecting remapped controls, locks and group switches. Hex
+    // entry separately requires a literal U.
+    const auto symbol = xkb_keysym_to_lower(xkb_state_key_get_one_sym(state_.get(), trigger + 8));
+    if (symbol != paste_keys.symbol) {
+        const auto character = xkb_keysym_to_utf32(symbol);
+        if (!g_unichar_isalpha(character) || g_unichar_get_script(character) == G_UNICODE_SCRIPT_LATIN) {
+            return fail();
+        }
+    }
+    const auto chord = control_chord(state_.get(), trigger, symbol, edit_keys());
+    if (!chord) {
+        return fail();
+    }
     if (!paste.write.number) {
         // An isolated EIS receiver must supply its own test clipboard.
         if (!clipboard_ && portal_) {
@@ -744,31 +798,22 @@ bool DesktopInput::paste_commit() {
         paste.deadline = now + 1.;
         return false;
     }
-    const auto owned = clipboard_->desktop_result(paste.write.number);
-    if (!owned && now < paste.deadline) {
-        return false;
-    }
-    if (!owned.value_or(false) || now >= paste.deadline) {
-        return fail();
-    }
-    const auto chord = edit_chord(EditAction::Paste, edit_keys());
-    const int trigger = shortcut_code(chord.symbol, key_code(chord.key));
-    if (!trigger) {
-        return fail();
-    }
     paste.watch.after = clipboard_->paste_boundary(paste.write);
     if (!paste.watch.after) {
         return fail();
     }
     // Send and release the entire shortcut in a single dispatch.
-    for (int code : chord.modifiers) {
-        key(code, true);
+    const auto [ctrl, extra] = *chord;
+    key(ctrl, true);
+    if (extra) {
+        key(extra, true);
     }
     key(trigger, true);
     key(trigger, false);
-    for (auto it = chord.modifiers.rbegin(); it != chord.modifiers.rend(); ++it) {
-        key(*it, false);
+    if (extra) {
+        key(extra, false);
     }
+    key(ctrl, false);
     ei_dispatch(connection_);
     paste.deadline = now + 2.;
     return false;

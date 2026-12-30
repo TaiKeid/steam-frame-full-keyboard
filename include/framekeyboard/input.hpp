@@ -109,6 +109,8 @@ class KeySink {
     // An outstanding text request can still order native downs after the caller
     // cancels or consumes a timeout. Releases remain allowed through this barrier.
     virtual bool output_blocked() const { return false; }
+    // Changes only when the shortcut layout changes, not on every keystroke.
+    virtual std::uint64_t shortcut_layout_revision() const { return 0; }
     virtual int shortcut_code(xkb_keysym_t, int fallback) { return fallback; }
     // A physical down/up may stand in for a plain printable key only when the
     // receiving keymap and its current modifiers produce exactly this symbol.

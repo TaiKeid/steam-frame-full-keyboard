@@ -65,6 +65,7 @@ class DesktopInput final : public KeySink {
     void set_text_guard(std::function<bool()> guard) override { text_guard_ = std::move(guard); }
     bool text_pending() const override { return entry_.has_value(); }
     void cancel_text() override {
+        delivered_ = delivered_characters();
         if (gamescope_) {
             gamescope_->cancel();
         }
@@ -76,18 +77,26 @@ class DesktopInput final : public KeySink {
         }
     }
     bool character_in_flight() const override {
-        return (gamescope_ && gamescope_->in_flight()) ||
-               (entry_ && entry_->paste && entry_->paste->watch.after.has_value());
+        return entry_ && ((entry_->game_ack && !*entry_->game_ack) ||
+                          (entry_->paste && entry_->paste->watch.after.has_value()));
     }
-    bool text_failed_unsent() const override { return text_pending() && !character_in_flight(); }
+    std::shared_ptr<const bool> pending_text_ack() override {
+        return entry_ && entry_->game_ack && !*entry_->game_ack ? entry_->game_ack : nullptr;
+    }
+    bool text_failed_unsent() const override {
+        return entry_ && !entry_->game_ack && !character_in_flight();
+    }
     bool per_character_delivery() const override {
-        return entry_ && !entry_->gamescope && !entry_->paste;
+        return entry_ && !entry_->paste && (!entry_->gamescope || entry_->gap.count() > 0);
     }
     bool output_blocked() const override { return gamescope_ && gamescope_->busy(); }
-    std::size_t delivered_characters() const override { return delivered_; }
+    std::size_t delivered_characters() const override {
+        return delivered_ + (entry_ && entry_->game_ack && *entry_->game_ack ? entry_->game_count : 0);
+    }
     void send(int code, int value) override { deliver_key(code, value); }
     Delivery deliver_key(int code, int value) override;
     bool compositor_repeats() const override { return true; }
+    std::uint64_t shortcut_layout_revision() const override { return layout_revision_; }
     int shortcut_code(xkb_keysym_t symbol, int fallback) override;
     bool matches_plain_key(int code, xkb_keysym_t symbol,
                            const std::set<int>& shift = {}) const override;
@@ -160,6 +169,10 @@ class DesktopInput final : public KeySink {
         std::chrono::steady_clock::time_point sync_deadline{};
         bool synced{};
         bool gamescope{};
+        // A receipt outlives the Wayland connection if focus changes before
+        // the queue collects the result. Count only this submitted batch.
+        std::shared_ptr<const bool> game_ack{};
+        std::size_t game_count{};
         bool detecting{};
         std::optional<Paste> paste{};
     };
@@ -173,5 +186,6 @@ class DesktopInput final : public KeySink {
     EiXkbMap keymap_{nullptr, xkb_keymap_unref};
     std::unique_ptr<xkb_state, decltype(&xkb_state_unref)> state_{nullptr, xkb_state_unref};
     xkb_layout_index_t group_{};
+    std::uint64_t layout_revision_{};
 };
 } // namespace framekeyboard::pc
