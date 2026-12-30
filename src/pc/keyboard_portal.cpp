@@ -1,5 +1,6 @@
 #include "keyboard_portal.hpp"
 #include "framekeyboard/private_file.hpp"
+#include "framekeyboard/startup.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -55,8 +56,16 @@ bool KeyboardPortal::ensure_desktop_entry() {
     if (error) {
         return false;
     }
+    // AppImage runs the payload under a new mount on every launch.
+    // Match this process to AppRun before trusting inherited runtime paths.
+    const char* appdir = std::getenv("APPDIR");
+    const char* image = std::getenv("APPIMAGE");
+    const bool mounted = appdir && *appdir == '/' && image && *image == '/' &&
+                         fs::equivalent(fs::path(appdir) / "AppRun", binary, error) &&
+                         fs::is_regular_file(image, error) && access(image, X_OK) == 0;
+    const fs::path executable = mounted ? fs::path(image) : binary;
     std::string command;
-    for (char c : binary.string()) {
+    for (char c : executable.string()) {
         if (c == '\n' || c == '\r') {
             return false;
         }
@@ -75,10 +84,17 @@ bool KeyboardPortal::ensure_desktop_entry() {
     if (!fs::is_regular_file(icon, error)) {
         icon = binary.parent_path() / "framekeyboard.png"; // Development build.
     }
+    if (mounted) {
+        const auto saved = file.parent_path().parent_path() / "org.framekeyboard.pc/launcher.png";
+        icon = persist_launcher_icon(icon, saved) ? saved : fs::path{};
+    }
     std::string icon_name = "input-keyboard";
     if (fs::is_regular_file(icon, error)) {
         icon_name.clear();
         for (char c : icon.string()) {
+            if (c == '\n' || c == '\r') {
+                return false;
+            }
             if (c == '\\') {
                 icon_name += '\\';
             }

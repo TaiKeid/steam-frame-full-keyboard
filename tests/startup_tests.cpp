@@ -15,6 +15,41 @@ std::string read(const fs::path& path) {
     std::ifstream stream(path);
     return {std::istreambuf_iterator<char>(stream), {}};
 }
+void launcher_upgrade(const fs::path& home) {
+    const auto root = home / ".local/share/framekeyboard";
+    const auto binary = root / "releases/new/bin/framekeyboard";
+    const auto icon = root / "releases/new/share/framekeyboard/framekeyboard.png";
+    const auto desktop = home / ".local/share/applications/framekeyboard.desktop";
+    fs::create_directories(binary.parent_path());
+    fs::create_directories(icon.parent_path());
+    fs::create_directories(desktop.parent_path());
+    fs::create_directory(root / "releases/old");
+    fs::create_symlink("releases/new", root / "current");
+    std::ofstream(binary) << "fixture";
+    std::ofstream(icon) << "image";
+    const std::string original =
+        "[Desktop Entry]\nType=Application\nName=Full Keyboard\n"
+        "Comment=Full-size keyboard for Steam Frame dashboard and local apps\nExec=\"" +
+        (home / ".local/bin/framekeyboard").string() +
+        "\"\nIcon=input-keyboard\nTerminal=false\nCategories=Utility;Accessibility;\n";
+    const auto custom = original + "X-Custom=true\n";
+    std::ofstream(desktop) << custom;
+    refresh_frame_launcher(home, binary);
+    require(read(desktop) == custom, "changed user launcher");
+    std::ofstream(desktop) << original;
+    refresh_frame_launcher(home, home / "other");
+    require(read(desktop) == original, "inactive release updated the launcher");
+    refresh_frame_launcher(home, binary);
+    const auto saved = root / "launcher.png";
+    require(read(desktop).find("Icon=" + saved.string() + "\n") != std::string::npos &&
+                read(saved) == "image",
+            "old launcher did not get the new icon");
+    std::ofstream(icon) << "updated";
+    refresh_frame_launcher(home, binary);
+    fs::remove(root / "current");
+    fs::create_symlink("releases/old", root / "current");
+    require(read(saved) == "updated", "rollback lost the launcher icon");
+}
 int main(int argc, char** argv) {
     try {
         const auto marker = std::getenv("FRAMEKEYBOARD_SERVICE");
@@ -34,6 +69,7 @@ int main(int argc, char** argv) {
                    : unsetenv("FRAMEKEYBOARD_SERVICE");
         char pattern[] = "/tmp/full-keyboard-startup-XXXXXX";
         const fs::path base = argc == 2 ? fs::path(argv[1]) : fs::path(mkdtemp(pattern));
+        launcher_upgrade(base / "frame home");
         const auto root = base / "install";
         const auto proc = base / "proc";
         require(!steamvr_running(proc), "missing proc directory cannot imply a running server");

@@ -5,6 +5,10 @@
 #include <stdexcept>
 
 namespace framekeyboard {
+// Keep a launcher icon outside temporary mounts and replaceable releases.
+bool persist_launcher_icon(const fs::path& source, const fs::path& destination);
+// In-app updates skip the installer. Upgrade only its original launcher.
+void refresh_frame_launcher(const fs::path& home, const fs::path& executable);
 // Boot launches from older units lack FRAMEKEYBOARD_SERVICE. Both those and
 // marked update successors need the service's no-restart status, unlike manual VR.
 int deliberate_exit_status(bool autostart);

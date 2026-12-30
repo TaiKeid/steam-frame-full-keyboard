@@ -253,6 +253,29 @@ void test() {
     const std::string contents{std::istreambuf_iterator<char>(file), {}};
     check(contents.find("\nIcon=" + icon.string() + "\n") != std::string::npos,
           "task switcher must use the packaged icon before any portal request");
+    const auto mount = fs::path(tmp.path) / "mount";
+    const auto image = fs::path(tmp.path) / "Full Keyboard.AppImage";
+    const auto saved = fs::path(tmp.path) / "org.framekeyboard.pc/launcher.png";
+    fs::create_directory(mount);
+    fs::create_symlink(fs::canonical("/proc/self/exe"), mount / "AppRun");
+    std::ofstream(image) << "test";
+    fs::permissions(image, fs::perms::owner_all);
+    setenv("APPIMAGE", image.c_str(), 1);
+    setenv("APPDIR", mount.c_str(), 1);
+    check(Portal::ensure_desktop_entry(), "AppImage registration failed");
+    fs::rename(mount, mount.parent_path() / "retired");
+    std::ifstream portable(entry);
+    const std::string updated{std::istreambuf_iterator<char>(portable), {}};
+    check(updated.find("\nExec=\"" + image.string() + "\"\n") != std::string::npos &&
+              updated.find("\nIcon=" + saved.string() + "\n") != std::string::npos &&
+              fs::file_size(saved) == fs::file_size(icon),
+          "registration depends on a retired mount");
+    check(Portal::ensure_desktop_entry(), "restore unpacked entry");
+    std::ifstream restored(entry);
+    check(std::string(std::istreambuf_iterator<char>(restored), {}) == contents,
+          "unrelated AppImage environment redirected the launcher");
+    unsetenv("APPIMAGE");
+    unsetenv("APPDIR");
     Fake fake;
     for (unsigned attempt = 1; attempt <= 3; ++attempt) {
         Portal p(config);

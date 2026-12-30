@@ -1,4 +1,5 @@
 #include "framekeyboard/startup.hpp"
+#include "framekeyboard/private_file.hpp"
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -121,6 +122,69 @@ void reload_manager() {
     throw UiError(ui("startup.refresh-failed"));
 }
 } // namespace
+bool persist_launcher_icon(const fs::path& source, const fs::path& destination) {
+    std::error_code error;
+    const auto size = fs::file_size(source, error);
+    if (error || !size || size > 1024 * 1024 || !fs::is_regular_file(source, error)) {
+        return false;
+    }
+    std::ifstream input(source, std::ios::binary);
+    std::string png(size, char{});
+    if (!input.read(png.data(), static_cast<std::streamsize>(size))) {
+        return false;
+    }
+    const auto status = fs::symlink_status(destination, error);
+    if (fs::exists(status)) {
+        if (!fs::is_regular_file(status)) {
+            return false;
+        }
+        if (fs::file_size(destination, error) == size) {
+            std::ifstream current(destination, std::ios::binary);
+            std::string previous(size, char{});
+            if (current.read(previous.data(), static_cast<std::streamsize>(size)) && previous == png) {
+                return true;
+            }
+        }
+    }
+    return write_private_file(destination, png, true);
+}
+
+void refresh_frame_launcher(const fs::path& home, const fs::path& executable) {
+    if (!home.is_absolute() || home.string().find_first_of("\n\r") != std::string::npos) {
+        return;
+    }
+    const auto share = home / ".local/share";
+    const auto root = share / "framekeyboard";
+    const auto desktop = share / "applications/framekeyboard.desktop";
+    std::error_code error;
+    if (!fs::equivalent(executable, root / "current/bin/framekeyboard", error) ||
+        !fs::is_regular_file(fs::symlink_status(desktop, error)) ||
+        fs::file_size(desktop, error) > 16384) {
+        return;
+    }
+    // Recognize the entire old template: a customized launcher, even one
+    // using the old icon name, belongs to the user.
+    const auto entry = [&](const std::string& icon) {
+        return "[Desktop Entry]\nType=Application\nName=Full Keyboard\n"
+               "Comment=Full-size keyboard for Steam Frame dashboard and local apps\nExec=\"" +
+               (home / ".local/bin/framekeyboard").string() + "\"\nIcon=" + icon +
+               "\nTerminal=false\nCategories=Utility;Accessibility;\n";
+    };
+    std::ifstream file(desktop);
+    const std::string contents{std::istreambuf_iterator<char>(file), {}};
+    // Startup can still roll back to a release without a packaged icon.
+    // Keep this copy under the install root, outside the release symlink.
+    const auto saved = root / "launcher.png";
+    const auto updated = entry(saved.string());
+    if (contents != updated && contents != entry("input-keyboard")) {
+        return;
+    }
+    if (persist_launcher_icon(root / "current/share/framekeyboard/framekeyboard.png", saved) &&
+        contents != updated) {
+        write_private_file(desktop, updated);
+    }
+}
+
 void reload_session_manager() {
     reload_manager();
 }

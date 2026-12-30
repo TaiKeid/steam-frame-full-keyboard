@@ -336,6 +336,13 @@ int main(int argc, char** argv) {
             fk::SettingsWriter::Write preferences;
             fk::SettingsWriter::Write reconcile_preferences;
             if (options.mode == fk::Mode::Vr) {
+                if (home) {
+                    std::error_code error;
+                    const auto executable = fk::fs::canonical("/proc/self/exe", error);
+                    if (!error) {
+                        fk::refresh_frame_launcher(home, executable);
+                    }
+                }
                 // The shortcut bar's app names, from Steam's and the
                 // Desktop's files (app_names.hpp); read off the VR thread.
                 options.app_names = fk::system_app_names();
