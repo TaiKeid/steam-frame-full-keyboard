@@ -225,12 +225,21 @@ void DesktopInput::key(int code, bool pressed) {
 
 void DesktopInput::physical_key(int code, bool pressed) {
     key(code, pressed);
-    if (!physical_state_) {
-        return;
+    // A resumed device may report its group separately from the resume
+    // event. Seed the new probe on first use, even if a pre-pause ping
+    // is still pending. Only an existing probe can predict past a ping.
+    const bool fresh = !physical_state_;
+    if (fresh) {
+        if (!pressed || !state_ || xkb_keymap_num_layouts(keymap_.get()) < 2) {
+            return;
+        }
+        physical_state_.reset(xkb_state_new(keymap_.get()));
+        if (!physical_state_) {
+            return;
+        }
     }
     auto* probe = physical_state_.get();
-    if (pressed && held_.size() == 1 && !layout_sync_) {
-        // Start a new physical sequence in the compositor's current group.
+    if (fresh || (pressed && held_.size() == 1 && !layout_sync_)) {
         auto mods = [this](xkb_state_component mask) {
             return xkb_state_serialize_mods(state_.get(), mask);
         };
@@ -239,7 +248,7 @@ void DesktopInput::physical_key(int code, bool pressed) {
     }
     const auto changed = xkb_state_update_key(probe, static_cast<xkb_keycode_t>(code + 8),
                                               pressed ? XKB_KEY_DOWN : XKB_KEY_UP);
-    if (changed & XKB_STATE_LAYOUT_EFFECTIVE) {
+    if ((changed & XKB_STATE_LAYOUT_EFFECTIVE) || (fresh && layout_sync_)) {
         // A release can switch groups too. Only the most recent pong
         // guarantees all earlier modifier reports have been processed.
         auto* ping = ei_new_ping(connection_);
@@ -375,6 +384,10 @@ void DesktopInput::device_event(ei_event* event) {
                 // just the text device still requires releasing our holds.
                 if (d == keyboard_) {
                     keys_live_ = false;
+                    // A pause neutralizes the device without individual ups.
+                    // Updating the XKB mask cannot clear its key-down history.
+                    // Keep any outstanding layout ping until its reply arrives.
+                    physical_state_.reset();
                 }
                 if (d == text_) {
                     text_live_ = false;
@@ -386,7 +399,6 @@ void DesktopInput::device_event(ei_event* event) {
             if (ei_event_get_type(event) == EI_EVENT_DEVICE_REMOVED) {
                 if (d == keyboard_) {
                     keyboard_ = nullptr;
-                    physical_state_.reset();
                     layout_sync_.reset();
                     state_.reset();
                     keymap_.reset();
@@ -430,9 +442,6 @@ void DesktopInput::select_devices() {
                 read_ei_keymap(current, context_, keymap_);
                 ++layout_revision_;
                 state_.reset(keymap_ ? xkb_state_new(keymap_.get()) : nullptr);
-                physical_state_.reset(state_ && xkb_keymap_num_layouts(keymap_.get()) > 1
-                                          ? xkb_state_new(keymap_.get())
-                                          : nullptr);
                 layout_sync_.reset();
             }
         }
@@ -632,13 +641,18 @@ Delivery DesktopInput::unicode_modifiers() {
     if (!state_ || !keymap_) {
         return Delivery::Failure;
     }
-    // A poll can land between KWin's modifier reports for the previous
-    // Ctrl+Shift+U and its releases. Synchronize only on that conflict.
-    // A matching pong orders earlier key events and their modifier reports.
+    // A layout ping can precede the key-up reports. Order the text
+    // request's own check after every release, including the releases
+    // from a previous Ctrl+Shift+U. One bounded round trip covers both.
     const bool modified = xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_DEPRESSED) ||
                           xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LATCHED);
     if (entry_->modifier_sync) {
-        if (!entry_->synced) {
+        // Paste checks its own override on every poll. Never start hex
+        // entry after the destination changed to another typing method.
+        if (!entry_->paste && !target_.compatibility) {
+            return Delivery::Failure;
+        }
+        if (!entry_->synced || layout_sync_) {
             return Clock::now() < entry_->sync_deadline ? Delivery::Waiting : Delivery::Failure;
         }
         entry_->modifier_sync = 0;
@@ -646,7 +660,7 @@ Delivery DesktopInput::unicode_modifiers() {
         // Never ignore a modifier still down after the round trip.
         return modified ? Delivery::Failure : Delivery::Success;
     }
-    if (!modified) {
+    if (!modified && !layout_sync_) {
         return Delivery::Success;
     }
     auto* ping = ei_new_ping(connection_);

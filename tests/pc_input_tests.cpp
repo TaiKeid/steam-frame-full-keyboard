@@ -13,6 +13,7 @@
 #include <json-c/json.h>
 #include <libeis.h>
 #include <linux/input-event-codes.h>
+#include <memory>
 #include <spawn.h>
 #include <stdexcept>
 #include <sys/mman.h>
@@ -82,9 +83,15 @@ struct Receiver {
         xkb_context_unref(context);
         eis_device_add(keyboard);
     }
-    void dispatch() {
+    // libeis replies to a sync when its event is released. Tests may
+    // hold one to model feedback delivered over separate host polls.
+    using Sync = std::unique_ptr<eis_event, decltype(&eis_event_unref)>;
+    Sync dispatch(bool stop_at_sync = false) {
         eis_dispatch(server);
         while (auto* e = eis_get_event(server)) {
+            if (stop_at_sync && eis_event_get_type(e) == EIS_EVENT_SYNC) {
+                return Sync(e, eis_event_unref);
+            }
             switch (eis_event_get_type(e)) {
             case EIS_EVENT_CLIENT_CONNECT:
                 client = eis_client_ref(eis_event_get_client(e));
@@ -126,6 +133,7 @@ struct Receiver {
             }
             eis_event_unref(e);
         }
+        return Sync(nullptr, eis_event_unref);
     }
     template <class Check> void until(Check done) {
         auto deadline = std::chrono::steady_clock::now() + 3s;
@@ -630,6 +638,92 @@ void clipboard_mode() {
                                                          {KEY_LEFTCTRL, false}},
           "terminal paste shortcut");
     input.cancel_text();
+    // Switch to Dvorak, withholding the group report and pong until
+    // after text is submitted. The old V and U positions now give K and G.
+    for (const auto mode : {Mode::Direct, Mode::Compatibility, Mode::ClipboardPaste}) {
+        Receiver mapped;
+        mapped.layout = "us,us";
+        mapped.variant = ",dvorak";
+        mapped.options = "grp:alt_shift_toggle";
+        mapped.focus.app = "test.layout";
+        auto test = std::make_unique<TestClipboard>();
+        auto& offer = *test;
+        offer.owned = true;
+        Input target(mapped.connect(), [&] { return mapped.focus; }, std::move(test));
+        mapped.ready(target);
+        check(target.set_mode(mapped.focus.app, mode), "typing method");
+        const Keys toggle{
+            {KEY_LEFTALT, true}, {KEY_LEFTSHIFT, true}, {KEY_LEFTSHIFT, false}, {KEY_LEFTALT, false}};
+        auto switch_layout = [&] {
+            for (const auto& [code, down] : toggle) {
+                target.send(static_cast<int>(code), down);
+            }
+            check(!target.preserves_shortcut_layout({}, KEY_A), "layout change did not start");
+        };
+        switch_layout();
+        const std::string sample = "é";
+        if (mode == Mode::Direct) {
+            check(target.commit_text(sample), "layout gate blocked direct text");
+            mapped.until([&] { return mapped.commits.size() == 1; });
+            check(mapped.keys == toggle && !offer.serial, "shortcut used for direct text");
+            continue;
+        }
+        check(!target.commit_text(sample) && !target.commit_text(sample) && target.text_pending() &&
+                  !target.character_in_flight() && !offer.serial,
+              "text shortcut used the old layout or replaced the clipboard early");
+        // The group changes on Shift down. Its reply covers the first
+        // two edges only, with Alt (Mod1) still down at the compositor.
+        auto group_sync = mapped.dispatch(true);
+        check(group_sync && mapped.keys.size() == 2, "layout sync was not between key edges");
+        constexpr unsigned alt = 1u << 3;
+        eis_device_keyboard_send_xkb_modifiers(mapped.keyboard, alt, 0, 0, 1);
+        group_sync.reset();
+        eis_dispatch(mapped.server);
+        check(target.pump() && target.preserves_shortcut_layout({}, KEY_A),
+              "layout confirmation did not reach the PC");
+        check(!target.commit_text(sample) && target.text_pending() && !offer.serial,
+              "layout confirmation was mistaken for final key releases");
+        eis_device_keyboard_send_xkb_modifiers(mapped.keyboard, 0, 0, 0, 1);
+        mapped.until([&] {
+            const bool done = target.commit_text(sample);
+            return done || target.character_in_flight();
+        });
+        const bool paste_mode = mode == Mode::ClipboardPaste;
+        mapped.until([&] { return mapped.keys.size() >= toggle.size() + (paste_mode ? 4 : 12); });
+        check(std::equal(toggle.begin(), toggle.end(), mapped.keys.begin()) &&
+                  mapped.keys.size() == toggle.size() + (paste_mode ? 4 : 12) &&
+                  mapped.keys[toggle.size() + (paste_mode ? 1 : 2)] ==
+                      Keys::value_type(paste_mode ? KEY_DOT : KEY_F, true) &&
+                  mapped.commits.empty() && offer.serial == (paste_mode ? 1U : 0U),
+              "wrong Dvorak shortcut or duplicate offer");
+        if (paste_mode) {
+            ++offer.reads;
+            mapped.until([&] { return target.commit_text(sample); });
+        }
+        mapped.keys.clear();
+        switch_layout();
+        check(!target.commit_text(sample) && target.text_pending(), "held modifier layout wait");
+        eis_device_keyboard_send_xkb_modifiers(mapped.keyboard, alt, 0, 0, 0);
+        mapped.until([&] {
+            check(!target.commit_text(sample), "typed through held Alt");
+            return !target.text_pending();
+        });
+        check(mapped.keys == toggle && offer.serial == (paste_mode ? 1U : 0U),
+              "a genuine held modifier allowed a shortcut");
+        eis_device_keyboard_send_xkb_modifiers(mapped.keyboard, 0, 0, 0, 0);
+        mapped.ready(target);
+        mapped.keys.clear();
+        switch_layout();
+        check(!target.commit_text(sample) && target.text_pending(), "mode change layout wait");
+        check(target.set_mode(mapped.focus.app, Mode::Direct), "change method during wait");
+        eis_device_keyboard_send_xkb_modifiers(mapped.keyboard, 0, 0, 0, 1);
+        mapped.until([&] { return target.pump() && target.preserves_shortcut_layout({}, KEY_A); });
+        check(!target.commit_text(sample) && !target.text_pending(), "old method survived a change");
+        mapped.dispatch();
+        check(mapped.keys == toggle && mapped.commits.empty() && offer.serial == (paste_mode ? 1U : 0U),
+              "changed method still triggered a shortcut");
+    }
+
     // Hebrew and Georgian expose Latin V under Shift, while Russian and
     // Greek keep their own letter. Exercise both groups and single layouts.
     for (const char* layout : {"us,ru", "us,ua", "us,gr", "ru", "us,il", "il", "us,ge", "ge"}) {
@@ -804,6 +898,118 @@ void companion_group_switch() {
             pump();
             check(client.result(2) == true && !host.busy(), "safe follow-up refused");
         }
+    }
+}
+
+void layout_switch_after_pause() {
+    for (bool ctrl : {false, true}) {
+        for (bool pause : {false, true}) {
+            Receiver r;
+            r.layout = "us,fr";
+            r.options = ctrl ? "grp:ctrl_shift_toggle" : "grp:rshift_toggle";
+            Input input(r.connect(), [&] { return r.focus; });
+            r.ready(input);
+            auto hold = [&] {
+                if (ctrl) {
+                    input.send(KEY_LEFTCTRL, 1);
+                }
+                input.send(KEY_RIGHTSHIFT, 1);
+            };
+            auto release = [&] {
+                input.send(KEY_RIGHTSHIFT, 0);
+                if (ctrl) {
+                    input.send(KEY_LEFTCTRL, 0);
+                }
+            };
+            auto report = [&](unsigned group) {
+                eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, group);
+                r.until([&] {
+                    return input.pump() && input.preserves_shortcut_layout({}, KEY_A) &&
+                           input.shortcut_code(XKB_KEY_a, KEY_A) == (group ? KEY_Q : KEY_A);
+                });
+            };
+
+            hold();
+            report(1);
+            if (pause) {
+                // The compositor returns the paused keyboard to neutral.
+                // Resume this very device with the same keymap object.
+                const auto presses = r.keys.size();
+                eis_device_pause(r.keyboard);
+                r.until([&] { return !input.pump(); });
+                eis_device_resume(r.keyboard);
+                r.ready(input);
+                check(r.keys.size() == presses, "pause sent redundant releases");
+            } else {
+                release();
+            }
+            report(0);
+            r.keys.clear();
+
+            const auto revision = input.shortcut_layout_revision();
+            hold();
+            release();
+            check(!input.preserves_shortcut_layout({}, KEY_A) &&
+                      input.deliver_shortcut({KEY_LEFTCTRL, KEY_A}, revision) == Delivery::Failure,
+                  "repeated switch after resume allowed a stale Ctrl+A");
+            report(1);
+            check(r.keys.size() == (ctrl ? 4U : 2U), "unexpected keys during pending switch");
+            check(input.deliver_shortcut({KEY_LEFTCTRL, KEY_Q}, input.shortcut_layout_revision()) ==
+                      Delivery::Success,
+                  "fresh shortcut refused after resume");
+            r.until([&] { return r.keys.size() >= (ctrl ? 8U : 6U); });
+            check(r.keys[r.keys.size() - 3] == Keys::value_type(KEY_Q, true),
+                  "wrong position for A after the new layout was confirmed");
+        }
+    }
+}
+
+void layout_reply_across_pause() {
+    // Right Meta selects French, Left Meta selects US. Unlike a toggle,
+    // selecting group zero on a fresh, unseeded XKB state looks like a no-op.
+    for (const bool late_report : {false, true}) {
+        Receiver r;
+        r.layout = "us,fr";
+        r.options = "grp:win_menu_select";
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        input.send(KEY_RIGHTMETA, 1);
+        input.send(KEY_RIGHTMETA, 0);
+        auto old_sync = r.dispatch(true);
+        check(old_sync && !input.preserves_shortcut_layout({}, KEY_A), "missing first layout sync");
+        if (!late_report) {
+            eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 1);
+        }
+        eis_device_pause(r.keyboard);
+        r.until([&] { return !input.pump(); });
+        eis_device_resume(r.keyboard);
+        if (!late_report) {
+            eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 1);
+        }
+        r.ready(input);
+        if (late_report) {
+            eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 1);
+        }
+        r.until([&] { return input.pump() && input.shortcut_code(XKB_KEY_a, KEY_A) == KEY_Q; });
+        check(!input.preserves_shortcut_layout({}, KEY_Q), "pause dropped layout guard");
+        const auto french = input.shortcut_layout_revision();
+        input.send(KEY_LEFTMETA, 1);
+        input.send(KEY_LEFTMETA, 0);
+        old_sync.reset();
+        eis_dispatch(r.server); // Flush only the old reply. Leave the second sync queued.
+        check(input.pump() && !input.preserves_shortcut_layout({}, KEY_Q) &&
+                  input.deliver_shortcut({KEY_LEFTCTRL, KEY_Q}, french) == Delivery::Failure,
+              "pre-pause reply allowed Ctrl+A to land as Ctrl+Q");
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 0);
+        r.until([&] {
+            return input.pump() && input.preserves_shortcut_layout({}, KEY_A) &&
+                   input.shortcut_code(XKB_KEY_a, KEY_A) == KEY_A;
+        });
+        check(r.keys.size() == 4 && input.shortcut_layout_revision() != french,
+              "wrong physical keys or layout after resume");
+        check(input.deliver_shortcut({KEY_LEFTCTRL, KEY_A}, input.shortcut_layout_revision()) ==
+                  Delivery::Success,
+              "fresh shortcut still blocked after layout report");
     }
 }
 
@@ -1831,6 +2037,8 @@ int main(int argc, char** argv) {
 #endif
         clipboard_mode();
         companion_group_switch();
+        layout_switch_after_pause();
+        layout_reply_across_pause();
         companion_retiring_receipt();
         companion_input();
         overlapping_devices();
