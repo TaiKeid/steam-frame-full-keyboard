@@ -3639,6 +3639,14 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
             json_object_object_add(fields.get(), "source", json_object_new_string("launcher"));
             shell->event("launch", std::move(fields));
         }
+        const bool toggle_hides = instance_request == VrInstance::Request::Toggle && lifecycle.visible();
+        if (toggle_hides) {
+            // A follow-up Bracer press closes the panel through X's own path.
+            std::cout << "Hide requested by another launch.\n" << std::flush;
+            app.close_with_x();
+        } else if (instance_request == VrInstance::Request::Toggle) {
+            std::cout << "Show requested by another launch.\n" << std::flush;
+        }
         // The user started this update: request visibility on the first frame,
         // independently of native eligibility. The bridge closes the handed-back
         // native presentation; the lifecycle gates typing separately from visibility.
@@ -3659,7 +3667,8 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
                                .native = native,
                                .routed_remote = replacement.remote(),
                                .watchdog_stalled = replacement_stalled.exchange(false),
-                               .relaunch = instance_request == VrInstance::Request::Recenter,
+                               .relaunch = instance_request == VrInstance::Request::Recenter ||
+                                           (instance_request == VrInstance::Request::Toggle && !toggle_hides),
                                .reveal = reveal,
                                .dictation_hold = app.dictation_holds_panel(),
                                .keep_open = app.keep_open(),
@@ -3668,6 +3677,9 @@ int run_vr(App& app, VrInstance& instance, NativeReplacement& replacement, doubl
         if (lifecycle.take_button_close()) {
             // The keyboard button closes a Keep open panel as X does.
             app.close_with_x();
+            dismiss_panel();
+        }
+        if (toggle_hides) {
             dismiss_panel();
         }
         app.set_field_needed(lifecycle.field_needed());

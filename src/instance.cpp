@@ -19,6 +19,7 @@
 namespace framekeyboard {
 namespace {
 constexpr char recenter_request[] = "recenter-v1";
+constexpr char toggle_request[] = "toggle-v1";
 constexpr char quit_request[] = "quit-v1";
 constexpr char accepted[] = "accepted";
 // A hosted keyboard's answer to a recenter: a shell manages it.
@@ -258,6 +259,18 @@ VrInstance::Request VrInstance::poll() {
                     if (requested == Request::None) {
                         requested = Request::Recenter;
                     }
+                    send(client, accepted, sizeof(accepted), MSG_NOSIGNAL);
+                }
+            } else if (is(toggle_request)) {
+                if (hosted_owner_) {
+                    // The shell owns visibility; let its launcher path handle it.
+                    send(client, hosted, sizeof(hosted), MSG_NOSIGNAL);
+                    if (requested == Request::None) {
+                        requested = Request::Launched;
+                    }
+                } else if (requested == Request::None) {
+                    // Acknowledge only when this frame will really toggle the panel.
+                    requested = Request::Toggle;
                     send(client, accepted, sizeof(accepted), MSG_NOSIGNAL);
                 }
             }
