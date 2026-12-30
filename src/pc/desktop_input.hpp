@@ -117,7 +117,15 @@ class DesktopInput final : public KeySink {
     void select_devices();
     void release_all();
     void key(int code, bool pressed);
-    void physical_key(int code, bool pressed);
+    // Keep each key's predicted modifier and layout effects until its real release.
+    struct PhysicalPress {
+        xkb_mod_mask_t modifiers{};
+        bool probe_released{};
+        // Releasing the key may undo a group selected with a PC modifier.
+        bool layout_release{};
+    };
+    void physical_key(int code, bool pressed, PhysicalPress& press);
+    void reconcile_physical_state(xkb_mod_mask_t depressed_mods, bool first);
     Delivery unicode_modifiers();
     bool enter_unicode(char32_t scalar);
     bool commit(const std::string& text, bool dictation);
@@ -165,7 +173,8 @@ class DesktopInput final : public KeySink {
     struct Entry {
         std::string text;
         std::uint64_t focus;
-        bool compatibility;
+        UnicodeMode initial_mode;
+        bool initial_fallback, compatibility;
         std::chrono::steady_clock::duration gap;
         std::size_t offset{};
         bool stopped{};
@@ -177,7 +186,10 @@ class DesktopInput final : public KeySink {
         // the queue collects the result. Count only this submitted batch.
         std::shared_ptr<const bool> game_ack{};
         std::size_t game_count{};
-        bool detecting{};
+        // Initial detection can choose the route. A later settings
+        // recheck may only confirm the original route or cancel for retry.
+        std::optional<std::chrono::steady_clock::time_point> discovery_deadline{};
+        std::optional<std::chrono::steady_clock::time_point> recheck_deadline{};
         std::optional<Paste> paste{};
     };
     std::optional<Entry> entry_;
@@ -185,13 +197,16 @@ class DesktopInput final : public KeySink {
     std::function<bool()> text_guard_;
     bool unicode_entry_{default_ctrl_shift_u}, private_text_{};
     std::uint32_t sequence_{};
-    std::set<int> held_;
+    std::map<int, PhysicalPress> held_;
     EiXkbContext context_{nullptr, xkb_context_unref};
     EiXkbMap keymap_{nullptr, xkb_keymap_unref};
     std::unique_ptr<xkb_state, decltype(&xkb_state_unref)> state_{nullptr, xkb_state_unref};
     // Physical transitions can change the layout before the corresponding
     // EIS report arrives. Never modify the compositor's reported state.
     std::unique_ptr<xkb_state, decltype(&xkb_state_unref)> physical_state_{nullptr, xkb_state_unref};
+    // Only an ordered layout reply can confirm a local modifier. A
+    // later PC report may then disprove it even if its key is still held.
+    xkb_mod_mask_t confirmed_mods_{};
     std::optional<std::uint64_t> layout_sync_;
     xkb_layout_index_t group_{};
     std::uint64_t layout_revision_{};

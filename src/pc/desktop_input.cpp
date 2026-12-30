@@ -12,6 +12,7 @@ namespace framekeyboard::pc {
 namespace {
 using Clock = std::chrono::steady_clock;
 constexpr auto negotiation_limit = std::chrono::seconds(5);
+constexpr auto native_wait = std::chrono::milliseconds(150);
 
 // Try the actual modifier sequence on a private XKB state. Remapped keys
 // may toggle a lock or group on either edge. XKB keycodes add 8 to evdev.
@@ -223,7 +224,33 @@ void DesktopInput::key(int code, bool pressed) {
     ei_device_frame(keyboard_, ei_now(connection_));
 }
 
-void DesktopInput::physical_key(int code, bool pressed) {
+void DesktopInput::reconcile_physical_state(xkb_mod_mask_t depressed_mods, bool first) {
+    auto* probe = physical_state_.get();
+    // A mask update alone leaves XKB's per-key modifier counts intact.
+    // Retire disproved downs in the probe before another key can bring
+    // the same bit back. The actual key stays held on the EIS device.
+    const auto dropped = xkb_state_serialize_mods(probe, XKB_STATE_MODS_DEPRESSED) & ~depressed_mods;
+    if (!first && dropped) {
+        for (auto& [code, press] : held_) {
+            if (!press.probe_released && (press.modifiers & dropped) &&
+                !(press.modifiers & depressed_mods)) {
+                xkb_state_update_key(probe, static_cast<xkb_keycode_t>(code + 8), XKB_KEY_UP);
+                press.probe_released = true;
+            }
+        }
+    }
+    // EIS reports only the effective group. Preserve temporary and
+    // latched contributions during a hold so key-up still changes groups.
+    const auto depressed = first ? 0 : xkb_state_serialize_layout(probe, XKB_STATE_LAYOUT_DEPRESSED);
+    const auto latched = first ? 0 : xkb_state_serialize_layout(probe, XKB_STATE_LAYOUT_LATCHED);
+    const auto groups = xkb_keymap_num_layouts(keymap_.get());
+    const auto locked = (group_ + groups - (depressed + latched) % groups) % groups;
+    xkb_state_update_mask(
+        probe, depressed_mods, xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LATCHED),
+        xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LOCKED), depressed, latched, locked);
+}
+
+void DesktopInput::physical_key(int code, bool pressed, PhysicalPress& press) {
     key(code, pressed);
     // A resumed device may report its group separately from the resume
     // event. Seed the new probe on first use, even if a pre-pause ping
@@ -239,18 +266,84 @@ void DesktopInput::physical_key(int code, bool pressed) {
         }
     }
     auto* probe = physical_state_.get();
-    if (fresh || (pressed && held_.size() == 1 && !layout_sync_)) {
-        auto mods = [this](xkb_state_component mask) {
-            return xkb_state_serialize_mods(state_.get(), mask);
-        };
-        xkb_state_update_mask(probe, mods(XKB_STATE_MODS_DEPRESSED), mods(XKB_STATE_MODS_LATCHED),
-                              mods(XKB_STATE_MODS_LOCKED), 0, 0, group_);
+    // The PC can switch groups even while we hold another key. Reconcile
+    // the probe before the next edge, keeping its key-down history for
+    // releases. An outstanding ping means our own events may be ahead
+    // of the last report, so do not rewind the prediction in that case.
+    const bool different_group = xkb_state_serialize_layout(probe, XKB_STATE_LAYOUT_EFFECTIVE) != group_;
+    const bool first = fresh || (pressed && held_.size() == 1);
+    const auto reported = xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_DEPRESSED);
+    const auto latched_mods = xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LATCHED);
+    const auto locked_mods = xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LOCKED);
+    const auto predicted = first ? 0 : xkb_state_serialize_mods(probe, XKB_STATE_MODS_DEPRESSED);
+    // Sticky modifiers can be set or cleared independently of the
+    // physical keys and the group. Keep pending local downs intact.
+    const bool sticky_changed =
+        latched_mods != xkb_state_serialize_mods(probe, XKB_STATE_MODS_LATCHED) ||
+        locked_mods != xkb_state_serialize_mods(probe, XKB_STATE_MODS_LOCKED);
+    if (fresh || (!layout_sync_ && (different_group || first || sticky_changed))) {
+        reconcile_physical_state(predicted, first);
     }
-    const auto changed = xkb_state_update_key(probe, static_cast<xkb_keycode_t>(code + 8),
-                                              pressed ? XKB_KEY_DOWN : XKB_KEY_UP);
-    if ((changed & XKB_STATE_LAYOUT_EFFECTIVE) || (fresh && layout_sync_)) {
-        // A release can switch groups too. Only the most recent pong
-        // guarantees all earlier modifier reports have been processed.
+    const auto position = static_cast<xkb_keycode_t>(code + 8);
+    // Left and right keys can share a bit. A new down might claim
+    // a bit already set at the last reply, so a mask diff alone cannot
+    // tell which presses are still awaiting their own feedback.
+    bool reasserted = false;
+    if (first) {
+        confirmed_mods_ = 0;
+    } else if (pressed && confirmed_mods_ && !layout_sync_) {
+        KeyState newer(xkb_state_new(keymap_.get()), xkb_state_unref);
+        if (newer) {
+            xkb_state_update_mask(newer.get(), predicted & ~confirmed_mods_, latched_mods, locked_mods,
+                                  0, 0, group_);
+            xkb_state_update_key(newer.get(), position, XKB_KEY_DOWN);
+            press.modifiers =
+                confirmed_mods_ & xkb_state_serialize_mods(newer.get(), XKB_STATE_MODS_DEPRESSED);
+            reasserted = press.modifiers != 0;
+        } else {
+            reasserted = true;
+        }
+    }
+    // A PC modifier can turn this press into a group switch even when
+    // the reported group is unchanged. Its release won't come through
+    // physical_key(), so never import that hold into the persistent probe.
+    bool external_switch = false;
+    if (!pressed) {
+        external_switch = press.layout_release;
+    } else if ((reported & ~predicted) || (layout_sync_ && sticky_changed)) {
+        KeyState trial(xkb_state_new(keymap_.get()), xkb_state_unref);
+        if (trial) {
+            xkb_state_update_mask(trial.get(), reported | predicted, latched_mods, locked_mods, 0, 0,
+                                  group_);
+            external_switch =
+                xkb_state_update_key(trial.get(), position, XKB_KEY_DOWN) & XKB_STATE_LAYOUT_EFFECTIVE;
+            press.layout_release =
+                xkb_state_update_key(trial.get(), position, XKB_KEY_UP) & XKB_STATE_LAYOUT_EFFECTIVE;
+        } else {
+            external_switch = true;
+            press.layout_release = true;
+        }
+    }
+    const auto changed =
+        press.probe_released
+            ? 0
+            : xkb_state_update_key(probe, position, pressed ? XKB_KEY_DOWN : XKB_KEY_UP);
+    if (pressed) {
+        if (changed &
+            (XKB_STATE_LAYOUT_DEPRESSED | XKB_STATE_LAYOUT_LATCHED | XKB_STATE_LAYOUT_LOCKED)) {
+            // The trial without the other modifiers can see a normal
+            // modifier where the persistent probe saw a layout selector.
+            press.modifiers = 0;
+        } else if (changed & XKB_STATE_MODS_DEPRESSED) {
+            press.modifiers |= xkb_state_serialize_mods(probe, XKB_STATE_MODS_DEPRESSED) & ~predicted;
+        }
+    } else if (confirmed_mods_) {
+        confirmed_mods_ &= xkb_state_serialize_mods(probe, XKB_STATE_MODS_DEPRESSED);
+    }
+    if (reasserted || external_switch || (changed & XKB_STATE_LAYOUT_EFFECTIVE) ||
+        (pressed && layout_sync_)) {
+        // While a switch is in flight, cover each new down with the
+        // latest ping. An earlier pong cannot retire a newer modifier.
         auto* ping = ei_new_ping(connection_);
         layout_sync_ = ei_ping_get_id(ping);
         ei_ping(ping);
@@ -261,15 +354,16 @@ void DesktopInput::physical_key(int code, bool pressed) {
 void DesktopInput::release_all() {
     if (keys_live_ && !held_.empty()) {
         for (bool modifiers : {false, true}) {
-            for (int code : held_) {
+            for (auto& [code, press] : held_) {
                 if (is_modifier(code) == modifiers) {
-                    physical_key(code, false);
+                    physical_key(code, false, press);
                 }
             }
         }
         ei_dispatch(connection_);
     }
     held_.clear();
+    confirmed_mods_ = 0;
 }
 void DesktopInput::disconnect() {
     cancel_text();
@@ -314,6 +408,17 @@ void DesktopInput::device_event(ei_event* event) {
         const auto id = ei_ping_get_id(ei_event_pong_get_ping(event));
         if (layout_sync_ == id) {
             layout_sync_.reset();
+            if (physical_state_ && !held_.empty()) {
+                // The compositor may have used a held key as a selector
+                // instead of a modifier. This pong covers every down so far.
+                // Drop disproved predictions without importing PC-only
+                // modifiers or restoring keys we have already released.
+                const auto predicted =
+                    xkb_state_serialize_mods(physical_state_.get(), XKB_STATE_MODS_DEPRESSED);
+                const auto reported = xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_DEPRESSED);
+                confirmed_mods_ = predicted & reported;
+                reconcile_physical_state(confirmed_mods_, false);
+            }
         }
         if (entry_ && entry_->modifier_sync == id) {
             entry_->synced = true;
@@ -364,6 +469,16 @@ void DesktopInput::device_event(ei_event* event) {
                 }
                 xkb_state_update_mask(state_.get(), info.depressed, info.latched, info.locked, 0, 0,
                                       group_);
+                // A PC-held key can temporarily supply the same bit as a
+                // remote selector. Honor a later clear only for bits the
+                // last reply covered, never an unconfirmed local down.
+                const auto cleared = confirmed_mods_ & ~info.depressed;
+                if (cleared && !layout_sync_ && physical_state_) {
+                    const auto predicted =
+                        xkb_state_serialize_mods(physical_state_.get(), XKB_STATE_MODS_DEPRESSED);
+                    confirmed_mods_ &= info.depressed;
+                    reconcile_physical_state(predicted & ~cleared, false);
+                }
             }
         }
         break;
@@ -609,8 +724,8 @@ Delivery DesktopInput::deliver(int code, int value, std::optional<std::uint64_t>
     }
     // Never gate releases on the new focus or on a pending reset.
     if (value == 0) {
-        if (held_.erase(code) && keys_live_) {
-            physical_key(code, false);
+        if (auto held = held_.extract(code); held && keys_live_) {
+            physical_key(code, false, held.mapped());
             ei_dispatch(connection_);
         }
         return Delivery::Success;
@@ -630,8 +745,8 @@ Delivery DesktopInput::deliver(int code, int value, std::optional<std::uint64_t>
     if (value != 1) {
         return Delivery::Failure;
     }
-    if (held_.insert(code).second) {
-        physical_key(code, true);
+    if (auto [it, inserted] = held_.try_emplace(code); inserted) {
+        physical_key(code, true, it->second);
         ei_dispatch(connection_);
     }
     return Delivery::Success;
@@ -647,11 +762,6 @@ Delivery DesktopInput::unicode_modifiers() {
     const bool modified = xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_DEPRESSED) ||
                           xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LATCHED);
     if (entry_->modifier_sync) {
-        // Paste checks its own override on every poll. Never start hex
-        // entry after the destination changed to another typing method.
-        if (!entry_->paste && !target_.compatibility) {
-            return Delivery::Failure;
-        }
         if (!entry_->synced || layout_sync_) {
             return Clock::now() < entry_->sync_deadline ? Delivery::Waiting : Delivery::Failure;
         }
@@ -944,17 +1054,17 @@ bool DesktopInput::commit(const std::string& text, bool dictation) {
     // Hold the first automatic Unicode commit through a pending KWin
     // snapshot. No input has been sent yet. A mode change must never turn
     // this request into a clipboard write.
-    if (entry_ && entry_->detecting) {
+    if (entry_ && entry_->discovery_deadline) {
         if (entry_->text != text || entry_->focus != focus_.serial || private_text_ ||
             target_.mode != UnicodeMode::Automatic) {
             cancel_text();
             return false;
         }
         if (!focus_.native_text.has_value() && target_.compatibility &&
-            Clock::now() < entry_->sync_deadline) {
+            Clock::now() < *entry_->discovery_deadline) {
             return false;
         }
-        entry_->detecting = false;
+        entry_->discovery_deadline.reset();
         entry_->compatibility = unicode_entry_ = target_.compatibility;
         if (!unicode_entry_ && entry_->gap == Clock::duration::zero()) {
             send_utf8(text.data(), text.size());
@@ -964,32 +1074,37 @@ bool DesktopInput::commit(const std::string& text, bool dictation) {
     }
     // Once delivery starts, keep its route for the whole commit. libei
     // cannot tell us whether an application inserted the first try.
+    const auto& policy = mode_source_ ? *mode_source_ : modes_;
     const auto ascii = [](unsigned char c) { return c < 128; };
+    const bool automatic_game = target_.mode == UnicodeMode::Automatic &&
+                                g_ascii_strcasecmp(focus_.app.c_str(), "gamescope") == 0;
     if (!entry_) {
         const auto gap = dictation ? dictation_gap_ : Clock::duration::zero();
         const bool non_ascii = !std::all_of(text.begin(), text.end(), ascii);
+        const auto start = [&] {
+            entry_ =
+                Entry{text, focus_.serial, target_.mode, policy.ctrl_shift_u(), unicode_entry_, gap};
+        };
         if (!private_text_ && target_.mode == UnicodeMode::ClipboardPaste && non_ascii) {
-            entry_ = Entry{text, focus_.serial, unicode_entry_, gap};
+            start();
             entry_->paste.emplace();
-        } else if (target_.mode == UnicodeMode::Automatic &&
-                   g_ascii_strcasecmp(focus_.app.c_str(), "gamescope") == 0 && non_ascii) {
+        } else if (automatic_game && non_ascii) {
             if (!focus_.gamescope_pid) {
                 return false;
             }
-            entry_ = Entry{text, focus_.serial, unicode_entry_, gap};
+            start();
             entry_->gamescope = true;
         } else if (!private_text_ && non_ascii && target_.mode == UnicodeMode::Automatic &&
                    unicode_entry_ && !focus_.native_text.has_value()) {
-            entry_ = Entry{text, focus_.serial, unicode_entry_, gap};
-            entry_->detecting = true;
-            entry_->sync_deadline = Clock::now() + std::chrono::milliseconds(150);
+            start();
+            entry_->discovery_deadline = Clock::now() + native_wait;
             return false;
         } else if (private_text_ ||
                    (gap == Clock::duration::zero() && (!unicode_entry_ || !non_ascii))) {
             send_utf8(text.data(), text.size());
             return true;
         } else {
-            entry_ = Entry{text, focus_.serial, unicode_entry_, gap};
+            start();
         }
     }
     if (entry_->text != text || entry_->focus != focus_.serial ||
@@ -1001,7 +1116,46 @@ bool DesktopInput::commit(const std::string& text, bool dictation) {
         return paste_commit();
     }
     if (entry_->gamescope) {
+        if (!automatic_game && !entry_->offset && !entry_->game_ack) {
+            cancel_text();
+            return false;
+        }
         return gamescope_commit();
+    }
+    // Recheck the whole unsent request before even its ASCII prefix can
+    // start. A paced phrase may have waited since the previous commit.
+    // Plain ASCII needs no shortcut. Once started, keep the chosen route.
+    const bool changed = entry_->initial_mode != target_.mode;
+    const bool fallback_changed =
+        target_.mode == UnicodeMode::Automatic && entry_->initial_fallback != policy.ctrl_shift_u();
+    if (!entry_->offset && (changed || fallback_changed) &&
+        !std::all_of(text.begin(), text.end(), ascii)) {
+        // Only a fresh request may acquire a clipboard or bind Gamescope.
+        if (automatic_game || target_.mode == UnicodeMode::ClipboardPaste) {
+            cancel_text();
+            return false;
+        }
+        if (target_.mode == UnicodeMode::Automatic && target_.compatibility &&
+            !focus_.native_text.has_value()) {
+            // Either an override change or enabling the global fallback
+            // can select a provisional shortcut during a KWin refresh.
+            // Keep the saved route until the capability is known.
+            const auto now = Clock::now();
+            if (!entry_->recheck_deadline) {
+                entry_->recheck_deadline = now + native_wait;
+            }
+            if (now < *entry_->recheck_deadline) {
+                return false;
+            }
+            cancel_text();
+            return false;
+        }
+        // Do not turn unsent direct text into a shortcut (or vice versa).
+        // The queue retains it for the user to retry with the new method.
+        if (entry_->compatibility != target_.compatibility) {
+            cancel_text();
+            return false;
+        }
     }
     // Only progress on the output queue's poll. Recheck focus before the
     // next scalar and keep an exact prefix for cancellation and retry.

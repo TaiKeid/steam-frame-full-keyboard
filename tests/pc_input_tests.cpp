@@ -189,6 +189,42 @@ void nested_gamescope() {
         }
     } tmp;
     TextServer game(fs::path(tmp.path) / "gamescope-3");
+    // An old Compatibility request cannot authorize either hex entry or
+    // a new IME submission when the user returns to Automatic.
+    for (const bool verified : {false, true}) {
+        for (const bool delayed : {false, true}) {
+            Receiver pending;
+            pending.focus.app = "gamescope";
+            pending.focus.gamescope_pid = verified ? static_cast<std::uint32_t>(getpid()) : 0;
+            pending.focus.native_text = false;
+            Input backend(pending.connect(), [&] { return pending.focus; });
+            pending.ready(backend);
+            check(backend.set_mode("gamescope", pc::UnicodeMode::Compatibility), "game override");
+            eis_device_keyboard_send_xkb_modifiers(pending.keyboard, 1, 0, 0, 0);
+            pending.until([&] { return backend.pump() && backend.matches_plain_key(KEY_A, XKB_KEY_A); });
+            OutputController queue(backend);
+            queue.set_enabled(true);
+            check(queue.commit_text("é") && backend.text_pending() && !backend.delivered_characters(),
+                  "expected an unsent game request");
+            check(backend.set_mode("gamescope", pc::UnicodeMode::Automatic), "remove game override");
+            if (delayed) {
+                pending.focus.native_text.reset();
+            }
+            eis_device_keyboard_send_xkb_modifiers(pending.keyboard, 0, 0, 0, 0);
+            pending.dispatch();
+            queue.tick(1);
+            pending.focus.native_text = false;
+            pending.until([&] {
+                game.pump();
+                queue.tick(1.01);
+                return !queue.text_pending();
+            });
+            pending.dispatch();
+            check(queue.retry_text() == "é" && pending.keys.empty() && pending.commits.empty() &&
+                      game.commits.empty(),
+                  "removed game override still sent the waiting input");
+        }
+    }
     Receiver r;
     r.focus.app = "gamescope";
     r.focus.native_text = true; // Nested Gamescope wins even with a native field.
@@ -252,6 +288,25 @@ void nested_gamescope() {
                       rest.awaiting_bytes == (acknowledged ? 0 : (paced ? 2 : sample.size())),
                   "wrong Gamescope dictation suffix");
         }
+    }
+    // A method change before an IME submission also requires a new
+    // request. No text from the unsubmitted request may reach Direct.
+    {
+        Receiver waiting;
+        waiting.focus.app = "gamescope";
+        waiting.focus.gamescope_pid = static_cast<std::uint32_t>(getpid());
+        Input backend(waiting.connect(), [&] { return waiting.focus; });
+        waiting.ready(backend);
+        const auto before = game.commits.size();
+        check(!backend.commit_text("é") && backend.text_pending() && !backend.character_in_flight(),
+              "expected pending IME discovery");
+        check(backend.set_mode("gamescope", pc::UnicodeMode::Direct) && !backend.commit_text("é") &&
+                  !backend.text_pending(),
+              "kept an obsolete IME request");
+        game.pump();
+        waiting.dispatch();
+        check(game.commits.size() == before && waiting.keys.empty() && waiting.commits.empty(),
+              "unsent IME text escaped during method change");
     }
     check(input.set_mode("gamescope", pc::UnicodeMode::Direct), "game mode override");
     r.focus.app = "gamescope";
@@ -964,6 +1019,367 @@ void layout_switch_after_pause() {
     }
 }
 
+void external_layout_change_during_hold() {
+    for (const unsigned initial : {0U, 1U}) {
+        Receiver r;
+        r.layout = "us,fr";
+        r.options = "grp:win_menu_select";
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        const auto report = [&](unsigned group) {
+            eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, group);
+            r.until([&] {
+                return input.pump() && input.preserves_shortcut_layout({}, KEY_A) &&
+                       input.shortcut_code(XKB_KEY_a, 0) == (group ? KEY_Q : KEY_A);
+            });
+        };
+
+        report(initial);
+        input.send(KEY_F3, 1);
+        // The PC changes groups while the headset still has a key down.
+        report(1 - initial);
+        const auto revision = input.shortcut_layout_revision();
+        const int old_a = input.shortcut_code(XKB_KEY_a, 0);
+        const int selector = initial ? KEY_RIGHTMETA : KEY_LEFTMETA;
+        input.send(selector, 1);
+        input.send(selector, 0);
+        input.send(KEY_F3, 0);
+        check(input.deliver_shortcut({KEY_LEFTCTRL, old_a}, revision) == Delivery::Failure,
+              "a held key hid a second layout switch and allowed stale Ctrl+A");
+        report(initial);
+        check(r.keys == Keys{{KEY_F3, true}, {selector, true}, {selector, false}, {KEY_F3, false}},
+              "stale chord leaked or the held key was not released");
+        const auto current_a = input.shortcut_code(XKB_KEY_a, 0);
+        check(old_a != current_a &&
+                  input.deliver_shortcut({KEY_LEFTCTRL, current_a}, input.shortcut_layout_revision()) ==
+                      Delivery::Success,
+              "fresh Ctrl+A failed after overlapping switches");
+        r.until([&] { return r.keys.size() >= 8; });
+        check(r.keys[5] == Keys::value_type(static_cast<unsigned>(current_a), true),
+              "wrong A position after an external switch");
+
+        // The reported group can also change before a previous sync has
+        // been collected. A repeat of the selector must then own a new reply.
+        report(1 - initial);
+        input.send(KEY_F3, 1);
+        input.send(selector, 1);
+        input.send(selector, 0);
+        auto previous = r.dispatch(true);
+        check(previous != nullptr, "missing first selector sync");
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, initial);
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 1 - initial);
+        const auto before = input.shortcut_layout_revision();
+        r.until([&] {
+            return input.pump() && input.shortcut_layout_revision() > before &&
+                   input.shortcut_code(XKB_KEY_a, 0) == old_a;
+        });
+        input.send(selector, 1);
+        input.send(selector, 0);
+        input.send(KEY_F3, 0);
+        previous.reset();
+        eis_dispatch(r.server);
+        check(input.pump() && !input.preserves_shortcut_layout({}, old_a),
+              "first reply cleared the guard for the repeated selector");
+        report(initial);
+    }
+}
+
+void momentary_layout_release() {
+    for (bool external : {false, true}) {
+        for (unsigned initial : {0U, 1U}) {
+            Receiver r;
+            r.layout = "us,fr";
+            r.options = "grp:rctrl_switch";
+            Input input(r.connect(), [&] { return r.focus; });
+            r.ready(input);
+            const auto report = [&](unsigned group) {
+                eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, group);
+                r.until([&] {
+                    return input.pump() && input.preserves_shortcut_layout({}, KEY_A) &&
+                           input.shortcut_code(XKB_KEY_a, 0) == (group ? KEY_Q : KEY_A);
+                });
+            };
+            report(initial);
+            input.send(KEY_RIGHTCTRL, 1);
+            report(1 - initial);
+            if (external) {
+                // The PC switches the underlying group while Right Ctrl
+                // is still selecting the other layout temporarily.
+                report(initial);
+            }
+            const auto revision = input.shortcut_layout_revision();
+            const auto stale = input.shortcut_code(XKB_KEY_a, 0);
+            input.send(KEY_RIGHTCTRL, 0);
+            check(input.deliver_shortcut({KEY_LEFTCTRL, stale}, revision) == Delivery::Failure,
+                  "a temporary layout release allowed stale Ctrl+A");
+            report(external ? 1 - initial : initial);
+            check(r.keys == Keys{{KEY_RIGHTCTRL, true}, {KEY_RIGHTCTRL, false}},
+                  "temporary selector leaked a shortcut or lost its release");
+            const auto current = input.shortcut_code(XKB_KEY_a, 0);
+            check(current != stale &&
+                      input.deliver_shortcut({KEY_LEFTCTRL, current},
+                                             input.shortcut_layout_revision()) == Delivery::Success,
+                  "fresh Ctrl+A refused after releasing temporary layout");
+        }
+    }
+}
+
+void layout_change_before_ctrl_report() {
+    for (bool timely : {true, false}) {
+        Receiver r;
+        r.layout = "us,fr";
+        r.options = "grp:ctrl_shift_toggle";
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        input.send(KEY_LEFTCTRL, 1);
+        // The compositor switched to French just before processing Ctrl.
+        // Its group report can reach the PC before its Ctrl report.
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 1);
+        if (timely) {
+            eis_device_keyboard_send_xkb_modifiers(r.keyboard, 1u << 2, 0, 0, 1);
+        }
+        r.until([&] { return input.pump() && input.shortcut_code(XKB_KEY_a, 0) == KEY_Q; });
+        const auto french = input.shortcut_layout_revision();
+        input.send(KEY_LEFTSHIFT, 1);
+        input.send(KEY_LEFTSHIFT, 0);
+        input.send(KEY_LEFTCTRL, 0);
+        check(input.deliver_shortcut({KEY_LEFTCTRL, KEY_Q}, french) == Delivery::Failure,
+              "an older group report hid the Ctrl+Shift layout switch");
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 0);
+        r.until([&] {
+            return input.pump() && input.preserves_shortcut_layout({}, KEY_A) &&
+                   input.shortcut_code(XKB_KEY_a, 0) == KEY_A;
+        });
+        check(r.keys == Keys{{KEY_LEFTCTRL, true},
+                             {KEY_LEFTSHIFT, true},
+                             {KEY_LEFTSHIFT, false},
+                             {KEY_LEFTCTRL, false}},
+              "stale shortcut or stranded modifier after Ctrl+Shift");
+        check(input.deliver_shortcut({KEY_LEFTCTRL, KEY_A}, input.shortcut_layout_revision()) ==
+                  Delivery::Success,
+              "fresh shortcut failed after Ctrl feedback");
+    }
+}
+
+// The stock US/French map uses the Control modifier bit for all
+// three forms of Ctrl. The PC may change any of them without a remote key.
+void report_pc_ctrl(Receiver& r, xkb_state_component component) {
+    constexpr unsigned ctrl = 1u << 2;
+    eis_device_keyboard_send_xkb_modifiers(r.keyboard, component == XKB_STATE_MODS_DEPRESSED ? ctrl : 0,
+                                           component == XKB_STATE_MODS_LATCHED ? ctrl : 0,
+                                           component == XKB_STATE_MODS_LOCKED ? ctrl : 0, 0);
+    r.dispatch();
+}
+
+void pc_modifier_released_during_remote_hold(xkb_state_component component) {
+    for (const int key : {KEY_F5, KEY_LEFTSHIFT}) {
+        Receiver r;
+        r.layout = "us,fr";
+        r.options = "grp:ctrl_shift_toggle";
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        input.send(KEY_F4, 1);
+        report_pc_ctrl(r, component);
+        check(input.pump(), "missing PC Ctrl");
+        input.send(key, 1);
+        input.send(key, 0);
+        const bool switched = key == KEY_LEFTSHIFT;
+        check(input.preserves_shortcut_layout({}, KEY_A) != switched,
+              "wrong layout decision with PC Ctrl held");
+
+        // The PC lets Ctrl go without a matching key-up from us. Shift
+        // alone must no longer be interpreted as a layout switch.
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, switched ? 1 : 0);
+        r.until([&] { return input.pump() && input.preserves_shortcut_layout({}, KEY_A); });
+        input.send(KEY_LEFTSHIFT, 1);
+        input.send(KEY_LEFTSHIFT, 0);
+        input.send(KEY_F4, 0);
+        check(input.preserves_shortcut_layout({}, KEY_A),
+              "a released PC modifier blocked a later key during the same remote hold");
+    }
+}
+
+void pc_modifier_during_remote_hold(xkb_state_component component) {
+    for (const bool hold : {false, true}) {
+        Receiver r;
+        r.layout = "us,fr";
+        r.options = "grp:ctrl_shift_toggle";
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        if (hold) {
+            input.send(KEY_F4, 1);
+            r.until([&] { return r.keys.size() == 1; });
+        }
+        // A Ctrl pressed on the PC is reported before remote Shift. The
+        // group itself has not changed yet. No Ctrl release is ours to send.
+        report_pc_ctrl(r, component);
+        check(input.pump(), "PC modifier report interrupted input");
+        const auto old = input.shortcut_layout_revision();
+        input.send(KEY_LEFTSHIFT, 1);
+        input.send(KEY_LEFTSHIFT, 0);
+        if (hold) {
+            input.send(KEY_F4, 0);
+        }
+        check(input.deliver_shortcut({KEY_LEFTCTRL, KEY_A}, old) == Delivery::Failure,
+              "PC Ctrl plus remote Shift allowed Ctrl+A on a stale layout");
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 1);
+        r.until([&] {
+            return input.pump() && input.preserves_shortcut_layout({}, KEY_Q) &&
+                   input.shortcut_code(XKB_KEY_a, KEY_A) == KEY_Q;
+        });
+        const Keys expected =
+            hold ? Keys{{KEY_F4, true}, {KEY_LEFTSHIFT, true}, {KEY_LEFTSHIFT, false}, {KEY_F4, false}}
+                 : Keys{{KEY_LEFTSHIFT, true}, {KEY_LEFTSHIFT, false}};
+        check(r.keys == expected, "extra key or missing remote release");
+        check(input.deliver_shortcut({KEY_LEFTCTRL, KEY_Q}, input.shortcut_layout_revision()) ==
+                  Delivery::Success,
+              "new layout unusable after PC Ctrl release");
+    }
+}
+
+void confirmed_layout_modifier(bool overlap, bool tap_right_shift) {
+    for (const bool menu : {false, true}) {
+        Receiver r;
+        r.layout = "us,fr";
+        const bool left_only = overlap || tap_right_shift;
+        r.options = left_only
+                        ? (menu ? "grp:lctrl_lshift_toggle,grp:menu_toggle" : "grp:lctrl_lshift_toggle")
+                        : (menu ? "grp:ctrl_shift_toggle,grp:menu_toggle" : "grp:ctrl_shift_toggle");
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        report_pc_ctrl(r, XKB_STATE_MODS_DEPRESSED);
+        check(input.pump(), "PC Ctrl before remote Shift");
+        constexpr unsigned ctrl = 1u << 2, shift = 1u;
+        if (overlap) {
+            eis_device_keyboard_send_xkb_modifiers(r.keyboard, ctrl | shift, 0, 0, 0);
+            r.dispatch();
+            check(input.pump(), "PC Right Shift press");
+        }
+        input.send(KEY_LEFTSHIFT, 1);
+        // Remote Left Shift acts as a selector. A separate Right Shift
+        // on the PC can supply the same Shift bit at confirmation.
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, ctrl | (overlap ? shift : 0), 0, 0, 1);
+        r.until([&] {
+            return input.pump() && input.preserves_shortcut_layout({}, KEY_Q) &&
+                   input.shortcut_code(XKB_KEY_a, 0) == KEY_Q;
+        });
+        if (overlap) {
+            eis_device_keyboard_send_xkb_modifiers(r.keyboard, ctrl, 0, 0, 1);
+            r.dispatch();
+            check(input.pump(), "PC Right Shift release");
+        }
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 1);
+        r.dispatch();
+        check(input.pump(), "PC Ctrl release");
+        if (tap_right_shift) {
+            // The PC has already reported zero. A new Shift tap must not
+            // revive the selector still held on the headset.
+            for (const bool down : {true, false}) {
+                input.send(KEY_RIGHTSHIFT, down);
+                eis_device_keyboard_send_xkb_modifiers(r.keyboard, down ? shift : 0, 0, 0, 1);
+                r.until([&] { return input.pump() && input.preserves_shortcut_layout({}, KEY_Q); });
+            }
+        }
+        const auto french = input.shortcut_layout_revision();
+        // With no active Shift, Menu toggles the group, Ctrl does not.
+        const int next = menu ? KEY_COMPOSE : (left_only ? KEY_LEFTCTRL : KEY_RIGHTCTRL);
+        input.send(next, 1);
+        input.send(next, 0);
+        input.send(KEY_LEFTSHIFT, 0);
+        const bool sent = input.deliver_shortcut({KEY_LEFTCTRL, KEY_Q}, french) == Delivery::Success;
+        check(sent != menu,
+              menu ? "stale Shift hid the Menu switch" : "stale Shift blocked valid Ctrl+A");
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, menu ? 0 : 1);
+        Keys expected{{KEY_LEFTSHIFT, true}};
+        if (tap_right_shift) {
+            expected.insert(expected.end(), {{KEY_RIGHTSHIFT, true}, {KEY_RIGHTSHIFT, false}});
+        }
+        expected.insert(expected.end(), {{next, true}, {next, false}, {KEY_LEFTSHIFT, false}});
+        if (!menu) {
+            expected.insert(
+                expected.end(),
+                {{KEY_LEFTCTRL, true}, {KEY_Q, true}, {KEY_Q, false}, {KEY_LEFTCTRL, false}});
+        }
+        r.until([&] {
+            return input.pump() && input.preserves_shortcut_layout({}, KEY_A) &&
+                   r.keys.size() >= expected.size();
+        });
+        check(r.keys == expected && input.shortcut_code(XKB_KEY_a, 0) == (menu ? KEY_A : KEY_Q),
+              "unexpected shortcut or layout after Shift release");
+    }
+}
+
+void overlapping_shift_after_confirmation() {
+    Receiver r;
+    r.layout = "us,fr";
+    r.options = "grp:lctrl_lshift_toggle,grp:menu_toggle";
+    Input input(r.connect(), [&] { return r.focus; });
+    r.ready(input);
+    constexpr unsigned shift = 1u, ctrl = 1u << 2;
+    const auto report = [&](unsigned depressed) {
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, depressed, 0, 0, 1);
+        r.dispatch();
+        check(input.pump(), "modifier report during overlapping Shift presses");
+    };
+    eis_device_keyboard_send_xkb_modifiers(r.keyboard, ctrl | shift, 0, 0, 0);
+    r.dispatch();
+    input.send(KEY_LEFTSHIFT, 1); // Selector. PC Right Shift owns the reported Shift bit.
+    report(ctrl | shift);
+    r.until([&] { return input.pump() && input.preserves_shortcut_layout({}, KEY_Q); });
+    const auto french = input.shortcut_layout_revision();
+    // A new remote Shift can claim that bit while the PC's release
+    // report is still in transit. Only the new reply covers this press.
+    input.send(KEY_RIGHTSHIFT, 1);
+    auto newer = r.dispatch(true);
+    check(newer != nullptr, "same-bit Shift press had no confirmation");
+    report(0);
+    check(!input.preserves_shortcut_layout({}, KEY_Q), "old PC release retired a newer Shift");
+    report(shift);
+    newer.reset();
+    r.until([&] { return input.pump() && input.preserves_shortcut_layout({}, KEY_Q); });
+    input.send(KEY_RIGHTSHIFT, 0);
+    report(0);
+    input.send(KEY_COMPOSE, 1);
+    input.send(KEY_COMPOSE, 0);
+    input.send(KEY_LEFTSHIFT, 0);
+    check(input.deliver_shortcut({KEY_LEFTCTRL, KEY_Q}, french) == Delivery::Failure,
+          "released overlapping Shift still hid a layout switch");
+}
+
+void modifier_after_layout_ping() {
+    Receiver r;
+    r.layout = "us,fr";
+    r.options = "grp:ctrl_shift_toggle,grp:menu_toggle";
+    Input input(r.connect(), [&] { return r.focus; });
+    r.ready(input);
+    input.send(KEY_COMPOSE, 1);
+    input.send(KEY_COMPOSE, 0);
+    auto first = r.dispatch(true);
+    check(first != nullptr, "missing Menu layout sync");
+    eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 1);
+    r.until([&] { return input.pump() && input.shortcut_code(XKB_KEY_a, 0) == KEY_Q; });
+
+    // The Menu confirmation says no modifiers, but does not cover Ctrl.
+    // Ctrl must still combine with Shift even before its own report arrives.
+    input.send(KEY_LEFTCTRL, 1);
+    first.reset();
+    eis_dispatch(r.server);
+    check(input.pump() && !input.preserves_shortcut_layout({}, KEY_Q),
+          "old layout reply retired a newer Ctrl press");
+    const auto french = input.shortcut_layout_revision();
+    input.send(KEY_LEFTSHIFT, 1);
+    input.send(KEY_LEFTSHIFT, 0);
+    input.send(KEY_LEFTCTRL, 0);
+    check(input.deliver_shortcut({KEY_LEFTCTRL, KEY_Q}, french) == Delivery::Failure,
+          "pending Ctrl was lost during layout reconciliation");
+    eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 0);
+    r.until([&] {
+        return input.pump() && input.preserves_shortcut_layout({}, KEY_A) &&
+               input.shortcut_code(XKB_KEY_a, 0) == KEY_A;
+    });
+    check(r.keys.size() == 6, "unexpected keys during overlapping confirmations");
+}
+
 void layout_reply_across_pause() {
     // Right Meta selects French, Left Meta selects US. Unlike a toggle,
     // selecting group zero on a fresh, unseeded XKB state looks like a no-op.
@@ -1549,6 +1965,146 @@ void overlapping_devices() {
         r.until([&] { return r.commits.size() == 1; });
     }
 }
+void automatic_during_modifier_wait() {
+    Receiver r;
+    r.layout = "us";
+    r.focus.app = "test.automatic";
+    r.focus.native_text = false;
+    Input input(r.connect(), [&] { return r.focus; });
+    r.ready(input);
+    CompanionHost host(input);
+    CompanionClient client;
+    CompanionLink* other{};
+    CompanionLink frame([&](auto& data) { other->event("play-data", data.substr(10), 1); });
+    CompanionLink pc([&](auto& data) { frame.event("play-data", data.substr(10), 1); });
+    other = &pc;
+    frame.begin("test", 1);
+    pc.begin("test", 1);
+    auto pump = [&] {
+        client.update(&frame, 9, 1);
+        host.tick(&pc, true, 1);
+        client.update(&frame, 9, 1);
+    };
+    pump();
+    const auto shift_down = [&] {
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, 1, 0, 0, 0);
+        r.until([&] { return input.pump() && input.matches_plain_key(KEY_A, XKB_KEY_A); });
+    };
+
+    // The previous scalar's Shift report arrived, but its release is
+    // still coming. KWin updates the same window's native text capability.
+    check(client.text(1, "é界", false), "submit two-character companion text");
+    pump();
+    r.until([&] { return r.keys.size() == 12; });
+    check(input.text_pending() && input.delivered_characters() == 1, "missing first scalar");
+    shift_down();
+    pump();
+    check(input.text_pending() && !client.result(1), "did not wait for Shift release");
+    r.focus.native_text = true;
+    eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 0);
+    std::optional<bool> result;
+    r.until([&] {
+        pump();
+        result = client.result(1);
+        return result.has_value();
+    });
+    check(*result && input.delivered_characters() == 2 && !input.take_input_reset(),
+          "native support refresh truncated an in-flight companion commit");
+    check(client.text(2, "é", false), "submit after refresh");
+    pump();
+    r.until([&] { return !r.commits.empty(); });
+    check(client.result(2) == true && r.keys.size() == 28 && r.commits.size() == 1,
+          "did not keep the first route and use Direct for the next commit");
+
+    // Disabling the shortcut while the first scalar waits must still
+    // cancel the unsent request, even with a later Shift release.
+    r.focus.native_text = false;
+    shift_down();
+    check(!input.commit_text("é") && input.text_pending(), "missing initial modifier check");
+    check(input.set_ctrl_shift_u(false), "disable Unicode shortcut");
+    eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 0);
+    r.until([&] {
+        check(!input.commit_text("é"), "disabled shortcut still ran");
+        return !input.text_pending();
+    });
+    r.dispatch();
+    check(r.keys.size() == 28 && r.commits.size() == 1, "disabled shortcut emitted input");
+}
+
+void remove_compatibility_during_wait() {
+    using Mode = pc::UnicodeMode;
+    for (const bool started : {false, true}) {
+        Receiver r;
+        r.layout = "us";
+        r.focus.app = "test.override";
+        r.focus.native_text = true;
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        check(input.ctrl_shift_u() && input.set_mode(r.focus.app, Mode::Compatibility),
+              "enable Compatibility with global fallback on");
+        const std::string phrase = "яя";
+        if (started) {
+            check(!input.commit_text(phrase) && input.delivered_characters() == 1,
+                  "missing prefix before override removal");
+        }
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, 1, 0, 0, 0);
+        r.until([&] { return input.pump() && input.matches_plain_key(KEY_A, XKB_KEY_A); });
+        check(!input.commit_text(phrase) && input.text_pending() &&
+                  input.delivered_characters() == (started ? 1U : 0U),
+              "request did not wait for Shift release");
+        check(input.set_mode(r.focus.app, Mode::Automatic), "remove Compatibility override");
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 0);
+        bool delivered{};
+        r.until([&] {
+            delivered = input.commit_text(phrase);
+            return !input.text_pending();
+        });
+        check(!input.target().compatibility && delivered == started,
+              "override removal kept an unsent shortcut or split an in-flight commit");
+        check(input.commit_text("é"), "next request did not use native input");
+        r.until([&] { return !r.commits.empty(); });
+        check(r.keys.size() == (started ? 28U : 0U) && r.commits.size() == 1 && r.commits.front() == "é",
+              "old shortcut triggered after removal or phrase was silently replayed");
+    }
+}
+
+void override_removal_during_native_refresh() {
+    using Mode = pc::UnicodeMode;
+    for (const auto support : {std::optional{true}, std::optional{false}, std::optional<bool>{}}) {
+        Receiver r;
+        r.layout = "us";
+        r.focus.app = "test.removal";
+        r.focus.native_text = true;
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        check(input.set_mode(r.focus.app, Mode::Compatibility), "Compatibility override");
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, 1, 0, 0, 0);
+        r.until([&] { return input.pump() && input.matches_plain_key(KEY_A, XKB_KEY_A); });
+        const std::string text = "é";
+        check(!input.commit_text(text) && input.text_pending() && !input.delivered_characters(),
+              "missing wait before override removal");
+        check(input.set_mode(r.focus.app, Mode::Automatic), "remove pending override");
+        r.focus.native_text.reset();
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 0);
+        r.dispatch();
+        check(!input.commit_text(text) && input.text_pending() && !input.delivered_characters(),
+              "unresolved native support authorized the removed shortcut");
+        r.focus.native_text = support;
+        bool delivered{};
+        r.until([&] {
+            delivered = input.commit_text(text);
+            return !input.text_pending();
+        });
+        r.dispatch();
+        const bool fallback = support == false;
+        check(delivered == fallback && r.keys.size() == (fallback ? 12U : 0U) && r.commits.empty(),
+              "unexpected delivery after the capability refresh");
+        r.focus.native_text = true;
+        check(input.commit_text(text), "fresh Automatic request blocked");
+        r.until([&] { return r.commits.size() == 1; });
+    }
+}
+
 void automatic_unicode() {
     using Mode = pc::UnicodeMode;
     Receiver r;
@@ -1686,6 +2242,159 @@ void unicode_entry() {
     check(r.keys.size() == want.size() + queued && r.commits.back() == "x",
           "hidden suffix replayed after resume");
 }
+void paced_override_removal() {
+    for (const bool started : {false, true}) {
+        for (const bool mixed : {true, false}) {
+            Receiver r;
+            r.layout = "us";
+            r.focus.app = "test.pacing";
+            r.focus.native_text = true;
+            Input input(r.connect(), [&] { return r.focus; });
+            r.ready(input);
+            check(input.set_mode(r.focus.app, pc::UnicodeMode::Compatibility), "Compatibility");
+            OutputController output(input);
+            output.set_enabled(true);
+            output.set_character_gap(.04);
+            // A previous chunk leaves a pacing delay before the next one starts.
+            if (!started) {
+                check(output.commit_dictation_text(".") && !output.text_pending(), "prime pacing");
+            }
+            const std::string phrase = mixed ? "aé" : "ab";
+            check(output.commit_dictation_text(phrase) && input.text_pending() &&
+                      input.delivered_characters() == (started ? 1U : 0U),
+                  "wrong paced prefix");
+            check(input.set_mode(r.focus.app, pc::UnicodeMode::Automatic), "remove override");
+            double now = 1;
+            r.until([&] {
+                output.tick(now += .001);
+                return !output.text_pending();
+            });
+            r.dispatch();
+            if (mixed && !started) {
+                check(output.retry_text() == phrase && !input.delivered_characters() && r.keys.empty() &&
+                          r.commits == std::vector<std::string>{"."},
+                      "mixed text started after the shortcut was disabled");
+            } else {
+                check(!output.failures() && input.delivered_characters() == 2 &&
+                          r.keys.size() == (mixed ? 12U : 0U) &&
+                          r.commits.size() == (started ? 0U : 1U) + (mixed ? 1U : 2U),
+                      "plain ASCII or an already-started phrase was interrupted");
+            }
+        }
+    }
+}
+
+void enable_fallback_during_refresh() {
+    // Automatic already chose Direct. Enabling the fallback while KWin
+    // refreshes should wait for the real answer before deciding on retry.
+    for (const auto support : {std::optional{true}, std::optional{false}, std::optional<bool>{}}) {
+        Receiver r;
+        r.focus.app = "test.refresh";
+        r.focus.native_text = true;
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        OutputController output(input);
+        output.set_enabled(true);
+        output.set_character_gap(.04);
+        const std::string phrase = "aé";
+        check(input.set_ctrl_shift_u(false) && output.commit_dictation_text(".") &&
+                  !output.text_pending() && output.commit_dictation_text(phrase) &&
+                  input.text_pending() && !input.delivered_characters(),
+              "queue a paced direct phrase");
+        check(input.set_ctrl_shift_u(true), "enable fallback during detection");
+        r.focus.native_text.reset();
+        double now = 1;
+        output.tick(now);
+        check(output.text_pending() && !input.delivered_characters() && !output.failures(),
+              "provisional fallback interrupted a native field");
+        // A second pending poll must not turn this into initial discovery.
+        output.tick(now += .001);
+        r.focus.native_text = support;
+        r.until([&] {
+            output.tick(now += .001);
+            return !output.text_pending();
+        });
+        r.dispatch();
+        check(r.keys.empty(), "pending Direct text turned into a Unicode shortcut");
+        if (support == true) {
+            check(!output.failures() && !output.retry_available() &&
+                      r.commits == std::vector<std::string>{".", "a", "é"},
+                  "unchanged Direct route required retry or duplicated text");
+        } else {
+            check(output.failures() == 1 && output.retry_text() == phrase &&
+                      r.commits == std::vector<std::string>{"."},
+                  "route change or timeout did not preserve the unsent phrase");
+        }
+    }
+}
+
+void change_direct_before_paced_text() {
+    using Mode = pc::UnicodeMode;
+    // With no native text support, enabling the global fallback changes
+    // Automatic's route even though the per-app mode stays the same.
+    for (const bool mixed : {false, true}) {
+        Receiver r;
+        r.focus.app = "test.fallback";
+        r.focus.native_text = false;
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        input.set_character_gap(.04);
+        const std::string phrase = mixed ? "1é" : "12";
+        check(input.set_ctrl_shift_u(false) && input.commit_dictation_text(".") &&
+                  !input.commit_dictation_text(phrase) && !input.delivered_characters(),
+              "queue a direct phrase while the fallback is off");
+        check(input.set_ctrl_shift_u(true), "enable fallback");
+        bool sent{};
+        r.until([&] {
+            sent = input.commit_dictation_text(phrase);
+            return !input.text_pending();
+        });
+        r.dispatch();
+        check(sent != mixed && r.keys.empty() && r.commits.size() == (mixed ? 1U : 3U),
+              "changing fallback affected ASCII or rerouted pending mixed text");
+    }
+    for (const auto initial : {Mode::Direct, Mode::Automatic}) {
+        for (const auto next : {Mode::Compatibility, Mode::ClipboardPaste}) {
+            for (const bool started : {false, true}) {
+                Receiver r;
+                r.layout = "us";
+                r.focus.app = "test.direct";
+                r.focus.native_text = initial == Mode::Automatic;
+                Input input(r.connect(), [&] { return r.focus; });
+                r.ready(input);
+                check(input.set_mode(r.focus.app, initial), "initial direct method");
+                OutputController queue(input);
+                queue.set_enabled(true);
+                queue.set_character_gap(.04);
+                if (!started) {
+                    check(queue.commit_dictation_text(".") && !queue.text_pending(),
+                          "prime direct pace");
+                }
+                const std::string phrase = "aé";
+                check(queue.commit_dictation_text(phrase) && input.text_pending() &&
+                          input.delivered_characters() == (started ? 1U : 0U),
+                      "initial direct prefix");
+                check(input.set_mode(r.focus.app, next), "change away from Direct");
+                double now = 1;
+                r.until([&] {
+                    queue.tick(now += .001);
+                    return !queue.text_pending();
+                });
+                r.dispatch();
+                if (started) {
+                    check(!queue.failures() && r.commits == std::vector<std::string>{"a", "é"},
+                          "method change split a direct commit");
+                } else {
+                    check(queue.retry_text() == phrase && r.commits == std::vector<std::string>{"."} &&
+                              !input.delivered_characters(),
+                          "unsent mixed phrase used the old Direct method");
+                }
+                check(r.keys.empty(), "method change triggered a new shortcut");
+            }
+        }
+    }
+}
+
 void dictation_pace() {
     using Clock = std::chrono::steady_clock;
     for (bool compatibility : {false, true}) {
@@ -2038,16 +2747,36 @@ int main(int argc, char** argv) {
         clipboard_mode();
         companion_group_switch();
         layout_switch_after_pause();
+        external_layout_change_during_hold();
+        momentary_layout_release();
+        layout_change_before_ctrl_report();
+        for (auto component :
+             {XKB_STATE_MODS_DEPRESSED, XKB_STATE_MODS_LATCHED, XKB_STATE_MODS_LOCKED}) {
+            pc_modifier_during_remote_hold(component);
+            pc_modifier_released_during_remote_hold(component);
+        }
+        for (const bool overlap : {false, true}) {
+            confirmed_layout_modifier(overlap, false);
+            confirmed_layout_modifier(overlap, true);
+        }
+        overlapping_shift_after_confirmation();
+        modifier_after_layout_ping();
         layout_reply_across_pause();
         companion_retiring_receipt();
         companion_input();
         overlapping_devices();
+        automatic_during_modifier_wait();
+        remove_compatibility_during_wait();
+        override_removal_during_native_refresh();
         automatic_unicode();
         unicode_entry();
         unicode_modifiers();
         remapped_modifiers();
         shifted_digits();
         application_identity();
+        paced_override_removal();
+        enable_fallback_during_refresh();
+        change_direct_before_paced_text();
         dictation_pace();
         app_input();
         std::cout << "Isolated desktop EIS and App checks passed.\n";
