@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -111,6 +112,21 @@ class KeySink {
     virtual bool output_blocked() const { return false; }
     // Changes only when the shortcut layout changes, not on every keystroke.
     virtual std::uint64_t shortcut_layout_revision() const { return 0; }
+    // A remote letter position can wait behind queued text on the client.
+    virtual std::optional<std::uint64_t> key_layout(int) const { return {}; }
+    // A position resolved on another device is valid only on the map that
+    // supplied it. Backends that pump on delivery check after that pump.
+    virtual Delivery deliver_mapped_key(int code, std::uint64_t revision) {
+        return revision == shortcut_layout_revision() ? deliver_key(code, 1) : Delivery::Failure;
+    }
+    // The PC may not have seen the group report for the preceding
+    // modifiers yet. Check their effect before using a mapped position.
+    virtual bool preserves_shortcut_layout(std::span<const int>, int) const { return true; }
+    // A shortcut button can submit a balanced tap as one operation. The
+    // companion waits for a host receipt before advancing to the next step.
+    virtual bool acknowledges_shortcuts() const { return false; }
+    virtual Delivery deliver_shortcut(const std::vector<int>& codes,
+                                      std::optional<std::uint64_t> layout);
     virtual int shortcut_code(xkb_keysym_t, int fallback) { return fallback; }
     // A physical down/up may stand in for a plain printable key only when the
     // receiving keymap and its current modifiers produce exactly this symbol.

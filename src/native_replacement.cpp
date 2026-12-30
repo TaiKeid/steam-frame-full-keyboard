@@ -614,7 +614,8 @@ void NativeReplacement::poll(double now) {
     // The helper waits up to 0.8 s for Steam to confirm a delivery, through
     // a half-second UI stall; its answer then needs a moment to arrive. A
     // stream's text waits until it is typed (pending_limit_).
-    if (pending_id_ && !pending_result_ && now - pending_since_ > pending_limit_) {
+    if (pending_id_ && !pending_result_ && now - pending_since_ > pending_limit_ &&
+        !pending_text_confirmed()) {
         diagnostic("text-timeout", now, state_.request);
         pending_result_ = false;
         if (companion_text_) {
@@ -908,12 +909,35 @@ Delivery NativeReplacement::deliver_key(int code, int value) {
     native_since_ = now_;
     return Delivery::Waiting;
 }
+Delivery NativeReplacement::deliver_shortcut(const std::vector<int>& codes,
+                                             std::optional<std::uint64_t> layout) {
+    if (!chord_id_) {
+        const auto id = ++sequence_;
+        if (!acknowledges_shortcuts() || !companion_.chord(id, codes, layout)) {
+            return Delivery::Failure;
+        }
+        chord_id_ = id;
+        chord_deadline_ = now_ + 1.5;
+        return Delivery::Waiting;
+    }
+    if (const auto result = companion_.result(chord_id_)) {
+        chord_id_ = 0;
+        return *result ? Delivery::Success : Delivery::Failure;
+    }
+    if (!acknowledges_shortcuts() || now_ >= chord_deadline_) {
+        companion_.cancel();
+        chord_id_ = 0;
+        return Delivery::Failure;
+    }
+    return Delivery::Waiting;
+}
 void NativeReplacement::cancel_delivery() {
     native_id_ = 0;
     native_result_.reset();
-    if (companion_text_) {
+    if (companion_text_ || chord_id_) {
         companion_.cancel();
     }
+    chord_id_ = 0;
     companion_text_ = false;
     pending_id_ = 0;
     pending_result_.reset();
@@ -921,10 +945,10 @@ void NativeReplacement::cancel_delivery() {
     local_.cancel_delivery();
 }
 std::size_t NativeReplacement::delivered_characters() const {
-    // A matching positive reply is final even if cancellation precedes
-    // commit_text() collecting it on the next queue tick.
+    // The sync worker can deliver a receipt and disconnect in one App
+    // tick. Interruption needs that prefix before the next companion poll.
     if (pending_id_) {
-        return pending_result_.value_or(false)
+        return pending_text_confirmed()
                    ? static_cast<std::size_t>(g_utf8_strlen(pending_text_.c_str(), -1))
                    : 0;
     }

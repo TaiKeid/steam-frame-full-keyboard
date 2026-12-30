@@ -95,6 +95,8 @@ class DesktopInput final : public KeySink {
     }
     void send(int code, int value) override { deliver_key(code, value); }
     Delivery deliver_key(int code, int value) override;
+    Delivery deliver_mapped_key(int code, std::uint64_t revision) override;
+    bool preserves_shortcut_layout(std::span<const int> held, int trigger) const override;
     bool compositor_repeats() const override { return true; }
     std::uint64_t shortcut_layout_revision() const override { return layout_revision_; }
     int shortcut_code(xkb_keysym_t symbol, int fallback) override;
@@ -115,9 +117,11 @@ class DesktopInput final : public KeySink {
     void select_devices();
     void release_all();
     void key(int code, bool pressed);
+    void physical_key(int code, bool pressed);
     Delivery unicode_modifiers();
     bool enter_unicode(char32_t scalar);
     bool commit(const std::string& text, bool dictation);
+    Delivery deliver(int code, int value, std::optional<std::uint64_t> revision);
     bool gamescope_commit();
     bool paste_commit();
     std::unique_ptr<Clipboard> clipboard_;
@@ -185,6 +189,10 @@ class DesktopInput final : public KeySink {
     EiXkbContext context_{nullptr, xkb_context_unref};
     EiXkbMap keymap_{nullptr, xkb_keymap_unref};
     std::unique_ptr<xkb_state, decltype(&xkb_state_unref)> state_{nullptr, xkb_state_unref};
+    // Physical transitions can change the layout before the corresponding
+    // EIS report arrives. Never modify the compositor's reported state.
+    std::unique_ptr<xkb_state, decltype(&xkb_state_unref)> physical_state_{nullptr, xkb_state_unref};
+    std::optional<std::uint64_t> layout_sync_;
     xkb_layout_index_t group_{};
     std::uint64_t layout_revision_{};
 };

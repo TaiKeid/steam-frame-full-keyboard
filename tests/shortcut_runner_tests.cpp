@@ -180,6 +180,53 @@ void waits_for_delivery() {
     require(rig.sink.events == joined(ctrl_k, s) && rig.runner.end() == ShortcutRunner::End::Finished,
             "and the run finishes when it is delivered");
 }
+void overlapping_companion_runs() {
+    struct Companion : NullSink {
+        Delivery first = Delivery::Waiting;
+        bool reject_next{};
+        std::vector<int> sent;
+        bool acknowledges_shortcuts() const override { return true; }
+        Delivery deliver_shortcut(const std::vector<int>& chord, std::optional<std::uint64_t>) override {
+            if (chord.back() == KEY_A) {
+                return first;
+            }
+            if (reject_next) {
+                return Delivery::Failure;
+            }
+            sent.push_back(chord.back());
+            return Delivery::Success;
+        }
+    };
+    for (const bool old_failed : {true, false}) {
+        for (const bool new_failed : {true, false}) {
+            Companion sink;
+            OutputController output(sink);
+            output.set_enabled(true);
+            QueuedShortcutOutput view(output);
+            ShortcutRunner runner(view);
+            require(runner.start(shortcut({{{}, "KeyA"}}), 1), "start previous button");
+            runner.stop();
+            require(runner.start(shortcut({{{}, "ArrowLeft"}, {{}, "ArrowRight"}}), 1.01),
+                    "start second button while awaiting old reply");
+            sink.first = old_failed ? Delivery::Failure : Delivery::Success;
+            sink.reject_next = new_failed;
+            for (int step = 0; step < 12; ++step) {
+                const double now = 1.02 + step * .01;
+                output.tick(now);
+                runner.tick(now);
+                require(runner.end() != ShortcutRunner::End::Failed || !output.pending_entries(),
+                        "failed button left a chord behind");
+            }
+            const auto expected =
+                new_failed ? ShortcutRunner::End::Failed : ShortcutRunner::End::Finished;
+            require(runner.end() == expected && !output.pending_entries(),
+                    "wrong button consumed reply");
+            require(sink.sent ==
+                        (new_failed ? std::vector<int>{} : std::vector<int>{KEY_LEFT, KEY_RIGHT}),
+                    "one rejection split another button");
+        }
+    }
+}
 void whole_or_refused() {
     {
         Rig rig;
@@ -736,6 +783,7 @@ int main() {
         order_and_spacing();
         macros();
         waits_for_delivery();
+        overlapping_companion_runs();
         whole_or_refused();
         letters();
         stops();

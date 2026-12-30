@@ -43,14 +43,19 @@ void OutputController::end_swipe_holds(const Entry* keep) {
         }
     }
 }
-void OutputController::note_queued(Entry& entry, bool count) {
+void OutputController::note_queued(Entry& entry, bool count, std::shared_ptr<Receipt> receipt) {
+    if (!entry.codes.empty() && target_.stream_session_target()) {
+        // A chord can wait behind asynchronous text while an updated PC
+        // layout arrives. Do not label its old positions with the new map.
+        entry.companion_layout = target_.key_layout(entry.codes.back());
+    }
     if (!entry.repeat) {
         end_swipe_holds(&entry);
     }
     if (count) {
         ++queued_;
     }
-    entry.receipt = receipt_capture_;
+    entry.receipt = receipt ? std::move(receipt) : receipt_capture_;
     if (entry.receipt) {
         ++entry.receipt->pending;
     }
@@ -186,17 +191,22 @@ bool OutputController::taps_then_text(int code, std::size_t count, const std::st
     entry->origin = count ? Origin::Replacement : Origin::Generated;
     return enqueue_text(text, entry); // Drains the whole sequence.
 }
-bool OutputController::tap(const std::vector<int>& codes, std::function<bool(bool)> still_valid) {
+bool OutputController::tap(const std::vector<int>& codes, std::function<bool(bool)> still_valid,
+                           std::shared_ptr<Receipt> shortcut) {
     if (!enabled_ || failed_ || codes.empty() || queue_.size() >= capacity) {
         return false;
     }
     auto entry = std::make_shared<Entry>();
+    if (shortcut && target_.acknowledges_shortcuts()) {
+        entry->origin = Origin::CompanionShortcut;
+        entry->hold_target = focus();
+    }
     entry->still_valid = std::move(still_valid);
     entry->codes = codes; // Not held: released as soon as all are delivered.
     entry->swipe_target = swipe_target_;
     mark_caret_edit(*entry);
     queue_.push_back(entry);
-    note_queued(*entry);
+    note_queued(*entry, true, std::move(shortcut));
     drain();
     return true;
 }
@@ -1059,6 +1069,28 @@ void OutputController::drain(bool fresh_tick) {
                     continue; // The next character, as the target allows.
                 }
             }
+        } else if (entry->origin == Origin::CompanionShortcut) {
+            // A macro must observe rejection before its next step, even if
+            // its normal inter-key delay has already elapsed. The host owns
+            // both edges of this tap, independently of physical key holds.
+            if (current != entry->hold_target) {
+                target_.cancel_delivery();
+                fail();
+                return;
+            }
+            entry->started = true;
+            const auto result = target_.deliver_shortcut(entry->codes, entry->companion_layout);
+            entry->waiting = result == Delivery::Waiting;
+            if (entry->waiting) {
+                return;
+            }
+            if (result == Delivery::Failure) {
+                ++failures_;
+                retire_receipt(*entry);
+                queue_.pop_front();
+                status(ui("output.input-not-sent"));
+                return;
+            }
         } else {
             // A streaming client reads a key pressed again at once as its
             // repeat, and drops it: its taps go a little apart.
@@ -1074,6 +1106,8 @@ void OutputController::drain(bool fresh_tick) {
                     // next down of this chord in the new destination.
                     const auto destination = focus();
                     if (window_moved(destination) ||
+                        (entry->companion_layout &&
+                         entry->companion_layout != target_.key_layout(entry->codes.back())) ||
                         (entry->still_valid &&
                          !entry->still_valid(entry->next + 1 == entry->codes.size())) ||
                         (entry->swipe_target && *entry->swipe_target != destination)) {

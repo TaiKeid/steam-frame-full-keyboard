@@ -181,6 +181,34 @@ const std::string& key_name(int code) {
     const auto found = names.find(code);
     return found == names.end() ? none : found->second;
 }
+Delivery KeySink::deliver_shortcut(const std::vector<int>& codes, std::optional<std::uint64_t> layout) {
+    // Synchronous PC receiver. No key from this tap may stay down while
+    // waiting for the network, even if a later press is refused.
+    if (codes.empty() || (layout && *layout != shortcut_layout_revision())) {
+        return Delivery::Failure;
+    }
+    // A recorded chord is available as a whole. Refuse it before sending
+    // even the first modifier if it would change its own layout.
+    if (layout && !preserves_shortcut_layout(std::span(codes).first(codes.size() - 1), codes.back())) {
+        return Delivery::Failure;
+    }
+    std::size_t down = 0;
+    while (down < codes.size()) {
+        const auto result = layout && down + 1 == codes.size() ? deliver_mapped_key(codes[down], *layout)
+                                                               : deliver_key(codes[down], 1);
+        if (result != Delivery::Success) {
+            break;
+        }
+        ++down;
+    }
+    bool success = down == codes.size();
+    while (down) {
+        if (deliver_key(codes[--down], 0) != Delivery::Success) {
+            success = false;
+        }
+    }
+    return success ? Delivery::Success : Delivery::Failure;
+}
 bool stream_paced_key(int code, bool num_lock) {
     // By logical key (key_codes): one list to read and change.
     static const std::set<std::string> paced{"Backspace", "Delete",    "ArrowLeft", "ArrowRight",

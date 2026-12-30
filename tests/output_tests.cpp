@@ -83,6 +83,25 @@ void character(OutputController& output, unsigned pointer, const std::string& te
     require(output.text_press(pointer, text, now), "character queued");
     output.release(pointer);
 }
+void queued_companion_chord() {
+    struct Remote : Transport {
+        std::uint64_t layout{};
+        bool stream_session_target() const override { return true; }
+        std::optional<std::uint64_t> key_layout(int code) const override {
+            return code == KEY_A ? std::optional{layout} : std::nullopt;
+        }
+    } sink;
+    OutputController output(sink);
+    output.set_enabled(true);
+    character(output, 0, "a");
+    require(output.tap({KEY_LEFTCTRL, KEY_A}), "queue companion chord");
+    ++sink.layout;
+    sink.done = true;
+    output.tick(2);
+    require(sink.events.size() == 1 && !output.text_pending(), "queued chord used an obsolete map");
+    require(output.admit(true) && output.tap({KEY_LEFTCTRL, KEY_A}) && sink.events.size() == 5,
+            "fresh chord blocked after layout change");
+}
 void ordering() {
     Transport sink;
     OutputController output(sink);
@@ -1413,6 +1432,7 @@ int main() {
         text_lifts_modifier_holds();
         early_release_drops_direct_hold();
         release_holds_drops_direct_hold();
+        queued_companion_chord();
         ordering();
         stream_client();
         failure_and_retry();

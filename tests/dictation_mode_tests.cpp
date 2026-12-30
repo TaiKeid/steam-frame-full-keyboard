@@ -2,6 +2,7 @@
 #include "framekeyboard/bundled.hpp"
 #include "framekeyboard/cjk.hpp"
 #include "framekeyboard/dictation_mode.hpp"
+#include "framekeyboard/native_replacement.hpp"
 #include "framekeyboard/shell_sink.hpp"
 #include "framekeyboard/text_input.hpp"
 
@@ -16,6 +17,7 @@
 #include <map>
 #include <sstream>
 #include <stdexcept>
+#include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
 
@@ -1438,6 +1440,90 @@ void pending_input_blocks_updates() {
         require(app.idle_for_update() && sink.keys.size() == 4, "completed shortcut should allow sync");
     }
 }
+void companion_disconnect_during_dictation() {
+    for (bool delivered : {false, true}) {
+        TemporaryDirectory temp;
+        Options options;
+        options.mode = Mode::Vr;
+        options.config_dir = temp.path;
+        options.input = InputBackend::Ei;
+        options.start_enabled = true;
+        use_fake_helper(options, temp.path, "long");
+        write_config(temp.path,
+                     R"(,"dictation":"server","dictation_server":"127.0.0.1","dictation_direct":true)");
+
+        Sink local;
+        struct Receiver : Sink {
+            std::uint64_t focus_serial() const override { return 1; }
+        } receiver;
+        receiver.window = 1;
+        int pair[2]{};
+        require(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair),
+                "private stream fixture");
+        NativeReplacement keyboard(local, pair[0]);
+        const std::string state =
+            R"({"op":"state","version":1,"request":9,"open":true,"eligible":true,"active":true,)"
+            R"("stream":true,"streamPid":123})";
+        require(send(pair[1], state.data(), state.size(), 0) > 0, "mock Steam request");
+        keyboard.poll(clock);
+        keyboard.route(true);
+
+        CompanionHost host(receiver);
+        CompanionLink* other{};
+        CompanionLink frame([&](auto& packet) { other->event("play-data", packet.substr(10), clock); });
+        CompanionLink pc([&](auto& packet) { frame.event("play-data", packet.substr(10), clock); });
+        other = &pc;
+        App app(options, keyboard);
+        app.set_native_session(true);
+        app.set_native_request(9);
+        app.set_interaction_active(true);
+        auto connect = [&](const char* name) {
+            frame.begin(name, clock);
+            pc.begin(name, clock);
+            keyboard.companion(&frame, clock);
+            host.tick(&pc, true, clock);
+            keyboard.companion(&frame, clock);
+            require(keyboard.active_companion(), "missing companion");
+            app.update_companion(keyboard.active_companion());
+            app.tick(clock += .01);
+        };
+        connect("first");
+        press(app, "Dictation");
+        press(app, "Dictation");
+        wait_until(app, [&] { return keyboard.text_pending(); });
+        if (delivered) {
+            host.tick(&pc, true, clock);
+            require(receiver.text.size() == 1 && receiver.text[0].size() == 32, "first chunk");
+        }
+        // Sync sees the peer end inside App::tick, before the next VR
+        // iteration can collect the reply and update the companion target.
+        frame.event("play-end", "first", clock);
+        require(keyboard.character_in_flight() != delivered, "incorrect interrupted text progress");
+        app.tick(clock += .01);
+        keyboard.companion(&frame, clock);
+        app.update_companion(nullptr);
+        connect("next");
+        require(app.view().status_card && receiver.text.size() == (delivered ? 1U : 0U),
+                "speech replayed without confirmation");
+        press(app, "Enter");
+        for (int i = 0; i < 20; ++i) {
+            host.tick(&pc, true, clock);
+            keyboard.companion(&frame, clock);
+            app.tick(clock += .02);
+        }
+        std::string joined;
+        for (const auto& piece : receiver.text) {
+            joined += piece;
+        }
+        require(
+            joined ==
+                    "This phrase is much longer than thirty-two characters, so it goes out in pieces." &&
+                receiver.keys.empty(),
+            "interrupted speech was repeated or lost");
+        close(pair[1]);
+    }
+}
+
 void direct_tests() {
     enum class Change { Pointer, Window, DeviceReset, Companion, CompanionDiscard, StreamEnd };
     for (auto change : {Change::Pointer, Change::Window, Change::DeviceReset, Change::Companion,
@@ -7767,6 +7853,7 @@ int main(int argc, char** argv) {
         queued_case_tests();
         direction_tests();
         pending_input_blocks_updates();
+        companion_disconnect_during_dictation();
         direct_tests();
         live_desktop_paste_tests();
         live_paste_context_tests();

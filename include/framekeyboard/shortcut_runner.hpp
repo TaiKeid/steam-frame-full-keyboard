@@ -1,20 +1,20 @@
 #pragma once
+#include "output.hpp"
 #include "shortcuts.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
 #include <xkbcommon/xkbcommon.h>
 
 namespace framekeyboard {
-class OutputController;
-
 // The part of the output a button's action uses (docs/shortcut-bar-design.md,
-// Actions), so tests can stand in for it. Counters are OutputController's:
-// together they tell whether an entry queued earlier was delivered.
+// Actions). A receipt belongs only to the combination that created it.
+// A stopped button may still be waiting for the PC when a new run starts.
 class ShortcutOutput {
   public:
     virtual ~ShortcutOutput() = default;
@@ -25,7 +25,7 @@ class ShortcutOutput {
     // Whether this many entries fit now, so a sequence is never cut short.
     virtual bool can_queue(std::size_t entries) const = 0;
     // One balanced chord: downs in order, then ups in reverse.
-    virtual bool tap(const std::vector<int>& codes) = 0;
+    virtual std::shared_ptr<const OutputController::Receipt> tap(const std::vector<int>& codes) = 0;
     // The code that types `symbol` on the target, or `fallback`.
     virtual int shortcut_code(xkb_keysym_t symbol, int fallback) = 0;
     // The window with the keys (KeySink::focused_window): 0 when unknown or
@@ -37,9 +37,6 @@ class ShortcutOutput {
     // When the keys delivered are through to the target (KeySink::keys_through): later than their
     // delivery only for a stream session. 0 when through once delivered.
     virtual double keys_through() const { return 0; }
-    virtual std::uint64_t completed() const = 0;
-    virtual std::size_t pending_entries() const = 0;
-    virtual std::uint64_t failures() const = 0;
     virtual std::uint64_t cancels() const = 0;
 };
 // The real output queue behind that view. `keymap_letters`, when given,
@@ -52,14 +49,11 @@ class QueuedShortcutOutput final : public ShortcutOutput {
         : output_(output), keymap_letters_(std::move(keymap_letters)) {}
     bool admit(double now) override;
     bool can_queue(std::size_t entries) const override;
-    bool tap(const std::vector<int>& codes) override;
+    std::shared_ptr<const OutputController::Receipt> tap(const std::vector<int>& codes) override;
     int shortcut_code(xkb_keysym_t symbol, int fallback) override;
     std::uint32_t focused_window() const override;
     std::uint64_t focus_serial() const override;
     double keys_through() const override;
-    std::uint64_t completed() const override;
-    std::size_t pending_entries() const override;
-    std::uint64_t failures() const override;
     std::uint64_t cancels() const override;
 
   private:
@@ -138,7 +132,6 @@ class ShortcutRunner {
     // Codes for a chord as the target types it now: letters through its
     // keymap, as recorded; other keys by position. Empty when unknown.
     std::vector<int> codes(const ShortcutChord& chord);
-    bool delivered() const;
     // The window with the keys, or the Desktop's active app, changed since start().
     bool focus_moved() const;
 
@@ -149,17 +142,13 @@ class ShortcutRunner {
     std::size_t pass_{}, passes_{1};
     bool held_{};
     bool holds_{}; // a While held macro: its trigger can take it again
-    bool active_{}, in_flight_{};
+    bool active_{};
     bool sent_{};    // a combination went: later ones check the window
     bool waiting_{}; // the wait at next_ has begun
-    // The step in flight was delivered once completed() reaches this: it
-    // went in behind every entry already queued, and entries complete in
-    // order. An entry dropped ahead of it (a released repeat) completes
-    // nothing, so an empty queue also means it is out.
-    std::uint64_t delivered_at_{};
-    // The output's failures and cancels when the run began: any new one
-    // dropped the step in flight and ends the run.
-    std::uint64_t failures_{}, cancels_{};
+    std::shared_ptr<const OutputController::Receipt> in_flight_;
+    // Unlike a rejected step, cancellation affects the entire queue,
+    // including runs currently between steps.
+    std::uint64_t cancels_{};
     // The window with the keys at start(). Between combinations the queue
     // is empty and checks no window, so the runner does: a later combination
     // goes only to the same one. A window that became unknown counts as

@@ -16,7 +16,8 @@ constexpr auto negotiation_limit = std::chrono::seconds(5);
 // Try the actual modifier sequence on a private XKB state. Remapped keys
 // may toggle a lock or group on either edge. XKB keycodes add 8 to evdev.
 std::optional<std::pair<int, int>> control_chord(xkb_state* active, int trigger, xkb_keysym_t symbol,
-                                                 EditKeys keys) {
+                                                 EditKeys keys,
+                                                 std::optional<xkb_keysym_t> alternate = {}) {
     if (!trigger || !active || keys == EditKeys::SelectionOnly) {
         return {};
     }
@@ -55,8 +56,11 @@ std::optional<std::pair<int, int>> control_chord(xkb_state* active, int trigger,
                                                       nullptr);
             };
             if (!press(ctrl, XKB_KEY_DOWN) || !held(nullptr) ||
-                (extra && (!press(extra, XKB_KEY_DOWN) || !held(extra_name))) ||
-                xkb_keysym_to_lower(xkb_state_key_get_one_sym(state, trigger + 8)) != symbol) {
+                (extra && (!press(extra, XKB_KEY_DOWN) || !held(extra_name)))) {
+                continue;
+            }
+            const auto actual = xkb_keysym_to_lower(xkb_state_key_get_one_sym(state, trigger + 8));
+            if (actual != symbol && actual != alternate) {
                 continue;
             }
             if (press(trigger, XKB_KEY_DOWN) && press(trigger, XKB_KEY_UP) &&
@@ -219,12 +223,38 @@ void DesktopInput::key(int code, bool pressed) {
     ei_device_frame(keyboard_, ei_now(connection_));
 }
 
+void DesktopInput::physical_key(int code, bool pressed) {
+    key(code, pressed);
+    if (!physical_state_) {
+        return;
+    }
+    auto* probe = physical_state_.get();
+    if (pressed && held_.size() == 1 && !layout_sync_) {
+        // Start a new physical sequence in the compositor's current group.
+        auto mods = [this](xkb_state_component mask) {
+            return xkb_state_serialize_mods(state_.get(), mask);
+        };
+        xkb_state_update_mask(probe, mods(XKB_STATE_MODS_DEPRESSED), mods(XKB_STATE_MODS_LATCHED),
+                              mods(XKB_STATE_MODS_LOCKED), 0, 0, group_);
+    }
+    const auto changed = xkb_state_update_key(probe, static_cast<xkb_keycode_t>(code + 8),
+                                              pressed ? XKB_KEY_DOWN : XKB_KEY_UP);
+    if (changed & XKB_STATE_LAYOUT_EFFECTIVE) {
+        // A release can switch groups too. Only the most recent pong
+        // guarantees all earlier modifier reports have been processed.
+        auto* ping = ei_new_ping(connection_);
+        layout_sync_ = ei_ping_get_id(ping);
+        ei_ping(ping);
+        ei_ping_unref(ping);
+    }
+}
+
 void DesktopInput::release_all() {
     if (keys_live_ && !held_.empty()) {
         for (bool modifiers : {false, true}) {
             for (int code : held_) {
                 if (is_modifier(code) == modifiers) {
-                    key(code, false);
+                    physical_key(code, false);
                 }
             }
         }
@@ -260,6 +290,8 @@ void DesktopInput::end(Status reason) {
     if (connection_) {
         connection_ = ei_unref(connection_);
     }
+    physical_state_.reset();
+    layout_sync_.reset();
     state_.reset();
     keymap_.reset();
     focus_ = {};
@@ -270,7 +302,11 @@ void DesktopInput::end(Status reason) {
 }
 void DesktopInput::device_event(ei_event* event) {
     if (ei_event_get_type(event) == EI_EVENT_PONG) {
-        if (entry_ && entry_->modifier_sync == ei_ping_get_id(ei_event_pong_get_ping(event))) {
+        const auto id = ei_ping_get_id(ei_event_pong_get_ping(event));
+        if (layout_sync_ == id) {
+            layout_sync_.reset();
+        }
+        if (entry_ && entry_->modifier_sync == id) {
             entry_->synced = true;
         }
         return;
@@ -350,6 +386,8 @@ void DesktopInput::device_event(ei_event* event) {
             if (ei_event_get_type(event) == EI_EVENT_DEVICE_REMOVED) {
                 if (d == keyboard_) {
                     keyboard_ = nullptr;
+                    physical_state_.reset();
+                    layout_sync_.reset();
                     state_.reset();
                     keymap_.reset();
                 }
@@ -392,6 +430,10 @@ void DesktopInput::select_devices() {
                 read_ei_keymap(current, context_, keymap_);
                 ++layout_revision_;
                 state_.reset(keymap_ ? xkb_state_new(keymap_.get()) : nullptr);
+                physical_state_.reset(state_ && xkb_keymap_num_layouts(keymap_.get()) > 1
+                                          ? xkb_state_new(keymap_.get())
+                                          : nullptr);
+                layout_sync_.reset();
             }
         }
         auto& info = devices_.at(current);
@@ -503,19 +545,69 @@ FocusedApp DesktopInput::focused_app() const {
     return result;
 }
 
+bool DesktopInput::preserves_shortcut_layout(std::span<const int> held, int trigger) const {
+    if (layout_sync_) {
+        return false;
+    }
+    if (held.empty()) {
+        return true;
+    }
+    // The compositor can process all downs before reporting a single
+    // modifier change. Replay our physical presses in order on a private
+    // state, starting from the last known group and locks. Some options
+    // switch on release, so check both edges of the chord.
+    if (!state_ || !keymap_) {
+        return false;
+    }
+    KeyState trial(xkb_state_new(keymap_.get()), xkb_state_unref);
+    if (!trial) {
+        return false;
+    }
+    const auto locks = xkb_state_serialize_mods(state_.get(), XKB_STATE_MODS_LOCKED);
+    const auto group = xkb_state_serialize_layout(state_.get(), XKB_STATE_LAYOUT_EFFECTIVE);
+    xkb_state_update_mask(trial.get(), 0, 0, locks, 0, 0, group);
+    const auto stable = [&](int code, xkb_key_direction edge) {
+        xkb_state_update_key(trial.get(), static_cast<xkb_keycode_t>(code + 8), edge);
+        return xkb_state_serialize_layout(trial.get(), XKB_STATE_LAYOUT_EFFECTIVE) == group &&
+               xkb_state_serialize_mods(trial.get(), XKB_STATE_MODS_LOCKED) == locks &&
+               !xkb_state_serialize_mods(trial.get(), XKB_STATE_MODS_LATCHED);
+    };
+    for (const int code : held) {
+        if (is_modifier(code) && !stable(code, XKB_KEY_DOWN)) {
+            return false;
+        }
+    }
+    if (!stable(trigger, XKB_KEY_DOWN) || !stable(trigger, XKB_KEY_UP)) {
+        return false;
+    }
+    for (auto it = held.rbegin(); it != held.rend(); ++it) {
+        if (is_modifier(*it) && !stable(*it, XKB_KEY_UP)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 Delivery DesktopInput::deliver_key(int code, int value) {
+    return deliver(code, value, {});
+}
+Delivery DesktopInput::deliver_mapped_key(int code, std::uint64_t revision) {
+    return deliver(code, 1, revision);
+}
+Delivery DesktopInput::deliver(int code, int value, std::optional<std::uint64_t> revision) {
     if (code <= 0 || code > KEY_MAX) {
         return Delivery::Failure;
     }
     // Never gate releases on the new focus or on a pending reset.
     if (value == 0) {
         if (held_.erase(code) && keys_live_) {
-            key(code, false);
+            physical_key(code, false);
             ei_dispatch(connection_);
         }
         return Delivery::Success;
     }
-    if (!pump() || reset_ || !focus_.active || entry_) {
+    if (!pump() || reset_ || !focus_.active || entry_ ||
+        (revision && (layout_sync_ || *revision != layout_revision_))) {
         return Delivery::Failure;
     }
     if (gamescope_ && gamescope_->busy()) {
@@ -530,7 +622,7 @@ Delivery DesktopInput::deliver_key(int code, int value) {
         return Delivery::Failure;
     }
     if (held_.insert(code).second) {
-        key(code, true);
+        physical_key(code, true);
         ei_dispatch(connection_);
     }
     return Delivery::Success;
@@ -783,7 +875,9 @@ bool DesktopInput::paste_commit() {
             return fail();
         }
     }
-    const auto chord = control_chord(state_.get(), trigger, symbol, edit_keys());
+    // Shift can expose the Latin V itself on Hebrew and Georgian layouts.
+    // Only paste allows both symbols. Hex entry still requires a literal U.
+    const auto chord = control_chord(state_.get(), trigger, paste_keys.symbol, edit_keys(), symbol);
     if (!chord) {
         return fail();
     }

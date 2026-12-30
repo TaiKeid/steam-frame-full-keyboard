@@ -630,7 +630,9 @@ void clipboard_mode() {
                                                          {KEY_LEFTCTRL, false}},
           "terminal paste shortcut");
     input.cancel_text();
-    for (const char* layout : {"us,ru", "us,ua", "us,gr", "ru"}) {
+    // Hebrew and Georgian expose Latin V under Shift, while Russian and
+    // Greek keep their own letter. Exercise both groups and single layouts.
+    for (const char* layout : {"us,ru", "us,ua", "us,gr", "ru", "us,il", "il", "us,ge", "ge"}) {
         Receiver mapped;
         mapped.layout = layout;
         mapped.focus.app = "test.editor";
@@ -696,6 +698,170 @@ void clipboard_mode() {
     }
 }
 
+void companion_group_switch() {
+    for (const bool toggle : {false, true}) {
+        Receiver r;
+        r.layout = "us,fr";
+        r.options = toggle ? "grp:ctrl_shift_toggle" : "";
+        Input input(r.connect(), [&] { return r.focus; });
+        r.ready(input);
+        CompanionHost host(input);
+        CompanionClient client;
+        CompanionLink* other{};
+        CompanionLink frame([&](auto& data) { other->event("play-data", data.substr(10), 1); });
+        CompanionLink pc([&](auto& data) { frame.event("play-data", data.substr(10), 1); });
+        other = &pc;
+        frame.begin("test", 1);
+        pc.begin("test", 1);
+        auto pump = [&] {
+            client.update(&frame, 9, 1);
+            host.tick(&pc, true, 1);
+            client.update(&frame, 9, 1);
+            r.dispatch();
+        };
+        pump();
+        const auto a = client.shortcut_code(XKB_KEY_a, KEY_A);
+        const auto layout = client.key_layout(a);
+        check(layout && client.chord(1, {KEY_LEFTCTRL, KEY_LEFTSHIFT, a}, layout),
+              "submit mapped shortcut");
+        // Deliberately provide no modifier feedback until after the batch.
+        pump();
+        check(client.result(1) == !toggle && !host.busy(), "wrong group-switch receipt");
+        const Keys chord{{KEY_LEFTCTRL, true}, {KEY_LEFTSHIFT, true},  {KEY_A, true},
+                         {KEY_A, false},       {KEY_LEFTSHIFT, false}, {KEY_LEFTCTRL, false}};
+        if (!toggle) {
+            r.until([&] { return r.keys.size() >= chord.size(); });
+            check(r.keys == chord, "ordinary Ctrl+Shift+A was altered");
+        } else {
+            check(r.keys.empty(), "rejected chord still switched the layout");
+        }
+        r.keys.clear();
+
+        // A user can still physically hold and release Ctrl+Shift. Do not
+        // send A into the resulting group before EIS has reported it.
+        for (auto [code, down] : chord) {
+            check(client.key(static_cast<int>(code), down), "physical companion chord");
+        }
+        pump();
+        const auto expected = toggle ? Keys{{KEY_LEFTCTRL, true},
+                                            {KEY_LEFTSHIFT, true},
+                                            {KEY_LEFTSHIFT, false},
+                                            {KEY_LEFTCTRL, false}}
+                                     : chord;
+        r.until([&] { return r.keys.size() >= expected.size(); });
+        check(r.keys == expected && !host.busy() && client.ready(),
+              "wrong mapped letter or stranded modifier");
+
+        if (toggle) {
+            // Switch back and forth with physical Ctrl+Shift alone. The
+            // receiver delays its report until both a recorded and a manual
+            // shortcut have reached the PC, after all switches are released.
+            eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 1);
+            r.until([&] {
+                pump();
+                return client.shortcut_code(XKB_KEY_a, KEY_A) == KEY_Q;
+            });
+            for (const auto group : {0U, 1U}) {
+                const int old = client.shortcut_code(XKB_KEY_a, KEY_A);
+                const int next = group ? KEY_Q : KEY_A;
+                check(old != next, "missing layout transition");
+                r.keys.clear();
+                for (const auto& [code, down] : expected) {
+                    check(client.key(static_cast<int>(code), down), "physical layout switch");
+                }
+                check(client.chord(2, {KEY_LEFTCTRL, old}, client.key_layout(old)),
+                      "submit shortcut before group feedback");
+                for (const int code : {KEY_LEFTCTRL, old, -old, -KEY_LEFTCTRL, KEY_F3, -KEY_F3}) {
+                    check(client.key(std::abs(code), code > 0), "follow-up key");
+                }
+                host.tick(&pc, true, 1);
+                client.update(&frame, 9, 1);
+                check(client.result(2) == false && client.ready() && !host.busy(),
+                      "accepted a chord before group feedback");
+                // As on the real compositor, the new group is reported
+                // before the pong for the switching key.
+                eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, group);
+                Keys want = expected;
+                want.insert(
+                    want.end(),
+                    {{KEY_LEFTCTRL, true}, {KEY_LEFTCTRL, false}, {KEY_F3, true}, {KEY_F3, false}});
+                r.until([&] {
+                    pump();
+                    return r.keys.size() >= want.size() &&
+                           client.shortcut_code(XKB_KEY_a, KEY_A) == next &&
+                           input.preserves_shortcut_layout({}, next);
+                });
+                check(r.keys == want, "letter crossed a pending switch or physical controls were lost");
+                check(client.chord(3, {KEY_LEFTCTRL, next}, client.key_layout(next)), "fresh shortcut");
+                pump();
+                check(client.result(3) == true && !host.busy(), "fresh layout still blocked");
+                r.until([&] { return r.keys.size() >= want.size() + 4; });
+                check(r.keys[want.size() + 1] == Keys::value_type(static_cast<unsigned>(next), true),
+                      "wrong position after layout feedback");
+            }
+        } else {
+            check(client.chord(2, {KEY_LEFTCTRL, a}, layout), "follow-up shortcut");
+            pump();
+            check(client.result(2) == true && !host.busy(), "safe follow-up refused");
+        }
+    }
+}
+
+void companion_retiring_receipt() {
+    enum class End { Close, Peer, Timeout, Reconnect };
+    for (const auto end : {End::Close, End::Peer, End::Timeout, End::Reconnect}) {
+        for (const bool confirmed : {false, true}) {
+            CompanionLink link([](const std::string&) {});
+            CompanionClient source;
+            link.begin("old", 1);
+            link.event("play-data", "old focus 9 1 0", 1);
+            source.update(&link, 9, 1);
+            check(source.text(14, "test", false), "submit before stream ends");
+            if (confirmed) {
+                link.event("play-data", "old result 9 14 1", 1);
+            }
+            switch (end) {
+            case End::Close:
+                link.close();
+                break;
+            case End::Peer:
+                link.event("play-end", "old", 1);
+                break;
+            case End::Timeout:
+                link.tick(4);
+                break;
+            case End::Reconnect:
+                link.begin("new", 1);
+                break;
+            }
+            link.event("play-data", "old result 9 14 1", 4);
+            link.event("play-data", "new result 9 14 1", 4);
+            source.update(&link, 0, 4);
+            check(!source.ready() && source.result(14) == confirmed && !source.result(14),
+                  "lost confirmation or accepted a result after link retirement");
+        }
+    }
+    for (const auto& [reply, accepted] :
+         std::vector<std::pair<std::string, bool>>{{"session result 9 14 1", true},
+                                                   {"session result 9 14 0", false},
+                                                   {"session result 8 14 1", false},
+                                                   {"session result 9 15 1", false},
+                                                   {"other result 9 14 1", false}}) {
+        CompanionLink link([](const std::string&) {});
+        CompanionClient source;
+        link.begin("session", 1);
+        link.event("play-data", "session focus 9 1 0", 1);
+        source.update(&link, 9, 1);
+        check(source.text(14, "test", false), "submit before request closure");
+        link.event("play-data", reply, 1);
+        source.update(&link, 0, 1);
+        link.event("play-data", "session result 9 14 1", 1);
+        source.update(&link, 10, 1);
+        check(source.result(14) == accepted && !source.result(14),
+              "receipt crossed requests or was discarded at closure");
+    }
+}
+
 void companion_input() {
     Receiver r;
     r.layout = "fr,us";
@@ -737,6 +903,35 @@ void companion_input() {
     };
     pump();
     check(host.typing() && keyboard.compositor_repeats(), "ready target");
+    for (const bool disconnect : {false, true}) {
+        // The PC accepts the first chunk, then the bridge closes the Steam
+        // request before the headset polls the already queued result.
+        OutputController queue(keyboard);
+        queue.set_enabled(true);
+        const std::string phrase(64, 'x');
+        check(queue.commit_dictation_text(phrase), "queue stream dictation");
+        queue.tick(now += .005);
+        host.tick(&pc, true, now);
+        r.until([&] { return !r.commits.empty(); });
+        check(r.commits.size() == 1 && r.commits.front().size() == 32, "wrong first speech chunk");
+        const std::string closed = R"({"op":"state","version":1,"open":false,"streamPid":123})";
+        check(send(pair[1], closed.data(), closed.size(), 0) > 0, "close Steam request");
+        keyboard.poll(now);
+        if (disconnect) {
+            frame.close(); // SettingsSync::play_client(0) before the client poll
+        }
+        keyboard.companion(&frame, now);
+        check(queue.interrupt_dictation().text == phrase.substr(32), "retry repeated confirmed speech");
+        check(send(pair[1], state.data(), state.size(), 0) > 0, "resume Steam request");
+        keyboard.poll(now);
+        if (disconnect) {
+            frame.begin("resumed", now);
+            pc.begin("resumed", now);
+        }
+        pump();
+        check(keyboard.active_companion() && keyboard.take_input_reset(), "did not resume stream");
+        r.commits.clear();
+    }
     {
         // The headset gets a new PC target before the release event, while
         // its Steam request and dashboard state stay the same.
@@ -790,6 +985,25 @@ void companion_input() {
         tick(); // The PC processes any release before the usual UI tick.
         tick();
         check(r.keys.empty() && r.commits.empty(), "deferred tap reached another window");
+
+        // A loss of PC focus can briefly hand typing back to Steam. The
+        // press begins during this gap, so the first reset cannot cancel it.
+        host.tick(&pc, false, now);
+        keyboard.companion(&frame, now);
+        check(!keyboard.active_companion(), "expected fallback route");
+        app.update_companion(nullptr);
+        app.tick(now);
+        check(app.down(1, x, y, now), "hold tap on fallback route");
+        app.tick(now);
+        ++r.focus.serial;
+        pump(); // The private EIS receiver reports its own input reset first.
+        pump();
+        check(keyboard.active_companion(), "companion did not reacquire focus");
+        app.update_companion(keyboard.active_companion());
+        app.up(1, x, y);
+        tick();
+        tick();
+        check(r.keys.empty() && r.commits.empty(), "fallback tap transferred to the new PC window");
         check(app.down(1, x, y, now), "fresh press after focus change");
         app.up(1, x, y);
         r.until([&] {
@@ -827,6 +1041,91 @@ void companion_input() {
                          {KEY_LEFTCTRL, false}},
           "wrong Dvorak Paste or mismatched AZERTY release");
     r.keys.clear();
+
+    // Let the host switch to French but keep the new map in transit. The
+    // old Dvorak A position would activate Ctrl+Q. A physical function key
+    // and the Ctrl release must still reach the host during this interval.
+    const auto stale_a = keyboard.shortcut_code(XKB_KEY_a, KEY_A);
+    check(stale_a == KEY_A, "expected Dvorak A position");
+    eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, 0);
+    r.until([&] {
+        host.tick(&pc, true, now);
+        return input.shortcut_code(XKB_KEY_a, KEY_A) == KEY_Q;
+    });
+    keyboard.send(KEY_LEFTCTRL, 1);
+    keyboard.send(stale_a, 1);
+    keyboard.send(stale_a, 0);
+    keyboard.send(KEY_LEFTCTRL, 0);
+    keyboard.send(KEY_F3, 1);
+    keyboard.send(KEY_F3, 0);
+    host.tick(&pc, true, now);
+    r.until([&] { return r.keys.size() >= 4; });
+    check(r.keys == Keys{{KEY_LEFTCTRL, true}, {KEY_LEFTCTRL, false}, {KEY_F3, true}, {KEY_F3, false}} &&
+              !host.busy(),
+          "stale shortcut ran or left a hold");
+    pump();
+    check(keyboard.shortcut_code(XKB_KEY_a, KEY_A) == KEY_Q, "did not adopt updated map");
+    r.keys.clear();
+    // A rejected Ctrl+A must not let Delete run by itself. Exercise
+    // replies on both sides of the normal inter-step delay.
+    for (bool delayed : {false, true}) {
+        OutputController queue(keyboard);
+        queue.set_enabled(true);
+        QueuedShortcutOutput shortcuts(queue);
+        ShortcutRunner runner(shortcuts);
+        ShortcutAction action;
+        action.chords = {{{"ControlLeft"}, "KeyA"}, {{}, "Delete"}};
+        if (delayed) {
+            action.kind = ShortcutAction::Kind::Macro;
+            action.steps = {{MacroStep::Kind::Keys, {action.chords.front()}},
+                            {MacroStep::Kind::Keys, {action.chords.back()}}};
+            action.chords.clear();
+        }
+        const auto group = delayed ? 0U : 1U;
+        const auto previous = input.shortcut_layout_revision();
+        eis_device_keyboard_send_xkb_modifiers(r.keyboard, 0, 0, 0, group);
+        r.until([&] {
+            host.tick(&pc, true, now);
+            return input.shortcut_layout_revision() != previous;
+        });
+        check(runner.start(action, now), "start stale shortcut");
+        host.tick(&pc, true, now);
+        if (delayed) {
+            queue.tick(now += .05);
+            runner.tick(now);
+            check(runner.running(), "advanced without a receipt");
+        }
+        pump();
+        queue.tick(now);
+        runner.tick(now);
+        pump();
+        check(runner.end() == ShortcutRunner::End::Failed && queue.failures() == 1 && r.keys.empty() &&
+                  !host.busy(),
+              "rejected shortcut continued");
+
+        // The next deliberate run uses the new layout. A successful step
+        // is also acknowledged only after its releases have been sent.
+        const auto letter = static_cast<unsigned>(keyboard.shortcut_code(XKB_KEY_a, KEY_A));
+        check(runner.start(action, now), "fresh shortcut refused");
+        pump();
+        queue.tick(now);
+        runner.tick(now);
+        check(runner.running() && !host.busy(), "unfinished PC tap");
+        runner.tick(now += .05);
+        pump();
+        queue.tick(now);
+        runner.tick(now);
+        r.until([&] { return r.keys.size() >= 6; });
+        check(runner.end() == ShortcutRunner::End::Finished && !host.busy() &&
+                  r.keys == Keys{{KEY_LEFTCTRL, true},
+                                 {letter, true},
+                                 {letter, false},
+                                 {KEY_LEFTCTRL, false},
+                                 {KEY_DELETE, true},
+                                 {KEY_DELETE, false}},
+              "successful shortcut was repeated or out of order");
+        r.keys.clear();
+    }
     std::string mixed = std::string(253, 'a') + "😄й日本語";
     check(!keyboard.commit_text(mixed) && keyboard.text_pending(), "UTF-8 acknowledgment");
     r.until([&] {
@@ -1531,6 +1830,8 @@ int main(int argc, char** argv) {
         nested_gamescope();
 #endif
         clipboard_mode();
+        companion_group_switch();
+        companion_retiring_receipt();
         companion_input();
         overlapping_devices();
         automatic_unicode();

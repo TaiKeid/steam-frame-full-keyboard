@@ -139,6 +139,11 @@ class NativeReplacement : public KeySink {
     double runtime_wait_deadline() const { return runtime_until_.load(); }
     void send(int code, int value) override;
     Delivery deliver_key(int code, int value) override;
+    bool acknowledges_shortcuts() const override {
+        return stream_session_target() && stream_keys_.empty() && companion_.supports_chords();
+    }
+    Delivery deliver_shortcut(const std::vector<int>& codes,
+                              std::optional<std::uint64_t> layout) override;
     void cancel_delivery() override;
     bool pump() override { return local_.pump(); }
     bool take_input_reset() override;
@@ -157,7 +162,7 @@ class NativeReplacement : public KeySink {
     // Steam fields receive each text as one helper request.
     std::size_t delivered_characters() const override;
     bool character_in_flight() const override {
-        return pending_id_ ? !pending_result_.value_or(false) : !remote_ && local_.character_in_flight();
+        return pending_id_ ? !pending_text_confirmed() : !remote_ && local_.character_in_flight();
     }
     std::shared_ptr<const bool> pending_text_ack() override {
         return remote_ || pending_id_ ? nullptr : local_.pending_text_ack();
@@ -185,6 +190,12 @@ class NativeReplacement : public KeySink {
         }
     }
     bool output_blocked() const override { return !remote_ && local_.output_blocked(); }
+    std::optional<std::uint64_t> key_layout(int code) const override {
+        if (stream_session_target() && stream_keys_.empty() && companion_.ready()) {
+            return companion_.key_layout(code);
+        }
+        return {};
+    }
     int shortcut_code(xkb_keysym_t symbol, int fallback) override {
         // Resolve once on press. KeyboardState holds this exact position
         // through release even if the PC changes layout in the meantime.
@@ -256,6 +267,9 @@ class NativeReplacement : public KeySink {
     std::uint64_t progress_{}, sequence_{}, pending_id_{};
     std::string pending_text_;
     std::optional<bool> pending_result_;
+    bool pending_text_confirmed() const {
+        return pending_result_.value_or(companion_text_ && companion_.confirmed(pending_id_));
+    }
     std::uint64_t native_id_{};
     int native_code_{}, native_value_{};
     double native_since_{};
@@ -276,6 +290,8 @@ class NativeReplacement : public KeySink {
     CompanionClient companion_;
     std::set<int> companion_keys_;
     bool companion_text_{}, private_text_{};
+    std::uint64_t chord_id_{};
+    double chord_deadline_{};
     bool stream_key(std::uint64_t request, int code, int value);
 };
 

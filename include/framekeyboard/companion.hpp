@@ -5,10 +5,11 @@
 #include <array>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace framekeyboard {
 class App;
@@ -39,6 +40,13 @@ class CompanionLink {
     bool connected() const { return !session_.empty(); }
     const std::string& session() const { return session_; }
     bool send(const std::string& body);
+    // The client owns the single outstanding receipt. Only its original
+    // session may complete it, before that session's queue is discarded.
+    struct Receipt {
+        std::uint64_t request, id;
+        std::optional<bool> result{};
+    };
+    std::shared_ptr<Receipt> submit(const std::string& body, std::uint64_t request, std::uint64_t id);
     std::optional<std::string> take();
 
   private:
@@ -46,6 +54,7 @@ class CompanionLink {
     double expires_{};
     std::string session_;
     std::deque<std::string> queue_;
+    std::weak_ptr<Receipt> receipt_;
 };
 
 // Runs on Steam Frame. The PC returns a fresh target number when the
@@ -60,8 +69,16 @@ class CompanionClient {
     }
     bool take_reset() { return std::exchange(reset_, false); }
     int shortcut_code(xkb_keysym_t symbol, int fallback) const;
+    std::optional<std::uint64_t> key_layout(int code) const;
     bool key(int code, int value);
+    bool supports_chords() const { return ready() && chords_; }
+    bool chord(std::uint64_t id, const std::vector<int>& codes, std::optional<std::uint64_t> layout);
     bool text(std::uint64_t id, const std::string& value, bool private_text);
+    // Read progress before interruption without consuming the result or
+    // advancing input ahead of the next focus poll.
+    bool confirmed(std::uint64_t id) const {
+        return pending_ && pending_->id == id && result_.value_or(pending_->result.value_or(false));
+    }
     std::optional<bool> result(std::uint64_t id);
     void cancel();
     EditKeys edit_keys() const { return edit_; }
@@ -74,12 +91,15 @@ class CompanionClient {
   private:
     CompanionLink* link_{};
     std::string session_;
-    std::uint64_t request_{}, target_{}, pending_{}, revision_{};
+    std::uint64_t request_{}, target_{}, revision_{};
     double refresh_{};
-    bool reset_{};
+    bool reset_{}, chords_{};
     EditKeys edit_{};
     std::array<int, 26> letters_{};
+    std::optional<std::uint64_t> layout_revision_;
+    std::shared_ptr<CompanionLink::Receipt> pending_;
     std::optional<bool> result_;
+    void receive(CompanionLink& link);
     void change(std::uint64_t target);
     bool profile_event(std::string_view op, std::string_view body);
     CompanionProfiles profiles_, incoming_;
@@ -104,13 +124,14 @@ class CompanionHost {
     ShortcutProfileChoice choice_;
     std::optional<AppIdentity> focused_;
     std::uint64_t model_revision_{}, published_{};
-    bool wants_layout_{};
+    bool wants_layout_{}, versioned_layout_{}, chords_{};
     std::uint64_t layout_revision_{};
     void publish(CompanionLink& link, bool focus_changed);
     void bar_action(CompanionLink& link, std::string_view op, std::string_view body);
     std::string session_;
     std::uint64_t request_{}, target_{}, serial_{}, sequence_{}, text_id_{};
-    std::set<int> held_;
+    // The order matters for group switches such as Ctrl then Shift.
+    std::vector<int> held_;
     double deadline_{};
     std::string text_;
     std::size_t offset_{};

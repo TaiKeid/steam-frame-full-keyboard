@@ -1,5 +1,6 @@
 #include "framekeyboard/companion.hpp"
 #include "framekeyboard/app.hpp"
+#include <algorithm>
 #include <charconv>
 #include <glib.h>
 
@@ -42,12 +43,13 @@ void CompanionLink::begin(std::string session, double now) {
 }
 void CompanionLink::lost() {
     session_.clear();
+    receipt_.reset();
     queue_.clear();
 }
 void CompanionLink::close() {
     if (connected()) {
-        auto previous = std::exchange(session_, {});
-        queue_.clear();
+        auto previous = std::move(session_);
+        lost();
         send_("play-send " + previous + " stop");
     }
 }
@@ -65,7 +67,23 @@ void CompanionLink::event(std::string_view op, std::string_view packet, double n
     } else if (op == "play-alive") {
         expires_ = now + 2;
     } else if (op == "play-data") {
-        if (packet.empty() || packet.size() > 10 * 1024 || queue_.size() >= 64) {
+        if (packet.empty() || packet.size() > 10 * 1024) {
+            close();
+        } else if (packet.starts_with("result ")) {
+            // A play-end or PID change can follow this packet in the same
+            // poll. Record only the matching outcome, never the input data.
+            packet.remove_prefix(7);
+            Id request{}, id{}, value{};
+            if (!number(packet, request) || !number(packet, id) || !number(packet, value) ||
+                !packet.empty() || value > 1) {
+                close();
+                return;
+            }
+            if (auto receipt = receipt_.lock();
+                receipt && receipt->request == request && receipt->id == id && !receipt->result) {
+                receipt->result = value == 1;
+            }
+        } else if (queue_.size() >= 64) {
             close();
         } else {
             queue_.emplace_back(packet);
@@ -78,6 +96,12 @@ bool CompanionLink::send(const std::string& body) {
     }
     send_("play-send " + session_ + " " + body);
     return connected();
+}
+std::shared_ptr<CompanionLink::Receipt> CompanionLink::submit(const std::string& body, Id request,
+                                                              Id id) {
+    auto receipt = std::make_shared<Receipt>(Receipt{request, id});
+    receipt_ = receipt;
+    return send(body) ? receipt : nullptr;
 }
 std::optional<std::string> CompanionLink::take() {
     if (queue_.empty()) {
@@ -294,20 +318,28 @@ void CompanionClient::change(Id target) {
     if (target_ == target) {
         return;
     }
-    if (target_) {
-        reset_ = true;
-        if (pending_ && !result_) {
-            result_ = false;
-        }
+    // A tap may have begun on Steam's fallback route while there was
+    // no PC token. Acquiring a target also invalidates those gestures.
+    reset_ = true;
+    if (target_ && pending_ && !result_) {
+        result_ = false;
     }
     target_ = target;
     letters_ = {};
+    layout_revision_.reset();
+    chords_ = false;
     profiles_ = {};
     incoming_ = {};
     ++bar_revision_;
     ++revision_;
 }
 void CompanionClient::update(CompanionLink* link, Id request, double now) {
+    // Publish results only at the client poll, alongside focus changes.
+    // The link may already be gone, but a completed receipt still belongs
+    // to this operation. Never let a later reply revive a canceled target.
+    if (pending_ && !result_) {
+        result_ = pending_->result;
+    }
     const auto session = link ? link->session() : std::string{};
     if (link_ != link || session != session_ || request != request_) {
         change(0);
@@ -319,6 +351,8 @@ void CompanionClient::update(CompanionLink* link, Id request, double now) {
             // Advertise before requesting focus. Older hosts ignore
             // packets addressed to target zero and return plain focus.
             link->send("layout 0");
+            link->send("layout-version 0");
+            link->send("chords 0");
         }
     }
     if (session.empty()) {
@@ -330,12 +364,15 @@ void CompanionClient::update(CompanionLink* link, Id request, double now) {
         link->send("use " + std::to_string(request_));
         refresh_ = request_ ? now + .35 : now + 60;
     }
-    while (auto packet = link->take()) {
+    receive(*link);
+}
+void CompanionClient::receive(CompanionLink& link) {
+    while (auto packet = link.take()) {
         std::string_view body = *packet;
         const auto op = word(body);
         if (op == "runs" || op == "profiles") {
             if (!profile_event(op, body)) {
-                link->close();
+                link.close();
                 break;
             }
             continue;
@@ -343,33 +380,35 @@ void CompanionClient::update(CompanionLink* link, Id request, double now) {
         Id scope{}, target{}, value{};
         if (!number(body, scope) || !number(body, target) || !number(body, value) ||
             (op != "focus" && !body.empty())) {
-            link->close();
+            link.close();
             break;
         }
-        if (!request || request != scope) {
+        if (!request_ || request_ != scope) {
             continue;
         }
         if (op == "focus" && value <= static_cast<Id>(EditKeys::SelectionOnly)) {
             std::array<int, 26> mapping{};
+            std::optional<Id> revision;
             if (!body.empty()) {
                 for (int& position : mapping) {
                     const auto name = word(body);
                     position = key_code(std::string(name));
                     if (!position || is_modifier(position)) {
-                        link->close();
+                        link.close();
                         return;
                     }
                 }
-                if (!body.empty()) {
-                    link->close();
+                if (!body.empty() &&
+                    (!number(body, revision.emplace()) || (!body.empty() && body != "chords"))) {
+                    link.close();
                     return;
                 }
             }
             change(target);
             letters_ = mapping;
+            layout_revision_ = revision;
+            chords_ = body == "chords";
             edit_ = static_cast<EditKeys>(value);
-        } else if (op == "result" && target == pending_ && !result_) {
-            result_ = value == 1;
         }
     }
 }
@@ -382,6 +421,12 @@ int CompanionClient::shortcut_code(xkb_keysym_t symbol, int fallback) const {
     }
     return fallback;
 }
+std::optional<Id> CompanionClient::key_layout(int code) const {
+    if (layout_revision_ && std::find(letters_.begin(), letters_.end(), code) != letters_.end()) {
+        return layout_revision_;
+    }
+    return {};
+}
 bool CompanionClient::key(int code, int value) {
     const auto& logical = key_name(code);
     if (!ready() || logical.empty()) {
@@ -391,32 +436,52 @@ bool CompanionClient::key(int code, int value) {
     if (value == 2) {
         return true;
     }
-    return link_->send(prefix(value == 1 ? "down " : "up ", target_) + logical);
+    auto packet = prefix(value == 1 ? "down " : "up ", target_) + logical;
+    // Only new presses depend on the map. Releases always refer to
+    // the physical position that actually went down.
+    if (const auto revision = key_layout(code); value == 1 && revision) {
+        packet += " " + std::to_string(*revision);
+    }
+    return link_->send(packet);
+}
+bool CompanionClient::chord(Id id, const std::vector<int>& codes, std::optional<Id> layout) {
+    // Text and shortcut taps share the output queue's single receipt slot.
+    if (!supports_chords() || !id || pending_ || codes.empty() || layout != key_layout(codes.back())) {
+        return false;
+    }
+    auto packet =
+        prefix("chord ", target_) + std::to_string(id) + " " + (layout ? std::to_string(*layout) : "-");
+    for (const auto code : codes) {
+        const auto& name = key_name(code);
+        if (name.empty()) {
+            return false;
+        }
+        packet += " " + name;
+    }
+    pending_ = link_->submit(packet, request_, id);
+    return pending_ != nullptr;
 }
 bool CompanionClient::text(Id id, const std::string& text, bool private_text) {
     if (!ready() || !id || pending_ || text.empty() || text.size() > 8192) {
         return false;
     }
-    if (!link_->send(prefix(private_text ? "private " : "text ", target_) + std::to_string(id) + " " +
-                     text)) {
-        return false;
-    }
-    pending_ = id;
-    result_.reset();
-    return true;
+    pending_ = link_->submit(prefix(private_text ? "private " : "text ", target_) + std::to_string(id) +
+                                 " " + text,
+                             request_, id);
+    return pending_ != nullptr;
 }
 std::optional<bool> CompanionClient::result(Id id) {
-    if (pending_ != id || !result_) {
+    if (!pending_ || pending_->id != id || !result_) {
         return {};
     }
-    pending_ = 0;
+    pending_.reset();
     return std::exchange(result_, {});
 }
 void CompanionClient::cancel() {
-    if (pending_ && !result_ && ready()) {
-        link_->send(prefix("cancel ", target_) + std::to_string(pending_));
+    if (pending_ && !result_ && !pending_->result && ready()) {
+        link_->send(prefix("cancel ", target_) + std::to_string(pending_->id));
     }
-    pending_ = 0;
+    pending_.reset();
     result_.reset();
 }
 void CompanionHost::cancel() {
@@ -442,7 +507,7 @@ void CompanionHost::release() {
 void CompanionHost::stop() {
     release();
     session_.clear();
-    wants_layout_ = false;
+    wants_layout_ = versioned_layout_ = chords_ = false;
     focused_.reset();
     choice_ = {};
     request_ = 0;
@@ -473,6 +538,12 @@ void CompanionHost::focus(CompanionLink& link, bool allowed) {
             message += " ";
             message += name.empty() ? std::string("Key") + static_cast<char>('A' + i) : name;
         }
+        if (versioned_layout_) {
+            message += " " + std::to_string(layout_revision_);
+            if (chords_) {
+                message += " chords";
+            }
+        }
     }
     link.send(message);
     if (target_ && !same_window) {
@@ -487,6 +558,14 @@ bool CompanionHost::accept(CompanionLink& link, std::string_view body, bool allo
     }
     if (op == "layout" && !token && body.empty()) {
         wants_layout_ = true;
+        return true;
+    }
+    if (op == "layout-version" && !token && body.empty()) {
+        versioned_layout_ = wants_layout_;
+        return true;
+    }
+    if (op == "chords" && !token && body.empty()) {
+        chords_ = versioned_layout_;
         return true;
     }
     if (op == "use") {
@@ -514,25 +593,61 @@ bool CompanionHost::accept(CompanionLink& link, std::string_view body, bool allo
         if (body.empty() || body.size() > 48) {
             return false;
         }
-        const int code = key_code(std::string(body));
-        if (!code) {
+        const int code = key_code(std::string(word(body)));
+        Id revision{};
+        const bool mapped = versioned_layout_ && op == "down" && !body.empty();
+        if (!code || (mapped && !number(body, revision)) || !body.empty()) {
             return false;
         }
         if (op == "up") {
-            if (held_.erase(code)) {
+            if (std::erase(held_, code)) {
                 sink_.deliver_key(code, 0);
             }
-        } else if (!held_.contains(code)) {
-            if (text_id_ || sink_.deliver_key(code, 1) != Delivery::Success) {
+        } else if (std::find(held_.begin(), held_.end(), code) == held_.end()) {
+            if (text_id_) {
                 return false;
             }
-            held_.insert(code);
+            // Physical holds may intentionally switch layouts. Keep their
+            // release path, but withhold a letter that would be misread.
+            if (mapped && !sink_.preserves_shortcut_layout(held_, code)) {
+                return true;
+            }
+            // Never reinterpret an obsolete position as another shortcut.
+            // Drop just that down. Its matching up is harmless, and the
+            // original releases for modifiers and other holds still arrive.
+            const auto result =
+                mapped ? sink_.deliver_mapped_key(code, revision) : sink_.deliver_key(code, 1);
+            if (result != Delivery::Success) {
+                return mapped && revision != sink_.shortcut_layout_revision();
+            }
+            held_.push_back(code);
         }
         return true;
     }
     Id id{};
     if (!number(body, id) || !id) {
         return false;
+    }
+    if (op == "chord" && chords_) {
+        std::optional<Id> layout;
+        if (body.starts_with("- ")) {
+            body.remove_prefix(2);
+        } else if (!number(body, layout.emplace())) {
+            return false;
+        }
+        std::vector<int> codes;
+        while (!body.empty()) {
+            // Eight possible physical modifiers and at most one final key.
+            const int code = key_code(std::string(word(body)));
+            if (!code || codes.size() >= 9 || (!body.empty() && !is_modifier(code)) ||
+                std::find(codes.begin(), codes.end(), code) != codes.end()) {
+                return false;
+            }
+            codes.push_back(code);
+        }
+        const bool ok =
+            !busy() && !codes.empty() && sink_.deliver_shortcut(codes, layout) == Delivery::Success;
+        return link.send(prefix("result ", request_) + std::to_string(id) + (ok ? " 1" : " 0"));
     }
     if (op == "cancel") {
         if (text_id_ == id) {

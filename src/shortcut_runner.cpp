@@ -13,8 +13,10 @@ bool QueuedShortcutOutput::admit(double now) {
 bool QueuedShortcutOutput::can_queue(std::size_t entries) const {
     return output_.can_queue(entries);
 }
-bool QueuedShortcutOutput::tap(const std::vector<int>& codes) {
-    return output_.tap(codes);
+std::shared_ptr<const OutputController::Receipt>
+QueuedShortcutOutput::tap(const std::vector<int>& codes) {
+    auto receipt = std::make_shared<OutputController::Receipt>();
+    return output_.tap(codes, {}, receipt) ? receipt : nullptr;
 }
 int QueuedShortcutOutput::shortcut_code(xkb_keysym_t symbol, int fallback) {
     if (keymap_letters_ && !keymap_letters_()) {
@@ -30,15 +32,6 @@ std::uint64_t QueuedShortcutOutput::focus_serial() const {
 }
 double QueuedShortcutOutput::keys_through() const {
     return output_.keys_through();
-}
-std::uint64_t QueuedShortcutOutput::completed() const {
-    return output_.completed();
-}
-std::size_t QueuedShortcutOutput::pending_entries() const {
-    return output_.pending_entries();
-}
-std::uint64_t QueuedShortcutOutput::failures() const {
-    return output_.failures();
 }
 std::uint64_t QueuedShortcutOutput::cancels() const {
     return output_.cancels();
@@ -134,12 +127,11 @@ bool ShortcutRunner::start(const ShortcutAction& action, double now, bool trigge
     passes_ = passes;
     held_ = held && trigger_held;
     holds_ = held;
-    in_flight_ = false;
+    in_flight_.reset();
     sent_ = false;
     waiting_ = false;
     active_ = true;
     end_ = End::None;
-    failures_ = output_.failures();
     cancels_ = output_.cancels();
     window_ = output_.focused_window();
     focus_serial_ = output_.focus_serial();
@@ -149,7 +141,7 @@ bool ShortcutRunner::start(const ShortcutAction& action, double now, bool trigge
 }
 bool ShortcutRunner::finish(End end) {
     active_ = false;
-    in_flight_ = false;
+    in_flight_.reset();
     waiting_ = false;
     held_ = false;
     holds_ = false;
@@ -173,26 +165,22 @@ bool ShortcutRunner::hold() {
     held_ = true;
     return true;
 }
-bool ShortcutRunner::delivered() const {
-    return output_.completed() >= delivered_at_ || output_.pending_entries() == 0;
-}
 bool ShortcutRunner::focus_moved() const {
     return output_.focused_window() != window_ || output_.focus_serial() != focus_serial_;
 }
 bool ShortcutRunner::advance(double now) {
     while (active_) {
-        // Checked before delivery: a failure or cancel empties the queue too.
-        if (output_.failures() != failures_) {
-            return finish(End::Failed);
-        }
         if (output_.cancels() != cancels_) {
             return finish(End::Canceled);
         }
         if (in_flight_) {
-            if (!delivered()) {
+            if (in_flight_->invalid) {
+                return finish(End::Failed);
+            }
+            if (in_flight_->pending) {
                 return false;
             }
-            in_flight_ = false;
+            in_flight_.reset();
             // A stream session takes a combination at once but passes it to the PC only a while
             // later (R369): it counts as done once estimated through, so the next one, or a wait,
             // follows from then and a stop leaves at most this one on the way (R421).
@@ -234,12 +222,13 @@ bool ShortcutRunner::advance(double now) {
             return false;
         }
         const auto chord = codes(step.chord);
-        // Counted before the tap, which may deliver at once.
-        delivered_at_ = output_.completed() + output_.pending_entries() + 1;
-        if (chord.empty() || !output_.tap(chord)) {
+        if (chord.empty()) {
             return finish(End::Failed);
         }
-        in_flight_ = true;
+        in_flight_ = output_.tap(chord);
+        if (!in_flight_) {
+            return finish(End::Failed);
+        }
         sent_ = true;
         ++next_;
     }

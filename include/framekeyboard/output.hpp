@@ -68,7 +68,7 @@ class OutputController : public KeySink, public TextOutput {
     std::size_t pending_entries() const { return queue_.size(); }
     // Counts cancels, each of which drops whatever was still queued.
     std::uint64_t cancels() const { return cancels_; }
-    // Optional learning receipt. Only an interested producer allocates one;
+    // Optional delivery receipt. Only an interested producer allocates one;
     // entries retain it through an unambiguous explicit retry.
     struct Receipt {
         std::size_t pending{};
@@ -201,7 +201,8 @@ class OutputController : public KeySink, public TextOutput {
     // Presses `codes` in order as one entry, then releases them in reverse
     // once all are delivered, as a chord such as Shift+Enter. Before each
     // new down, still_valid receives true only for the final, triggering key.
-    bool tap(const std::vector<int>& codes, std::function<bool(bool)> still_valid = {});
+    bool tap(const std::vector<int>& codes, std::function<bool(bool)> still_valid = {},
+             std::shared_ptr<Receipt> shortcut = {});
     // The caller holds the chord receipt until the clipboard readers settle.
     // Keep conflicting text in the normal queue for exactly that lifetime.
     void protect_desktop_paste(const std::shared_ptr<Receipt>& chord) { desktop_paste_ = chord; }
@@ -234,11 +235,12 @@ class OutputController : public KeySink, public TextOutput {
     std::optional<bool> num_lock_state() override { return target_.num_lock_state(); }
 
   private:
-    enum class Origin { Generated, Dictation, DirectKey, Replacement, Completion };
+    enum class Origin { Generated, Dictation, DirectKey, Replacement, Completion, CompanionShortcut };
     struct Entry {
         std::string text;
         std::size_t delete_before{}; // Text entries only: deletions sent with the text.
         std::vector<int> codes, acquired;
+        std::optional<std::uint64_t> companion_layout;
         std::function<bool(bool)> still_valid; // A clipboard offer may be lost between chord keys.
         std::set<int> released_modifiers;
         std::size_t next{};
@@ -275,7 +277,7 @@ class OutputController : public KeySink, public TextOutput {
     bool enqueue_text(const std::string& text, const std::shared_ptr<Entry>& entry);
     void mark_caret_edit(Entry& entry);
     void end_swipe_holds(const Entry* keep = nullptr);
-    void note_queued(Entry& entry, bool count = true);
+    void note_queued(Entry& entry, bool count = true, std::shared_ptr<Receipt> receipt = {});
     bool reject_receipt();
     static void retire_receipt(Entry& entry, bool invalid = true);
     bool commit(const std::string& text, Origin origin, bool automatic_prefix = false,

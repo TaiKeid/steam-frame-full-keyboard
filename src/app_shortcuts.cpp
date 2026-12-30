@@ -67,15 +67,13 @@ void App::update_companion(CompanionClient* client) {
         // the other. Set the conversion policy before any new pointer press.
         lose_word();
         composition_.set_learning(learning_allowed());
-    }
-    if (previous && previous != revision) {
         // The Steam request can close in the same poll. Its new state
         // no longer identifies the stream that owns the queued phrase.
         if (!revision) {
             pause_direct_for_target();
         }
-        // NativeReplacement has invalidated the previous target. Collect its
-        // reset now, before a deferred tap can be released into a new window.
+        // Consume the reset on both sides of a fallback interval, before
+        // a deferred tap can be released into a newly acquired window.
         refresh_typing();
     }
     companion_bar(client);
